@@ -15,6 +15,8 @@ help:
 	@echo "    make down       — stop the dev stack"
 	@echo "    make rebuild    — rebuild images and restart"
 	@echo "    make test       — run the API test suite"
+	@echo "    make check      — everything a pull request must pass (needs Docker for integration tests)"
+	@echo "    make tidy       — stop and remove this repo's dev containers and network (keeps volumes and data)"
 	@echo ""
 	@echo "  Operations (run on the VPS unless noted):"
 	@echo "    make logs              — tail prod logs"
@@ -41,6 +43,24 @@ rebuild:
 .PHONY: test
 test:
 	cd src-api && .venv/bin/python -m pytest -q
+
+# Everything a pull request must pass: API tests (unit + integration, which
+# start a throwaway PostgreSQL through testcontainers, so Docker must be running),
+# then UI lint, type-check and tests. Stops at the first failure.
+.PHONY: check
+check:
+	cd src-api && .venv/bin/python -m pytest -q
+	cd src-ui && npm run lint
+	cd src-ui && npx tsc --noEmit
+	cd src-ui && npm test
+
+# Stop and remove the dev containers and network of THIS checkout's compose
+# project (default project name = directory name). No `-v`: volumes, and with
+# them the dev database and uploads, are kept. Nothing outside the project is touched.
+.PHONY: tidy
+tidy:
+	$(COMPOSE_DEV) down --remove-orphans
+	$(COMPOSE_DEV) ps -a
 
 # --- Prod ops (VPS) ---
 

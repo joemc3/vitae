@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useRegistrationEnabled } from '@/hooks/use-registration-enabled';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -14,6 +15,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
+  const { enabled: registrationEnabled } = useRegistrationEnabled();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,12 +73,14 @@ export default function LoginPage() {
             <Button type="submit" className="w-full" disabled={loading}>
               {loading ? 'Signing in...' : 'Sign in'}
             </Button>
-            <p className="text-sm text-muted-foreground">
-              Don&apos;t have an account?{' '}
-              <Link to="/register" className="text-primary hover:underline">
-                Create one
-              </Link>
-            </p>
+            {registrationEnabled && (
+              <p className="text-sm text-muted-foreground">
+                Don&apos;t have an account?{' '}
+                <Link to="/register" className="text-primary hover:underline">
+                  Create one
+                </Link>
+              </p>
+            )}
           </CardFooter>
         </form>
       </Card>

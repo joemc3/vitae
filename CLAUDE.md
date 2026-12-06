@@ -102,13 +102,19 @@ cd src-ui
 npm install && npm run dev                # Run admin app (port 5173)
 npm run build                             # Production build
 npm run lint                              # Lint
+npm test                                  # UI tests (vitest)
+
+# Whole repo
+make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests (Docker must be running)
+make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
 
 ## REST API Endpoints
 
 ### Currently Implemented
 
-- `GET /health` — Health check with database connectivity
+- `GET /api/health` (also `/health`) — Health check with database connectivity
+- `GET /api/config` — Public settings the sign-in page needs (`registration_enabled` only; no auth)
 - `POST /api/auth/register` — User registration (returns JWT)
 - `POST /api/auth/login` — Login (returns JWT)
 - `POST /api/auth/logout` — Logout (JWT required)
@@ -209,7 +215,7 @@ OUTPUT_DIR=               # Static file output (default: /data/output)
 - **Framework**: pytest + pytest-asyncio
 - **Unit tests**: `tests/unit/` — fast, no external dependencies
 - **Integration tests**: `tests/integration/` — uses `testcontainers` (spins up real PostgreSQL)
-- **TDD is mandatory**: write failing test → implement → verify passing → commit
+- Tests are written with the code (test-first when it helps); nothing is committed red
 
 ```bash
 # Run unit tests (fast)
@@ -222,18 +228,24 @@ cd src-api && uv run pytest tests/integration/ -v
 cd src-api && uv run pytest -v
 ```
 
-## Development Workflow (superpowers)
+## Development Workflow
 
-This project uses the **superpowers workflow** for all non-trivial work:
+The unit of work is what fits sanely in one session. Size the process to the work:
 
-1. **Brainstorm** — explore the problem space and user intent
-2. **Spec** — write a design document in `docs/superpowers/specs/`
-3. **Plan** — write a step-by-step implementation plan in `docs/superpowers/plans/`
-4. **TDD** — write failing tests
-5. **Implement** — make tests pass
-6. **Review** — verify correctness before declaring done
+- **Small and clear** — just do it.
+- **Medium** — agree the approach in chat (or plan mode) first, then build.
+- **Multi-session or hard to reverse** — write a short spec for Joe to read in `docs/superpowers/specs/`, then a lean plan in `docs/superpowers/plans/`. (The directory name is historical; existing files stay where they are.)
 
-Current design spec: `docs/superpowers/specs/2026-03-30-project-revival-design.md`
+Practices:
+
+- Write tests with the code, and end every task green on the suite that covers it.
+- Get onto the real stack early: the live dev stack or the device is where specs and reviews miss things.
+- Before opening a pull request, run `make check` and get one independent review of the whole branch (`/code-review`).
+- One pull request per sitting. A merge to `main` deploys to the VPS, so merging is Joe's call.
+- Before building from a plan written in an earlier sitting, re-read it against the current code and correct it first.
+- At the end of a session run `make tidy`; it stops and removes this repo's dev containers and network (volumes and data are kept).
+
+Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
 
 ## Current Phase
 

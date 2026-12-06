@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useRegistrationEnabled } from '@/hooks/use-registration-enabled';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
@@ -15,6 +16,7 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const { register } = useAuth();
   const navigate = useNavigate();
+  const { enabled: registrationEnabled, isLoading: configLoading } = useRegistrationEnabled();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,6 +44,19 @@ export default function RegisterPage() {
       setLoading(false);
     }
   };
+
+  if (configLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  // Registration is closed on this instance: never show the form.
+  if (!registrationEnabled) {
+    return <Navigate to="/login" replace />;
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
