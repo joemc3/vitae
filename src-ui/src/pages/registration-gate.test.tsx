@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import LoginPage from '@/pages/login';
@@ -46,7 +46,12 @@ describe('sign-in page', () => {
     renderAt('/login');
     await waitFor(() => expect(getPublicConfig).toHaveBeenCalled());
     await screen.findByRole('button', { name: 'Sign in' });
-    await waitFor(() => expect(screen.queryByText('Create one')).not.toBeInTheDocument());
+    // Let the resolved response reach the hook before asserting, so this cannot
+    // pass merely because the link is absent while still loading.
+    await act(async () => {
+      await getPublicConfig.mock.results[0].value;
+    });
+    expect(screen.queryByText('Create one')).not.toBeInTheDocument();
   });
 
   it('hides "Create one" when the config request fails', async () => {

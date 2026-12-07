@@ -63,7 +63,7 @@ Public Sites (Nginx)  ←── serves ────┘
 ├── src-ui/           # React admin frontend (Vite + TypeScript)
 ├── src-generator/    # Next.js site/theme generator
 ├── docs/superpowers/ # Design specs and implementation plans
-│   ├── specs/        # Approved specs (brainstorm → spec phase output)
+│   ├── specs/        # Approved specs
 │   └── plans/        # Implementation plans (plan phase output)
 └── docker-compose.yml
 ```
