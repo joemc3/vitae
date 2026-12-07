@@ -9,6 +9,10 @@ export interface RegisterRequest {
   password: string;
 }
 
+export interface PublicConfig {
+  registration_enabled: boolean;
+}
+
 export interface TokenResponse {
   access_token: string;
   token_type: string;

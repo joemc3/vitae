@@ -2,6 +2,7 @@ import axios from 'axios';
 import type {
   LoginRequest,
   RegisterRequest,
+  PublicConfig,
   TokenResponse,
   UserResponse,
   UsernameRequest,
@@ -58,6 +59,12 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+// Public config (no sign-in needed)
+export async function getPublicConfig(): Promise<PublicConfig> {
+  const res = await api.get<PublicConfig>('/api/config');
+  return res.data;
+}
 
 // Auth
 export async function register(data: RegisterRequest): Promise<TokenResponse> {
