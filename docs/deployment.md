@@ -51,7 +51,7 @@ Contents:
 deploy ALL=(root) NOPASSWD: /usr/bin/docker compose -f /opt/vitae/docker-compose.prod.yml *, /usr/bin/docker image prune -f
 ```
 
-Two other server rules matter to this account. If the server's SSH configuration has an `AllowUsers` line, it must name `deploy` as well as the accounts already there: add to it, never replace it, and do not create one where there is none (read [SSH access](#ssh-access-and-hardening) before changing it). And with password login turned off, the account is reachable by key only.
+Two other server rules matter to this account. If the server's SSH configuration has an `AllowUsers` line, it must name `deploy` as well as the accounts already there (`sudo sshd -T | grep -i allowusers` shows whether there is one): add to it, never replace it, and do not create one where there is none (read [SSH access](#ssh-access-and-hardening) before changing it). And with password login turned off, the account is reachable by key only.
 
 The account is not permanent: it can be removed from the server without any change on the GitHub side. If a deploy is refused, check that it still exists before you suspect the key (see [Troubleshooting](#deploy-job-fails-at-ssh-or-scp-permission-denied)).
 
@@ -63,7 +63,7 @@ On your local machine:
 ssh-keygen -t ed25519 -C "vitae-gha-deploy" -f ~/.ssh/vitae-deploy -N ""
 ```
 
-Install the **public** key for `deploy` on the VPS. `deploy` is created without a password, and password login is turned off (see [SSH access](#ssh-access-and-hardening)), so `ssh-copy-id deploy@...` cannot work. Instead, log in as your normal user and write the file as root. Put the single line from `~/.ssh/vitae-deploy.pub` (on your local machine) in place of the placeholder:
+Install the **public** key for `deploy` on the VPS. `deploy` is created without a password, and password login is normally turned off (see [SSH access](#ssh-access-and-hardening)), so `ssh-copy-id deploy@...` cannot work. Instead, log in as your normal user and write the file as root. Put the single line from `~/.ssh/vitae-deploy.pub` (on your local machine) in place of the placeholder:
 
 ```bash
 echo '<the one line from vitae-deploy.pub>' | sudo tee -a /home/deploy/.ssh/authorized_keys > /dev/null
@@ -78,7 +78,7 @@ Check from your local machine, using only that key. You should see `ok`:
 ssh -i ~/.ssh/vitae-deploy -o IdentitiesOnly=yes deploy@2524.cloud 'echo ok'
 ```
 
-You'll add the **private** key (`~/.ssh/vitae-deploy`) to GitHub Actions secrets in step 8.
+You'll add the **private** key (`~/.ssh/vitae-deploy`) to GitHub Actions secrets in step 11.
 
 ### 4. Create `/opt/vitae/`
 
@@ -123,9 +123,7 @@ chmod 600 .env
 docker pull ghcr.io/joemc3/vitae-ui:latest
 ```
 
-If that is refused, do this step.
-
-A refused pull shows an `unauthorized` or `denied` error. The VPS then needs a login:
+If that is refused (an `unauthorized` or `denied` error), the VPS needs a login:
 
 1. On GitHub, go to your account settings → Developer settings → Personal access tokens → Tokens (classic). Create a token with **`read:packages`** scope only. Copy it.
 2. On the VPS, log in as the user the pulls run as. The workflow pulls through `sudo docker compose`, so that is root:
@@ -134,7 +132,7 @@ A refused pull shows an `unauthorized` or `denied` error. The VPS then needs a l
 echo "<your-PAT>" | sudo docker login ghcr.io -u joemc3 --password-stdin
 ```
 
-This writes the credentials to root's Docker config on the VPS. (Untested: the images have been public, so no login has been in use. If a pull is still refused after this, check which user's Docker config the pull reads.) Credentials stored under `~deploy` are lost if the `deploy` account is ever recreated.
+This writes the credentials to root's Docker config on the VPS. (Untested here, since the images are only pulled with a login when private. If a pull is still refused after this, check which user's Docker config the pull reads.) Credentials stored under `~deploy` are lost if the `deploy` account is ever recreated.
 
 ### 7. First boot
 
@@ -200,10 +198,10 @@ Push any commit to `main` — the deploy job should succeed end-to-end. From her
 
 - **SSH stays on public port 22.** This is the owner's decision (2026-12-07). The deploy workflow connects to plain port 22 from GitHub's runners, whose addresses change, so the port cannot be limited to a known source. Do not move the port or close it to the world as part of a deploy fix.
 - **Keep it guarded instead:** key-only login, an `AllowUsers` list, no root login, a low `MaxAuthTries`, and fail2ban.
-- **Turn password login off with a drop-in file.** Put `PasswordAuthentication no` (and a one-line comment saying why) in `/etc/ssh/sshd_config.d/00-no-password-login.conf`. It sorts before `50-cloud-init.conf`, which on cloud images sets `PasswordAuthentication yes`; the first value read wins, so the drop-in keeps winning even if cloud-init rewrites the other file. Leave `50-cloud-init.conf` as it is.
-- **To undo it** (this turns password login back on): delete that one file, then `sudo systemctl reload ssh`.
 - **Before changing any SSH setting:** keep one logged-in session open the whole time, run `sudo sshd -t` and fix any error before reloading, reload (not restart), then confirm from a **new** connection that your key still logs in. Close the old session only after that.
-- **A new account needs a name in `AllowUsers`** where that line exists. An account missing from it is refused even with a valid key, and the symptom is the same as a missing account.
+- **Turn password login off with a drop-in file.** Put `PasswordAuthentication no` (and a one-line comment saying why) in `/etc/ssh/sshd_config.d/00-no-password-login.conf`. It sorts before `50-cloud-init.conf`, which on cloud images sets `PasswordAuthentication yes`; the first value read wins, so the drop-in keeps winning even if cloud-init rewrites the other file. Leave `50-cloud-init.conf` as it is. The first-value-wins rule holds when `sshd_config` includes `sshd_config.d/*.conf` before any `PasswordAuthentication` line (the Ubuntu default), so check with `sudo sshd -T | grep -i passwordauthentication`: it must print `no` before you close your old session.
+- **To undo it** (this turns password login back on): delete that one file, then `sudo systemctl reload ssh`.
+- **A new account needs a name in `AllowUsers`** where that line exists (edit it by the safe-change routine above). An account missing from it is refused even with a valid key, and the symptom is the same as a missing account.
 
 ## Steady-state operations
 
