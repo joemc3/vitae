@@ -51,7 +51,7 @@ Contents:
 deploy ALL=(root) NOPASSWD: /usr/bin/docker compose -f /opt/vitae/docker-compose.prod.yml *, /usr/bin/docker image prune -f
 ```
 
-Two other server rules matter to this account. If the server's SSH configuration has an `AllowUsers` line, it must name `deploy` too: add to it, never replace it, and do not create one where there is none (on `2524.cloud` it reads `AllowUsers joemc3 deploy`, as of 2026-12-07; read [SSH access](#ssh-access-and-hardening) before changing it). And on `2524.cloud` password login is off (as of 2026-12-07), so the account is reachable by key only.
+Two other server rules matter to this account. If the server's SSH configuration has an `AllowUsers` line, it must name `deploy` as well as the accounts already there: add to it, never replace it, and do not create one where there is none (read [SSH access](#ssh-access-and-hardening) before changing it). And with password login turned off, the account is reachable by key only.
 
 The account is not permanent: it can be removed from the server without any change on the GitHub side. If a deploy is refused, check that it still exists before you suspect the key (see [Troubleshooting](#deploy-job-fails-at-ssh-or-scp-permission-denied)).
 
@@ -63,7 +63,7 @@ On your local machine:
 ssh-keygen -t ed25519 -C "vitae-gha-deploy" -f ~/.ssh/vitae-deploy -N ""
 ```
 
-Install the **public** key for `deploy` on the VPS. `deploy` is created without a password, and on `2524.cloud` the server refuses password login (as of 2026-12-07), so `ssh-copy-id deploy@...` cannot work. Instead, log in as your normal user and write the file as root. Put the single line from `~/.ssh/vitae-deploy.pub` (on your local machine) in place of the placeholder:
+Install the **public** key for `deploy` on the VPS. `deploy` is created without a password, and password login is turned off (see [SSH access](#ssh-access-and-hardening)), so `ssh-copy-id deploy@...` cannot work. Instead, log in as your normal user and write the file as root. Put the single line from `~/.ssh/vitae-deploy.pub` (on your local machine) in place of the placeholder:
 
 ```bash
 echo '<the one line from vitae-deploy.pub>' | sudo tee -a /home/deploy/.ssh/authorized_keys > /dev/null
@@ -117,7 +117,7 @@ chmod 600 .env
 
 ### 6. Registry login (only if the packages are private)
 
-**Skip this step if the packages are public.** `ghcr.io/joemc3/vitae-api` and `ghcr.io/joemc3/vitae-ui` pulled anonymously on 2026-12-07 (both answered HTTP 200 to an unauthenticated manifest request), and the VPS held no registry login at that time, so the deploy's `docker compose pull` needed none. Packages that CI creates can start out private, though, so on a fresh setup check first, from any machine that is not logged in to ghcr.io (`docker logout ghcr.io` first):
+**Skip this step if the packages are public.** Public packages pull anonymously, and then the deploy's `docker compose pull` needs no login. Packages that CI creates can start out private, though, so on a fresh setup check first, from any machine that is not logged in to ghcr.io (`docker logout ghcr.io` first):
 
 ```bash
 docker pull ghcr.io/joemc3/vitae-ui:latest
@@ -134,7 +134,7 @@ A refused pull shows an `unauthorized` or `denied` error. The VPS then needs a l
 echo "<your-PAT>" | sudo docker login ghcr.io -u joemc3 --password-stdin
 ```
 
-This writes the credentials to root's Docker config on the VPS. (Not tested as of 2026-12-07: the images were public, so no login was in use. If a pull is still refused after this, check which user's Docker config the pull reads.) Credentials stored under `~deploy` are lost if the `deploy` account is ever recreated.
+This writes the credentials to root's Docker config on the VPS. (Untested: the images have been public, so no login has been in use. If a pull is still refused after this, check which user's Docker config the pull reads.) Credentials stored under `~deploy` are lost if the `deploy` account is ever recreated.
 
 ### 7. First boot
 
@@ -170,7 +170,7 @@ curl -fsS https://app.vitae.2524.cloud/api/health
 
 Open `https://app.vitae.2524.cloud` in a browser — the admin UI loads.
 
-The bare root `https://vitae.2524.cloud/` answers 403 (as of 2026-12-07; an earlier version of this document said 404), and that is expected, also after sites exist: the public-sites nginx has no index file at `/` and directory listing is off. Sites are served under `/{username}` (the portfolio's output path is the username), so once a portfolio site has been generated, check `https://vitae.2524.cloud/<username>`.
+The bare root `https://vitae.2524.cloud/` answers 403 (an earlier version of this document said 404), and that is expected, also after sites exist: the public-sites nginx has no index file at `/` and directory listing is off. Sites are served under `/{username}` (the portfolio's output path is the username), so once a portfolio site has been generated, check `https://vitae.2524.cloud/<username>`.
 
 ### 10. Create your account
 
@@ -198,14 +198,12 @@ Push any commit to `main` — the deploy job should succeed end-to-end. From her
 
 ## SSH access and hardening
 
-How the deploy reaches the server, and what guards it. All of this is as of 2026-12-07; it was checked on the server then and is not visible from the repository.
-
-- **SSH stays on public port 22.** This is a decision (Joe, 2026-12-07: "leave it on 22"). The deploy workflow connects to plain port 22 from GitHub's runners, whose addresses change (two attempts on 2026-12-07, as seen in the server's log, came from different addresses), so it cannot be limited to a known source. Do not move the port or close it to the world as part of a deploy fix.
-- **What guards it:** key-only login (password login is off on `2524.cloud`, below), `AllowUsers joemc3 deploy`, `PermitRootLogin no`, `MaxAuthTries 3`, and fail2ban (0 banned and 0 failed at the check). The firewall (ufw) allows 22 from anywhere.
-- **Password login is off.** The file `/etc/ssh/sshd_config.d/00-no-password-login.conf` holds `PasswordAuthentication no` and a one-line comment. It sorts before `50-cloud-init.conf`, which sets `PasswordAuthentication yes`; the first value read wins, so the new file wins even if cloud-init rewrites the other one. `50-cloud-init.conf` was left as it was.
+- **SSH stays on public port 22.** This is the owner's decision (2026-12-07). The deploy workflow connects to plain port 22 from GitHub's runners, whose addresses change, so the port cannot be limited to a known source. Do not move the port or close it to the world as part of a deploy fix.
+- **Keep it guarded instead:** key-only login, an `AllowUsers` list, no root login, a low `MaxAuthTries`, and fail2ban.
+- **Turn password login off with a drop-in file.** Put `PasswordAuthentication no` (and a one-line comment saying why) in `/etc/ssh/sshd_config.d/00-no-password-login.conf`. It sorts before `50-cloud-init.conf`, which on cloud images sets `PasswordAuthentication yes`; the first value read wins, so the drop-in keeps winning even if cloud-init rewrites the other file. Leave `50-cloud-init.conf` as it is.
 - **To undo it** (this turns password login back on): delete that one file, then `sudo systemctl reload ssh`.
 - **Before changing any SSH setting:** keep one logged-in session open the whole time, run `sudo sshd -t` and fix any error before reloading, reload (not restart), then confirm from a **new** connection that your key still logs in. Close the old session only after that.
-- **A new account needs a name in `AllowUsers`.** An account missing from that line is refused even with a valid key, and the symptom is the same as a missing account.
+- **A new account needs a name in `AllowUsers`** where that line exists. An account missing from it is refused even with a valid key, and the symptom is the same as a missing account.
 
 ## Steady-state operations
 
@@ -294,9 +292,9 @@ sudo docker compose -f docker-compose.prod.yml up -d
 
 ### Deploy job fails at SSH or scp: Permission denied
 
-**Check that the `deploy` account exists before you touch any key or secret.** This is what happened on 2026-12-07: the deploy was refused, the `VPS_SSH_KEY` secret was re-pasted twice with no effect, and the cause was that the `deploy` user had been deleted from the server (the account files were last rewritten on 2026-09-03, and the last `deploy` login before that was in May). The server cannot tell "no such user" from "wrong key", so both give the same refusal. In the job log that reads `Permission denied (publickey,password)` (with password login off now, `Permission denied (publickey)`); in the server's auth log it reads `Invalid user deploy`, then `Too many authentication failures`. (A different failure, a key that fails to load at the `ssh-agent` step with `error in libcrypto`, most likely means the pasted `VPS_SSH_KEY` is malformed; no connection was tried.)
+**Check that the `deploy` account exists before you touch any key or secret.** On 2026-12-07 a refused deploy turned out to be a missing account, not a key. The server cannot tell "no such user" from "wrong key", so both give the same refusal. In the job log that reads `Permission denied (publickey,password)` (`Permission denied (publickey)` once password login is off); in the server's auth log it reads `Invalid user deploy`, then `Too many authentication failures`. (A different failure, a key that fails to load at the `ssh-agent` step with `error in libcrypto`, most likely means the pasted `VPS_SSH_KEY` is malformed; no connection was tried.)
 
-Log in as your normal user (`joemc3` on `2524.cloud`) and run:
+Log in as your normal user and run:
 
 ```bash
 getent passwd deploy        # empty output = the account is gone
@@ -317,12 +315,10 @@ sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys
 sudo chmod 600 /home/deploy/.ssh/authorized_keys
 ```
 
-- **User id:** let `useradd` choose. On 2026-12-07 the next free id was 1002, and `/opt/vitae` was still owned by that number, so the new account owned it again with no `chown`. If `ls -ld /opt/vitae` shows another owner, run `sudo chown deploy:deploy /opt/vitae`.
-- **Leave alone:** `/etc/sudoers.d/vitae-deploy` and `AllowUsers` were still correct on 2026-12-07 (see step 2); check them with `sudo cat /etc/sudoers.d/vitae-deploy` and `sudo sshd -T | grep -i allowusers`.
+- **User id:** let `useradd` choose. If `ls -ld /opt/vitae` then shows another owner, run `sudo chown deploy:deploy /opt/vitae`.
+- **Check, and leave alone if right:** the sudoers file from step 2 and the `AllowUsers` line, with `sudo cat /etc/sudoers.d/vitae-deploy` and `sudo sshd -T | grep -i allowusers`.
 - **The key is the same one:** the public half in `authorized_keys` must be the one that matches the private key in the `VPS_SSH_KEY` secret. No new key is needed.
 - **Test, then re-run the failed job:** the `ssh -i ~/.ssh/vitae-deploy -o IdentitiesOnly=yes deploy@2524.cloud 'echo ok'` command from step 3 should print `ok`. Then re-run the failed deploy job on GitHub.
-
-Who removed the account in September is not known; the server logs on hand began 2026-11-15.
 
 ### Other problems
 
