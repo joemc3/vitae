@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_FILES = ["docker-compose.prod.yml", "docker-compose.yml"]
 SWITCHES = {"UV_NO_SYNC": "1", "LITELLM_LOCAL_MODEL_COST_MAP": "True"}
 # A package manager other than a plain `uv run`, or `uv run` told to add something.
-INSTALLS = re.compile(r"\b(pip3?|npm|apt|apt-get|uvx)\b|\buv (sync|pip|add|lock|tool)\b|--(sync|with|refresh|upgrade)\b")
+INSTALLS = re.compile(
+    r"\b(pip3?|npm|npx|apt|apt-get|uvx)\b|\buv( -\S+)* (sync|pip|add|lock|tool)\b|--(sync|with|refresh|upgrade)\b|\buv run -w\b"
+)
 
 
 def dockerfile_instructions() -> list[str]:
@@ -40,7 +42,8 @@ def start_commands() -> list[str]:
     commands = []
     for line in dockerfile_instructions():
         if line.startswith(("CMD ", "ENTRYPOINT ")):
-            commands.append(" ".join(json.loads(line.split(" ", 1)[1])))
+            value = line.split(" ", 1)[1]
+            commands.append(" ".join(json.loads(value)) if value.startswith("[") else value)
     for service in api_image_services().values():
         for value in (service.get("command"), service.get("entrypoint"), service.get("healthcheck", {}).get("test")):
             if value:
@@ -77,4 +80,5 @@ def test_no_start_command_installs_anything():
 
 def test_the_build_installs_the_model_table_it_switches_to():
     runs = [line for line in dockerfile_instructions() if line.startswith("RUN ")]
-    assert any("python /tmp/install_model_table.py" in line for line in runs)
+    [step] = [line for line in runs if "python /tmp/install_model_table.py" in line]
+    assert "||" not in step and ";" not in step, "a failure of the table step must fail the build"

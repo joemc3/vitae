@@ -30,15 +30,13 @@ from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap  # noq
 RECORD = Path("/app/model-table.json")
 
 
-def anthropic_limits(table: dict) -> dict:
-    """Output limit of each Anthropic chat model the table gives one for."""
-    limits = {}
-    for name, entry in sorted(table.items()):
-        if entry.get("litellm_provider") == "anthropic" and entry.get("mode") == "chat":
-            limit = entry.get("max_output_tokens") or entry.get("max_tokens")
-            if limit:
-                limits[name] = limit
-    return limits
+def anthropic_models(table: dict) -> dict:
+    """Each Anthropic chat model in the table, with its output limit or None."""
+    return {
+        name: entry.get("max_output_tokens") or entry.get("max_tokens")
+        for name, entry in sorted(table.items())
+        if entry.get("litellm_provider") == "anthropic" and entry.get("mode") == "chat"
+    }
 
 
 def main(downloaded: str, source: str) -> None:
@@ -53,11 +51,12 @@ def main(downloaded: str, source: str) -> None:
 
     # A table can be large enough and still say nothing about output limits (entries
     # emptied, a field renamed), which would leave every Claude call at 4096 tokens.
-    limits, shipped_limits = anthropic_limits(table), anthropic_limits(shipped)
-    if len(limits) < len(shipped_limits) / 2:
+    models, shipped_models = anthropic_models(table), anthropic_models(shipped)
+    limited, shipped_limited = sum(map(bool, models.values())), sum(map(bool, shipped_models.values()))
+    if limited < shipped_limited / 2:
         sys.exit(
-            f"The model table from {source} gives output limits for {len(limits)} Claude models, "
-            f"the package's own for {len(shipped_limits)}; not installed."
+            f"The model table from {source} gives output limits for {limited} Claude models, "
+            f"the package's own for {shipped_limited}; not installed."
         )
 
     Path(str(files("litellm") / "model_prices_and_context_window_backup.json")).write_bytes(raw)
@@ -70,7 +69,8 @@ def main(downloaded: str, source: str) -> None:
 
     # "added" is what the package's own table did not have, with each model's output
     # limit: the image check picks current models from it without naming one.
-    added = {name: limit for name, limit in limits.items() if name not in shipped}
+    # A new model without a limit is kept, so the check sees that it has none.
+    added = {name: limit for name, limit in models.items() if name not in shipped}
     record = {
         "source": source,
         "taken_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
