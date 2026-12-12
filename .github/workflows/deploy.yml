@@ -3,6 +3,21 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # A push whose changed files are all listed here builds and deploys nothing. The
+    # list names what is skipped, so any path not on it deploys. Add a path only if
+    # nothing reads it: no image build, nothing running from an image, not
+    # docker-compose.prod.yml and no step below. src-generator/README.md is the one
+    # listed file that is copied into an image, where nothing reads it. Not every
+    # Markdown file is listed: in application source it could be read.
+    # A manual run (workflow_dispatch) is never filtered. After a failed deploy,
+    # re-run it: a later documents-only push will not retry it.
+    paths-ignore:
+      - '*.md'  # top level only
+      - 'docs/**'
+      - 'project_standards/**/*.md'
+      - 'src-api/tests/**/*.md'
+      - 'src-generator/README.md'
+      - 'src-ui/README.md'
   workflow_dispatch: {}
 
 concurrency:
