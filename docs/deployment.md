@@ -239,7 +239,7 @@ To raise the document limit, change both: `client_max_body_size` (leave about 1 
 
 ### The model table in the image
 
-The API and the worker download nothing when they start. LiteLLM's table of models (each model's output limit among it) is taken when the image is built, so it is as new as the last build. A model released after that is asked for at most 4096 tokens of output, and a long answer such as profile synthesis is cut off. To take a newer table, [run a deploy by hand](#running-a-deploy-by-hand). The build fails if the table cannot be downloaded or is unusable.
+The API and the worker download nothing when they start. LiteLLM's table of models (each model's output limit among it) is taken when the image is built, so it is as new as the last build. A Claude model released after that is asked for at most 4096 tokens of output, and a long answer such as profile synthesis is cut off. To take a newer table, [run a deploy by hand](#running-a-deploy-by-hand). The build fails if the table cannot be downloaded or is unusable.
 
 ```bash
 sudo docker exec vitae-api head -n 4 /app/model-table.json   # where and when it was taken

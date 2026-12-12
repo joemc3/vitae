@@ -59,7 +59,7 @@ RUN rm -rf generator/__tests__ generator/vitest.config.ts
 # it at every start; the copy inside the locked package lacks current models, and for
 # a model it does not know LiteLLM asks Anthropic for 4096 tokens of output at most.
 # So the build takes the current table, puts it in the package's place and switches
-# the download off. A model newer than the image's table gets that low default until
+# the download off. A Claude model newer than the image's table gets that low default until
 # the next build. A failed download or an unusable table fails the build. ADD fetches
 # the address on every build, so a changed table is not hidden by the layer cache; it
 # comes last so that a change rebuilds nothing else. Where and when the table was

@@ -12,8 +12,13 @@ x-no-way-out: &proxy
 
 services:
   sink:
-    image: vitae-api:imagecheck
+    image: ${CHECK_IMAGE}
     command: ["python", "-u", "/check/sink.py"]
+    # The API and the worker wait for it, so an early request cannot go unrecorded.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 3128), 2)"]
+      interval: 1s
+      retries: 30
     volumes:
       - ${CHECK_DIR}:/check:ro
     networks:
@@ -26,20 +31,26 @@ services:
     container_name: !reset null
 
   vitae-api:
-    image: vitae-api:imagecheck
+    image: ${CHECK_IMAGE}
     container_name: !reset null
     restart: "no"
     environment: *proxy
+    depends_on:
+      sink:
+        condition: service_healthy
     volumes:
       - ${CHECK_DIR}:/check:ro
     networks: !override
       - vitae-internal
 
   vitae-worker:
-    image: vitae-api:imagecheck
+    image: ${CHECK_IMAGE}
     container_name: !reset null
     restart: "no"
     environment: *proxy
+    depends_on:
+      sink:
+        condition: service_healthy
     networks: !override
       - vitae-internal
 

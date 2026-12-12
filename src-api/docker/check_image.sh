@@ -6,16 +6,19 @@
 #
 # Not covered: a program that ignores the proxy variables and carries on when its
 # fetch fails (it still cannot get out, so it fails here only if it matters to the
-# start); what a site build or preview fetches while it runs (web fonts); and the
-# build itself, which needs the network.
+# start); the image's own CMD and the dev compose commands (only the production
+# commands are run); what a site build, preview or resume PDF fetches while it runs
+# (web fonts); and the build itself, which needs the network.
 #
-# The build needs the network. Everything it starts is removed again; the built image
-# stays, as vitae-api:imagecheck.
+# The build needs the network. Everything it starts is removed again, and the tag of
+# the image it built (the layer cache stays).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 export CHECK_DIR="$root/src-api/docker/check"
 project="vitae-imagecheck-$$"
+# A tag of its own, so that another checkout's check cannot swap the image under this one.
+export CHECK_IMAGE="vitae-api:imagecheck-$$"
 work="$(mktemp -d)"
 
 # Throwaway values; the repository's .env is not read.
@@ -39,6 +42,7 @@ cleanup() {
         compose logs --no-color --tail=40 vitae-api vitae-worker sink 2>/dev/null || true
     fi
     compose down -v --remove-orphans >/dev/null 2>&1 || true
+    docker image rm "$CHECK_IMAGE" >/dev/null 2>&1 || true
     rm -rf "$work"
     exit "$status"
 }
@@ -46,14 +50,17 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 echo "image check: building"
-if ! docker build -f "$root/src-api/Dockerfile" -t vitae-api:imagecheck "$root" > "$work/build.log" 2>&1; then
+if ! docker build --load -f "$root/src-api/Dockerfile" -t "$CHECK_IMAGE" "$root" > "$work/build.log" 2>&1; then
     tail -n 40 "$work/build.log"
     exit 1
 fi
 
 echo "image check: starting with no network"
-compose up -d --wait --wait-timeout 120 sink vitae-api vitae-worker >/dev/null 2>&1 \
-    || { echo "the API or the worker did not start"; exit 1; }
+if ! compose up -d --wait --wait-timeout 120 sink vitae-api vitae-worker > "$work/up.log" 2>&1; then
+    tail -n 20 "$work/up.log"
+    echo "the API or the worker did not start"
+    exit 1
+fi
 echo "ok: the API answers healthy"
 
 compose logs --no-color vitae-api > "$work/api.log"
