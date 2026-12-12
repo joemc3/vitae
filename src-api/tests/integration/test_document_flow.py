@@ -300,6 +300,23 @@ class TestWord97Documents:
         resp = await client.get("/api/documents", headers=_auth_headers(token))
         assert resp.json() == []
 
+    async def test_a_non_word_doc_refuses_the_whole_request_before_anything_is_stored(self, test_env):
+        client, _, upload_dir = test_env
+        token = await _register_and_get_token(client)
+        resp = await client.post(
+            "/api/documents",
+            files=[
+                ("files", ("resume.md", b"# Invented Person", "text/markdown")),
+                ("files", ("notes.doc", b"Plain text pretending to be Word.", "application/msword")),
+            ],
+            headers=_auth_headers(token),
+        )
+        assert resp.status_code == 422
+        assert resp.json()["detail"].startswith("notes.doc is not a Word document")
+        resp = await client.get("/api/documents", headers=_auth_headers(token))
+        assert resp.json() == []
+        assert not Path(upload_dir).exists() or not any(Path(upload_dir).rglob("*.*"))
+
     async def test_docx_renamed_doc_is_stored_and_read_as_docx(self, test_env):
         client, session_factory, _ = test_env
         token = await _register_and_get_token(client)

@@ -12,6 +12,7 @@ import pytest
 
 from app.services import word97
 from app.services.word97 import DocReadError, clean, read_doc
+from tests.fixtures import cfb
 
 DOC_DIR = Path(__file__).parent.parent / "fixtures" / "doc"
 SAMPLE = DOC_DIR / "resume-lo.doc"
@@ -196,3 +197,53 @@ class TestClean:
     def test_unbalanced_marks_do_not_break_it(self):
         assert clean("\x15\x14a\x13b") == "a"
         assert clean("x\x14y\x15z") == "xyz"
+
+
+TTP = struct.pack("<HB", 0x2417, 1)  # sprmPFTtp: this paragraph ends a table row
+LIST = struct.pack("<HH", 0x460B, 1)  # sprmPIlfo: this paragraph is a list item
+
+
+class TestBuiltFiles:
+    """Files built from parts (tests/fixtures/cfb.py), for cases no writer at hand makes."""
+
+    def test_emoji_before_cell_marks_a_row_end_and_in_a_list_item(self, tmp_path):
+        # 😀 is two UTF-16 code units but one Python character; marks after it must not shift.
+        text = "😀A\x07B\x07\x07😀 item\rPlain\r"
+        runs = [(0, 4, b""), (4, 6, b""), (6, 7, TTP), (7, 15, LIST), (15, 21, b"")]
+        data = cfb.word_file(text.encode("utf-16-le"), compressed=False, papx_runs=runs)
+        assert read_doc(_write(tmp_path, data)) == "😀A\tB\n- 😀 item\nPlain"
+
+    def test_list_item_starting_with_an_emoji_after_a_table(self, tmp_path):
+        text = "x\x07y\x07\x07😀 first\r😀 second\r"
+        runs = [(0, 2, b""), (2, 4, b""), (4, 5, TTP), (5, 14, LIST), (14, 24, LIST)]
+        data = cfb.word_file(text.encode("utf-16-le"), compressed=False, papx_runs=runs)
+        assert read_doc(_write(tmp_path, data)).splitlines() == ["x\ty", "- 😀 first", "- 😀 second"]
+
+    def test_overlapping_pieces_are_refused(self, tmp_path):
+        # A 4 KB paragraph named 1,000 times would claim 4 million characters.
+        para = (b"Invented filler sentence about an invented engineer. " * 80)[:4000] + b"\r"
+        data = cfb.word_file(para, compressed=True, pieces=[(len(para), 1024, True)] * 1000)
+        with pytest.raises(DocReadError, match=r"^the file is damaged \(its pieces overlap\)$"):
+            read_doc(_write(tmp_path, data))
+
+    def test_adjacent_pieces_are_fine(self, tmp_path):
+        text = b"Invented Person\rInvented Engineer\r"
+        data = cfb.word_file(text, compressed=True, pieces=[(16, 1024, True), (len(text) - 16, 1040, True)])
+        assert read_doc(_write(tmp_path, data)) == "Invented Person\nInvented Engineer"
+
+    def test_millions_of_cell_marks_are_cheap(self, tmp_path):
+        data = cfb.word_file(b"Invented\r" + b"\x07" * 4_990_000, compressed=True)
+        started = time.monotonic()
+        assert read_doc(_write(tmp_path, data)) == "Invented"
+        assert time.monotonic() - started < 3
+
+
+class TestTrackedChanges:
+    def test_deleted_text_is_dropped_and_hidden_text_kept(self):
+        text = read_doc(str(DOC_DIR / "tracked.doc"))
+        assert text.splitlines() == [
+            "Kept before after.",
+            "Hidden: HIDDENTEXT visible.",
+            "Invented closing line.",
+        ]
+        assert "DELETED" not in text

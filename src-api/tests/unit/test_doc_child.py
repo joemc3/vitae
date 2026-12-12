@@ -137,12 +137,17 @@ class TestParentHandling:
 
 
 class TestSandbox:
-    def test_audit_hook_refuses_network_processes_and_writes(self, tmp_path):
+    def test_audit_hook_refuses_network_processes_writes_and_other_reads(self, tmp_path):
+        document = tmp_path / "cv.doc"
+        document.write_bytes(b"invented document bytes")
         target = tmp_path / "written.txt"
-        readable = DOC_DIR / "README.md"
+        existing = tmp_path / "existing.txt"
+        existing.write_text("invented")
+        secret = tmp_path / "environ"  # stands in for /proc/self/environ and other files
+        secret.write_text("JWT_SECRET=invented")
         proc = _run_isolated(f"""
-            import ctypes, os, socket, subprocess
-            w._install_audit_hook()
+            import ctypes, os, shutil, socket, subprocess
+            w._install_audit_hook({str(document)!r})
             attempts = {{
                 "socket": lambda: socket.socket(),
                 "connect": lambda: socket.create_connection(("127.0.0.1", 9)),
@@ -153,22 +158,37 @@ class TestSandbox:
                 "write": lambda: open({str(target)!r}, "w"),
                 "append": lambda: open({str(target)!r}, "ab"),
                 "os.open": lambda: os.open({str(target)!r}, os.O_WRONLY | os.O_CREAT),
+                "read other": lambda: open({str(secret)!r}, "rb"),
+                "os.open other": lambda: os.open({str(secret)!r}, os.O_RDONLY),
+                "read via ..": lambda: open({str(document)!r} + "/../environ", "rb"),
+                "remove": lambda: os.remove({str(existing)!r}),
+                "rename": lambda: os.rename({str(existing)!r}, {str(target)!r}),
+                "truncate": lambda: os.truncate({str(existing)!r}, 0),
+                "mkdir": lambda: os.mkdir({str(tmp_path / "new")!r}),
+                "chmod": lambda: os.chmod({str(existing)!r}, 0o777),
+                "symlink": lambda: os.symlink({str(existing)!r}, {str(tmp_path / "link")!r}),
+                "shutil": lambda: shutil.copyfile({str(existing)!r}, {str(target)!r}),
             }}
             for name, attempt in attempts.items():
                 try:
                     attempt()
-                    print(name, "ALLOWED")
+                    print(name + "|ALLOWED")
                 except PermissionError as e:
-                    print(name, "refused")
-            with open({str(readable)!r}, "rb") as f:
-                print("read", "ok" if f.read() else "empty")
+                    print(name + "|refused")
+            with open({str(document)!r}, "rb") as f:
+                print("read document|" + ("ok" if f.read() else "empty"))
+            import encodings.cp1252, json  # Python's own files stay readable
+            print("stdlib|ok")
         """)
         assert proc.returncode == 0, proc.stderr
-        lines = dict(line.split(" ", 1) for line in proc.stdout.splitlines())
-        assert lines.pop("read") == "ok"
-        assert lines == {name: "refused" for name in lines}
-        assert set(lines) == {"socket", "connect", "subprocess", "system", "fork", "dlopen", "write", "append", "os.open"}
+        lines = dict(line.split("|", 1) for line in proc.stdout.splitlines())
+        assert lines.pop("read document") == "ok"
+        assert lines.pop("stdlib") == "ok"
+        assert {name: "refused" for name in lines} == lines
+        assert len(lines) == 19
         assert not target.exists()
+        assert existing.read_text() == "invented"
+        assert not (tmp_path / "new").exists() and not (tmp_path / "link").exists()
 
     def test_cpu_limit_stops_a_runaway_reader(self):
         started = time.monotonic()
@@ -213,3 +233,74 @@ class TestSandbox:
                 print("refused")
         """)
         assert proc.stdout.strip() == "refused", proc.stderr
+
+
+class TestChildEntry:
+    """word97._child in process, with the limits and the hook replaced (they cannot be undone)."""
+
+    def _child(self, monkeypatch, capsysbinary, read):
+        from app.services import word97
+
+        monkeypatch.setattr(word97, "_set_limits", lambda *a: None)
+        monkeypatch.setattr(word97, "_install_audit_hook", lambda *a: None)
+        monkeypatch.setattr(word97, "read_doc", read)
+        code = word97._child(["word97.py", "cv.doc", "30", "512"])
+        return code, json.loads(capsysbinary.readouterr().out)
+
+    def test_memory_error_becomes_the_memory_reason(self, monkeypatch, capsysbinary):
+        def read(path):
+            raise MemoryError
+
+        assert self._child(monkeypatch, capsysbinary, read) == (2, {"error": MEMORY_REASON})
+
+    def test_other_exception_is_damaged_with_its_type(self, monkeypatch, capsysbinary):
+        def read(path):
+            raise KeyError("x")
+
+        assert self._child(monkeypatch, capsysbinary, read) == (2, {"error": "the file is damaged (KeyError)"})
+
+
+class TestConcurrency:
+    def test_at_most_two_readers_run_at_once(self, tmp_path, monkeypatch):
+        import threading
+
+        script = _stand_in(tmp_path, "import sys\nsys.stdout.write('{\"text\": \"Invented\"}')\n")
+        monkeypatch.setattr(document_parser, "_WORD97_SCRIPT", script)
+        slots = document_parser._DOC_CHILD_SLOTS
+        assert isinstance(slots, type(threading.BoundedSemaphore(2)))
+        # Two readers are busy: a third waits for a slot.
+        assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
+        released = False
+        try:
+            assert not slots.acquire(blocking=False)
+            done = threading.Event()
+            third = threading.Thread(target=lambda: (_parse_doc("ignored.doc"), done.set()))
+            third.start()
+            assert not done.wait(0.5)
+            slots.release()
+            released = True
+            assert done.wait(10)
+            third.join()
+        finally:
+            slots.release()
+            if not released:
+                slots.release()
+
+
+class TestChildLogging:
+    def test_a_crash_logs_the_error_output(self, tmp_path, monkeypatch, caplog):
+        script = _stand_in(tmp_path, "import sys\nsys.stderr.write('Invented traceback ' * 500)\nsys.exit(3)\n")
+        monkeypatch.setattr(document_parser, "_WORD97_SCRIPT", script)
+        with caplog.at_level("WARNING", logger="app.services.document_parser"):
+            with pytest.raises(DocReadError, match="reader stopped unexpectedly"):
+                _parse_doc("ignored.doc")
+        [record] = caplog.records
+        assert "exited with 3" in record.getMessage()
+        assert "Invented traceback" in record.getMessage()
+        assert len(record.getMessage()) < 2200
+
+    def test_a_refusal_logs_nothing(self, caplog):
+        with caplog.at_level("WARNING", logger="app.services.document_parser"):
+            with pytest.raises(DocReadError):
+                _parse_doc(str(DOC_DIR / "password.doc"))
+        assert caplog.records == []

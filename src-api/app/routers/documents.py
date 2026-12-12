@@ -1,4 +1,5 @@
 import uuid
+from pathlib import PurePosixPath
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +28,12 @@ async def upload_documents(
     current_user: dict = Depends(get_current_user),
 ):
     # Validate all files before processing any
-    from app.services.document_parser import ALLOWED_CONTENT_TYPES, resolve_content_type
+    from app.services.document_parser import (
+        ALLOWED_CONTENT_TYPES,
+        DOC_CONTENT_TYPE,
+        classify_doc,
+        resolve_content_type,
+    )
     for file in files:
         content_type = resolve_content_type(file.filename or "", file.content_type or "")
         if content_type not in ALLOWED_CONTENT_TYPES:
@@ -35,6 +41,14 @@ async def upload_documents(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail=f"Unsupported file type: {file.content_type} ({file.filename})",
             )
+        if content_type == DOC_CONTENT_TYPE:
+            # A .doc that is not Word is refused here, before any file of the request is stored.
+            content = await file.read()
+            await file.seek(0)
+            try:
+                classify_doc(content, PurePosixPath(file.filename or "untitled").name or "untitled")
+            except NotAWordDocument as e:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
     results = []
     for file in files:

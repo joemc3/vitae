@@ -162,6 +162,42 @@ class TestClassifyDoc:
 
         assert classify_doc(b"PK\x03\x04 not really a zip", "cv.doc") == self.DOCX
 
+    def test_zip_of_an_unsupported_version_is_left_to_the_docx_reader(self):
+        """zipfile raises NotImplementedError ("zip file version") for these; that was a 500."""
+        import io
+        import zipfile
+
+        from app.services.document_parser import classify_doc
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("word/document.xml", "<w:document/>")
+        data = bytearray(buf.getvalue())
+        central = data.find(b"PK\x01\x02")
+        data[central + 6] = 99  # "version needed to extract" in the central directory
+        with pytest.raises(NotImplementedError):
+            zipfile.ZipFile(io.BytesIO(bytes(data)))
+        assert classify_doc(bytes(data), "cv.doc") == self.DOCX
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b'<html xmlns:w="urn:schemas-microsoft-com:office:word"><body><p>Invented Person</p></body></html>',
+            b"\xef\xbb\xbf  \r\n<!DOCTYPE html>\n<html><body>Invented</body></html>",
+            b"MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\n",
+            "<html><body>Invented</body></html>".encode("utf-16"),
+            b"<?xml version=\"1.0\"?>\n<!-- invented -->\n<html><body>Invented</body></html>",
+        ],
+    )
+    def test_web_page_saved_as_doc(self, content):
+        from app.services.document_parser import NotAWordDocument, classify_doc
+
+        with pytest.raises(NotAWordDocument) as e:
+            classify_doc(content, "cv.doc")
+        assert str(e.value) == (
+            "cv.doc is a web page (HTML) saved with a .doc name; open it in Word and save it as .docx or PDF"
+        )
+
     def test_spreadsheet_renamed_doc(self):
         import io
         import zipfile

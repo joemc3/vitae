@@ -1,7 +1,9 @@
 import json
+import logging
 import signal
 import subprocess
 import sys
+import threading
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -10,6 +12,8 @@ import markdown
 from bs4 import BeautifulSoup
 
 from app.services.word97 import MEMORY_REASON, DocReadError
+
+logger = logging.getLogger(__name__)
 
 DOC_CONTENT_TYPE = "application/msword"
 DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -102,36 +106,43 @@ DOC_PARSE_MEMORY_MB = 512
 _WORD97_SCRIPT = str(Path(__file__).with_name("word97.py"))
 
 
+# At most two .doc readers at once: the worker runs up to ten jobs, and each reader
+# may use up to DOC_PARSE_MEMORY_MB.
+_DOC_CHILD_SLOTS = threading.BoundedSemaphore(2)
+
+
 def _parse_doc(file_path: str) -> str:
     """Text of a Word 97-2003 .doc, read by word97.py in a limited child process.
 
     The child gets no environment (so no secrets), the interpreter's isolated mode,
     memory/CPU/file limits and an audit hook that refuses network, processes and
-    writes. Raises DocReadError with a reason for the user.
+    changes to the file system and reads nothing but the document and Python's own
+    files. Raises DocReadError with a reason for the user.
     """
     timeout = DOC_PARSE_TIMEOUT_SECONDS
+    too_long = f"reading it took longer than {timeout} seconds, so it was stopped; the file may be damaged"
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", _WORD97_SCRIPT, file_path, str(timeout), str(DOC_PARSE_MEMORY_MB)],
-            env={"PYTHONIOENCODING": "utf-8"},
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise DocReadError(
-            f"reading it took longer than {timeout} seconds, so it was stopped; the file may be damaged"
-        )
-    if proc.returncode == -signal.SIGXCPU:
-        raise DocReadError(
-            f"reading it took longer than {timeout} seconds, so it was stopped; the file may be damaged"
-        )
-    if proc.returncode == -signal.SIGKILL:
-        raise DocReadError(MEMORY_REASON)
+        with _DOC_CHILD_SLOTS:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", _WORD97_SCRIPT, file_path, str(timeout), str(DOC_PARSE_MEMORY_MB)],
+                env={"PYTHONIOENCODING": "utf-8"},
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as e:
+        _log_child(f"timed out after {timeout} s", e.stderr)
+        raise DocReadError(too_long)
     try:
         result = json.loads(proc.stdout)
     except ValueError:
         result = None
+    if proc.returncode not in (0, 2) or not isinstance(result, dict):
+        _log_child(f"exited with {proc.returncode}", proc.stderr)
+    if proc.returncode == -signal.SIGXCPU:
+        raise DocReadError(too_long)
+    if proc.returncode == -signal.SIGKILL:
+        raise DocReadError(MEMORY_REASON)
     if not isinstance(result, dict):
         raise DocReadError("the file is damaged (the reader stopped unexpectedly)")
     if isinstance(result.get("error"), str):
@@ -142,6 +153,11 @@ def _parse_doc(file_path: str) -> str:
     if not text.strip():
         raise DocReadError("no text was found in it")
     return text
+
+
+def _log_child(what: str, stderr: bytes | None) -> None:
+    detail = (stderr or b"")[:2000].decode("utf-8", errors="replace")
+    logger.warning("The .doc reader %s; its error output: %s", what, detail or "(none)")
 
 
 class NotAWordDocument(Exception):
@@ -165,8 +181,10 @@ def classify_doc(content: bytes, filename: str) -> str:
         try:
             with zipfile.ZipFile(BytesIO(content)) as z:
                 names = set(z.namelist())
-        except (zipfile.BadZipFile, ValueError):
-            return DOCX_CONTENT_TYPE  # damaged .docx: the parse reports it
+        except MemoryError:
+            raise
+        except Exception:  # BadZipFile, NotImplementedError ("zip file version") and the like
+            return DOCX_CONTENT_TYPE  # a damaged .docx: the worker's parse reports it
         if "word/document.xml" in names or not names & {"xl/workbook.xml", "ppt/presentation.xml"}:
             return DOCX_CONTENT_TYPE
         raise NotAWordDocument(
@@ -179,12 +197,27 @@ def classify_doc(content: bytes, filename: str) -> str:
         raise NotAWordDocument(
             f"{filename} is an RTF file, not a Word document; RTF is not accepted, so save it as .docx or PDF"
         )
+    if _looks_like_web_page(content):
+        raise NotAWordDocument(
+            f"{filename} is a web page (HTML) saved with a .doc name; open it in Word and save it as .docx or PDF"
+        )
     if _looks_like_text(content):
         raise NotAWordDocument(
             f"{filename} is not a Word document (it looks like plain text); "
             "if it is text, rename it to .txt and upload it again, otherwise " + _SAVE_AS
         )
     raise NotAWordDocument(f"{filename} is not a Word document (it looks like unknown data); {_SAVE_AS}")
+
+
+def _looks_like_web_page(content: bytes) -> bool:
+    """HTML or MHTML, as Word's "Save as Web Page" and many web apps write it."""
+    head = content[:4096]
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = head.decode("utf-16", errors="ignore")
+    else:
+        text = head.decode("latin-1")
+    text = text.lstrip("\ufeff\xef\xbb\xbf \t\r\n").lower()
+    return text.startswith(("<html", "<!doctype html", "mime-version:")) or "<html" in text
 
 
 def _looks_like_text(content: bytes) -> bool:

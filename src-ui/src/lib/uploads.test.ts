@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { checkFile, typeList, uploadEach, type UploadRules } from '@/lib/uploads';
+import { checkFile, failureText, typeList, uploadEach, type UploadRules } from '@/lib/uploads';
 
 const rules: UploadRules = { extensions: ['.doc', '.docx', '.md', '.pdf', '.pptx', '.txt', '.xlsx'], maxMb: 10 };
 const MB = 1024 * 1024;
@@ -77,5 +77,18 @@ describe('uploadEach', () => {
       { name: 'server-says-413.pdf', reason: 'larger than the 10 MB limit' },
       { name: 'server-says-no.pdf', reason: 'Bad file' },
     ]);
+  });
+});
+
+describe('failureText', () => {
+  it('puts the name before a reason that does not mention it', () => {
+    expect(failureText({ name: 'huge.pdf', reason: 'larger than the 10 MB limit' })).toBe(
+      'huge.pdf: larger than the 10 MB limit'
+    );
+  });
+
+  it('does not repeat the name when the reason starts with it', () => {
+    const reason = 'old.doc is not a Word document (it looks like plain text)';
+    expect(failureText({ name: 'old.doc', reason })).toBe(reason);
   });
 });

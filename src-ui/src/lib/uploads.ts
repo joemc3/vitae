@@ -44,6 +44,11 @@ export function checkFile(file: File, rules: UploadRules): string | null {
   return null;
 }
 
+/** "name: reason", unless the reason already starts with the name (the API names the file in some refusals). */
+export function failureText(failure: UploadFailure): string {
+  return failure.reason.startsWith(failure.name) ? failure.reason : `${failure.name}: ${failure.reason}`;
+}
+
 /** A readable reason from a failed upload request (axios error or other). */
 export function uploadErrorReason(err: unknown, rules: UploadRules): string {
   const e = err as { response?: { status?: number; data?: unknown }; message?: string };

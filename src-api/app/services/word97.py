@@ -7,14 +7,18 @@ The piece table maps the text, in order, to runs of the WordDocument stream that
 either cp1252 ("compressed") or UTF-16LE. The main text, footnotes, headers and text
 boxes all live in that one sequence. A cell mark (0x07) ends a table cell, or a table
 row when its paragraph carries sprmPFTtp; a paragraph with sprmPIlfo is a list item.
+Text a tracked change marks deleted (sprmCFRMarkDel in the character properties) is
+dropped; hidden text is kept. Pieces that overlap are refused as damaged.
 Fields (0x13 code 0x14 result 0x15) keep their result and lose their code.
 
 Reference: [MS-DOC] Word (.doc) Binary File Format.
 
 This module imports only the standard library and olefile: the API runs it as a script
-in a child process (`python -I -B word97.py <path> <timeout s> <memory MB>`) that sets
-its own resource limits and refuses network, process and write access before reading.
-See document_parser._parse_doc.
+in a child process (`python -I -B word97.py <path> <timeout s> <memory MB>`). Before
+reading, the child sets its own memory, CPU, file-size and open-file limits, then
+installs an audit hook that refuses network access, new processes, native libraries
+and any change to the file system, and allows reading only the document and the
+interpreter's own files. See document_parser._parse_doc.
 """
 
 import bisect
@@ -131,8 +135,12 @@ def _read(ole) -> str:
     fc_clx, lcb_clx = _u32(wd, pos + 33 * 8), _u32(wd, pos + 33 * 8 + 4)
     fc_papx, lcb_papx = _u32(wd, pos + 13 * 8), _u32(wd, pos + 13 * 8 + 4)
 
+    fc_chpx, lcb_chpx = _u32(wd, pos + 12 * 8), _u32(wd, pos + 12 * 8 + 4)
+
     pieces = _pieces(table, fc_clx, lcb_clx)
+    _refuse_overlaps(pieces)
     row_ends, list_starts = _paragraph_marks(wd, table, fc_papx, lcb_papx)
+    deleted = _deleted_runs(wd, table, fc_chpx, lcb_chpx)
 
     out = []
     total = 0
@@ -143,36 +151,61 @@ def _read(ole) -> str:
         if cp_len > MAX_CHARS or total + cp_len > MAX_CHARS:
             raise DocReadError(TOO_LARGE_REASON)
         chunk = wd[fc:fc + cp_len * step]
-        text = chunk.decode("cp1252" if compressed else "utf-16-le", errors="replace")
+        text = _piece_text(chunk, fc, step, row_ends, list_starts, deleted)
         total += len(text)
         if total > MAX_CHARS:
             raise DocReadError(TOO_LARGE_REASON)
-        out.append(_mark_cells_and_lists(text, fc, step, row_ends, list_starts))
+        out.append(text)
     return clean("".join(out))
 
 
-def _mark_cells_and_lists(text, fc, step, row_ends, list_starts):
-    """Cell marks become tabs (row ends become line ends); list items get "- "."""
-    edits = {}
-    if "\x07" in text:
-        for m in re.finditer("\x07", text):
-            i = m.start()
-            edits[i] = "\n" if _in_ranges(row_ends, fc + i * step) else "\t"
+def _refuse_overlaps(pieces):
+    """Two pieces may not share bytes: that is how a small file would claim millions of characters."""
+    spans = sorted((fc, fc + cp_len * (1 if compressed else 2)) for cp_len, fc, compressed in pieces if cp_len)
+    for (_, end), (start, _) in zip(spans, spans[1:]):
+        if start < end:
+            raise _damaged("its pieces overlap")
+
+
+def _piece_text(chunk, fc, step, row_ends, list_starts, deleted):
+    """A piece's text: deleted runs dropped, cell marks as tabs (row ends as line ends),
+    list items prefixed "- ".
+
+    The piece is cut at every range boundary and list start that falls inside it, and
+    each cut is decoded as a whole, so the work grows with the number of property runs,
+    not with the number of cell marks. Positions are in code units of the raw bytes
+    (1 byte for cp1252, 2 for UTF-16), never in decoded characters: a character outside
+    the Basic Multilingual Plane is two UTF-16 code units but one Python character, and
+    would shift every later mark.
+    """
+    encoding = "cp1252" if step == 1 else "utf-16-le"
+    units = len(chunk) // step
+    if units == 0:
+        return ""
+    end = fc + units * step
+
+    def unit(f):  # first whole code unit at or after byte offset f, within the piece
+        return min(units, max(0, -(-(f - fc) // step)))
+
+    cuts = {0, units}
+    for starts, ends in (row_ends, deleted):
+        for k in range(bisect.bisect_right(ends, fc), bisect.bisect_left(starts, end)):
+            cuts.add(unit(starts[k]))
+            cuts.add(unit(ends[k]))
     lo = bisect.bisect_left(list_starts, fc)
-    hi = bisect.bisect_left(list_starts, fc + len(text) * step)
-    for f in list_starts[lo:hi]:
-        if (f - fc) % step == 0:
-            i = (f - fc) // step
-            edits[i] = "- " + edits.get(i, text[i])
-    if not edits:
-        return text
+    hi = bisect.bisect_left(list_starts, end)
+    prefixes = {(f - fc) // step for f in list_starts[lo:hi] if (f - fc) % step == 0}
+    cuts |= prefixes
+    bounds = sorted(cuts)
     parts = []
-    prev = 0
-    for i in sorted(edits):
-        parts.append(text[prev:i])
-        parts.append(edits[i])
-        prev = i + 1
-    parts.append(text[prev:])
+    for a, b in zip(bounds, bounds[1:]):
+        at = fc + a * step
+        if _in_ranges(deleted, at):
+            continue
+        if a in prefixes:
+            parts.append("- ")
+        segment = chunk[a * step:b * step].decode(encoding, errors="replace")
+        parts.append(segment.replace("\x07", "\n" if _in_ranges(row_ends, at) else "\t"))
     return "".join(parts)
 
 
@@ -205,22 +238,25 @@ def _pieces(table, fc_clx, lcb_clx):
     return res
 
 
-def _paragraph_marks(wd, table, fc_plc, lcb):
-    """(row-end FC ranges as (starts, ends), sorted list-paragraph start FCs).
+def _fkp_pages(wd, table, fc_plc, lcb):
+    """Each distinct 512-byte property page a PlcBte (PAPX or CHPX index) names, once.
 
-    Best effort: a damaged property index loses table rows and list marks, not text.
-    Each property page is read once, however often the index names it.
+    Best effort: a damaged index loses formatting (rows, lists, deletions), not text.
     """
-    starts, ends, list_starts = [], [], set()
     plc = table[fc_plc:fc_plc + lcb]
     if lcb < 12 or (lcb - 4) % 8 or len(plc) != lcb:
-        return ([], []), []
+        return []
     n = (lcb - 4) // 8
-    pages = {_u32(plc, (n + 1) * 4 + k * 4) & 0x3FFFFF for k in range(n)}
-    for pn in sorted(pages):
-        page = wd[pn * 512:pn * 512 + 512]
-        if len(page) != 512:
-            continue
+    numbers = {_u32(plc, (n + 1) * 4 + k * 4) & 0x3FFFFF for k in range(n)}
+    pages = (wd[pn * 512:pn * 512 + 512] for pn in sorted(numbers))
+    return [page for page in pages if len(page) == 512]
+
+
+def _paragraph_marks(wd, table, fc_plc, lcb):
+    """(row-end FC ranges, sorted list-paragraph start FCs) from the PAPX pages."""
+    ranges, list_starts = [], set()
+    seen = {}  # property list -> (row end?, list item?): runs mostly share a few lists
+    for page in _fkp_pages(wd, table, fc_plc, lcb):
         crun = page[511]
         if 4 * (crun + 1) + 13 * crun > 511:
             continue
@@ -236,42 +272,85 @@ def _paragraph_marks(wd, table, fc_plc, lcb):
                 start, length = b_off + 2, 2 * page[b_off + 1]
             else:
                 start, length = b_off + 1, 2 * cb - 1
-            grp = page[start:start + length]
-            ttp, listed = _scan_sprms(grp[2:])  # after the 2-byte style index
+            grpprl = page[start:start + length][2:]  # after the 2-byte style index
+            if grpprl not in seen:
+                seen[grpprl] = _row_end_and_list(grpprl)
+            ttp, listed = seen[grpprl]
             if ttp:
-                starts.append(rgfc[r])
-                ends.append(rgfc[r + 1])
+                ranges.append((rgfc[r], rgfc[r + 1]))
             if listed:
                 list_starts.add(rgfc[r])
-    order = sorted(range(len(starts)), key=starts.__getitem__)
-    return ([starts[i] for i in order], [ends[i] for i in order]), sorted(list_starts)
+    return _merge(ranges), sorted(list_starts)
+
+
+def _row_end_and_list(grpprl):
+    ttp = listed = False
+    for sprm, i in _sprms(grpprl):
+        if sprm in (0x2417, 0x244C) and i < len(grpprl):  # sprmPFTtp, sprmPFInnerTtp
+            ttp = ttp or grpprl[i] == 1
+        elif sprm == 0x460B and i + 2 <= len(grpprl):  # sprmPIlfo
+            listed = struct.unpack_from("<H", grpprl, i)[0] != 0
+    return ttp, listed
+
+
+def _deleted_runs(wd, table, fc_plc, lcb):
+    """FC ranges of text marked deleted by tracked changes (sprmCFRMarkDel, 0x0800), from the CHPX pages.
+
+    Hidden (vanished) text is kept, as the .docx reader keeps it.
+    """
+    ranges = []
+    seen = {}  # property list -> deleted?
+    for page in _fkp_pages(wd, table, fc_plc, lcb):
+        crun = page[511]
+        if 4 * (crun + 1) + crun > 511:
+            continue
+        rgfc = struct.unpack_from(f"<{crun + 1}I", page, 0)
+        for r in range(crun):
+            b_off = page[4 * (crun + 1) + r] * 2
+            if b_off == 0 or b_off >= 511:
+                continue
+            grpprl = page[b_off + 1:b_off + 1 + page[b_off]]
+            if grpprl not in seen:
+                seen[grpprl] = any(
+                    sprm == 0x0800 and i < len(grpprl) and grpprl[i] == 1  # sprmCFRMarkDel
+                    for sprm, i in _sprms(grpprl)
+                )
+            if seen[grpprl]:
+                ranges.append((rgfc[r], rgfc[r + 1]))
+    return _merge(ranges)
+
+
+def _merge(ranges):
+    """Sorted, non-overlapping (starts, ends) from (start, end) pairs."""
+    starts, ends = [], []
+    for start, end in sorted(r for r in ranges if r[0] < r[1]):
+        if ends and start <= ends[-1]:
+            ends[-1] = max(ends[-1], end)
+        else:
+            starts.append(start)
+            ends.append(end)
+    return starts, ends
 
 
 _FIXED_OPERAND = {0: 1, 1: 1, 2: 2, 3: 4, 4: 2, 5: 2, 7: 3}
 
 
-def _scan_sprms(grpprl: bytes):
-    """(row end?, list paragraph?) from a paragraph's property list."""
-    ttp = listed = False
+def _sprms(grpprl: bytes):
+    """(sprm, operand offset) for each property in a property list."""
     i = 0
     while i + 2 <= len(grpprl):
         sprm = struct.unpack_from("<H", grpprl, i)[0]
         i += 2
+        yield sprm, i
         spra = sprm >> 13
-        if sprm in (0x2417, 0x244C) and i < len(grpprl):  # sprmPFTtp, sprmPFInnerTtp
-            ttp = ttp or grpprl[i] == 1
-        elif sprm == 0x460B and i + 2 <= len(grpprl):  # sprmPIlfo
-            listed = struct.unpack_from("<H", grpprl, i)[0] != 0
         if spra == 6:
             if i >= len(grpprl):
-                break
+                return
             if sprm == 0xC615 and grpprl[i] == 255:  # sprmPChgTabs long form: stop here
-                break
-            size = grpprl[i] + 1
+                return
+            i += grpprl[i] + 1
         else:
-            size = _FIXED_OPERAND[spra]
-        i += size
-    return ttp, listed
+            i += _FIXED_OPERAND[spra]
 
 
 def _in_ranges(ranges, fc):
@@ -328,8 +407,18 @@ _BLOCKED_EVENTS = {
     "os.fork",
     "os.forkpty",
     "pty.spawn",
+    "os.remove",
+    "os.rename",
+    "os.truncate",
+    "os.mkdir",
+    "os.rmdir",
+    "os.symlink",
+    "os.link",
+    "os.chmod",
+    "os.chown",
+    "os.utime",
 }
-_BLOCKED_PREFIXES = ("socket.", "ctypes.")
+_BLOCKED_PREFIXES = ("socket.", "ctypes.", "shutil.")
 
 
 def _set_limits(timeout_s: int, memory_mb: int) -> None:
@@ -349,11 +438,34 @@ def _set_limits(timeout_s: int, memory_mb: int) -> None:
             pass  # macOS refuses RLIMIT_AS; the other limits still hold
 
 
-def _install_audit_hook() -> None:
-    """Refuse network, new processes, native libraries and writing files from here on."""
+def _install_audit_hook(document_path: str) -> None:
+    """From here on: no network, no new processes, no native libraries, no changes to
+    the file system, and reading only the document and the interpreter's own files
+    (under sys.prefix, sys.base_prefix and the sys.path entries).
+
+    What the read needs and would load lazily (the two text codecs, json) is imported
+    first, so the hook does not have to allow it later.
+    """
+    import encodings.cp1252  # noqa: F401
+    import encodings.utf_16_le  # noqa: F401
+    import json  # noqa: F401
     import os
 
     write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+    allowed_files = {os.path.abspath(document_path), os.path.realpath(document_path)}
+    roots = set()
+    for entry in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix, *sys.path):
+        if entry:
+            for form in (os.path.abspath(entry), os.path.realpath(entry)):
+                allowed_files.add(form)  # a sys.path entry may be a zip file
+                roots.add(os.path.join(form, ""))
+    roots = tuple(roots)
+
+    def readable(path) -> bool:
+        if isinstance(path, int):
+            return True  # an already open descriptor
+        full = os.path.abspath(os.fsdecode(path))
+        return full in allowed_files or full.startswith(roots)
 
     def hook(event, args):
         if event in _BLOCKED_EVENTS or event.startswith(_BLOCKED_PREFIXES):
@@ -365,6 +477,8 @@ def _install_audit_hook() -> None:
                 isinstance(flags, int) and flags & write_flags
             ):
                 raise PermissionError("writing files is not allowed while reading a document")
+            if not readable(args[0]):
+                raise PermissionError("only the document may be read")
 
     sys.addaudithook(hook)
 
@@ -372,7 +486,7 @@ def _install_audit_hook() -> None:
 def _child(argv) -> int:
     path, timeout_s, memory_mb = argv[1], int(argv[2]), int(argv[3])
     _set_limits(timeout_s, memory_mb)
-    _install_audit_hook()
+    _install_audit_hook(path)
     try:
         result, code = {"text": read_doc(path)}, 0
     except DocReadError as e:
