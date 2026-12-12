@@ -1,17 +1,17 @@
 # Deployment
 
-Vitae deploys to a single VPS behind Pangolin/Traefik. Every push to `main` triggers a GitHub Actions workflow that builds two images, pushes them to GHCR, and SSHes into the VPS to restart the stack. This document covers the **one-time bootstrap** (manual) and the **steady-state operations** (everyday tasks once bootstrap is done).
+Vitae deploys to a single VPS behind Pangolin/Traefik. A push to `main` that changes more than documents triggers a GitHub Actions workflow that builds two images, pushes them to GHCR, and SSHes into the VPS to restart the stack. This document covers the **one-time bootstrap** (manual) and the **steady-state operations** (everyday tasks once bootstrap is done).
 
 ## Architecture (one-page summary)
 
 - **Containers** live under `/opt/vitae/` on the VPS.
 - **Network:** all routable services attach to the existing `pangolin` Docker network. Pangolin's admin UI handles hostname → container routing. No host ports exposed.
 - **Hostnames:**
-  - `app.vitae.2524.cloud` — admin UI (`/`) + API (`/api/*`), both via `vitae-ui` and `vitae-api`
+  - `app.vitae.2524.cloud` — admin UI and API. Requests reach `vitae-ui`, whose nginx serves the interface and passes `/api/*` and `/health` on to `vitae-api` (see [Upload size limits](#upload-size-limits))
   - `vitae.2524.cloud` — public portfolio + targeted sites, served by `vitae-public-sites`
 - **Images:** `ghcr.io/joemc3/vitae-api:latest` (used by both `vitae-api` and `vitae-worker`) and `ghcr.io/joemc3/vitae-ui:latest`. Public sites is stock `nginx:alpine`.
 - **Secrets:** `/opt/vitae/.env` on the VPS, never in git.
-- **Deploy trigger:** push to `main` → `.github/workflows/deploy.yml`.
+- **Deploy trigger:** push to `main` → `.github/workflows/deploy.yml`. A push that changes only documents starts nothing; the list of what counts is `paths-ignore` in that file. See [Running a deploy by hand](#running-a-deploy-by-hand).
 
 See `docs/superpowers/specs/2026-05-12-phase3e-b-deployment-design.md` for the full design.
 
@@ -136,7 +136,7 @@ This writes the credentials to root's Docker config on the VPS. (Untested here, 
 
 ### 7. First boot
 
-You need the images in GHCR before this works (the pull needs no login only if the packages are public; see step 6). Push a commit to `main` (any commit — even a no-op) and let the `build-and-push` job complete. The `deploy` job will fail (no secrets yet, expected). Then on the VPS:
+You need the images in GHCR before this works (the pull needs no login only if the packages are public; see step 6). [Run the workflow by hand](#running-a-deploy-by-hand) (an empty or documents-only commit starts no run) and let the `build-and-push` job complete. The `deploy` job will fail (no secrets yet, expected). Then on the VPS:
 
 ```bash
 cd /opt/vitae
@@ -149,21 +149,24 @@ Alembic runs migrations during API startup. Wait for `Application startup comple
 
 ### 8. Register Pangolin resources
 
-In Pangolin's admin UI, create three resources:
+In Pangolin's admin UI, create two resources:
 
 | Resource name        | Hostname                       | Path        | Target container     | Port |
 |----------------------|--------------------------------|-------------|----------------------|------|
 | `vitae-admin`        | `app.vitae.2524.cloud`         | `/`         | `vitae-ui`           | 80   |
-| `vitae-api`          | `app.vitae.2524.cloud`         | `/api/*`    | `vitae-api`          | 8000 |
 | `vitae-public-sites` | `vitae.2524.cloud`             | `/`         | `vitae-public-sites` | 80   |
 
-Pangolin handles TLS via your existing cert setup. (If your Pangolin version doesn't support multi-target routes on a single resource, create the api route as a sibling resource on the same hostname with a higher priority.)
+No separate resource for `/api/*` is needed: `vitae-ui`'s nginx (`src-ui/nginx.conf`) passes those requests to `vitae-api`, and applies the [upload size limit](#upload-size-limits) on the way.
+
+Pangolin handles TLS via your existing cert setup.
 
 ### 9. Smoke checks
 
 ```bash
-curl -fsS https://app.vitae.2524.cloud/api/health
-# {"status":"healthy",...}
+curl -fsS -i https://app.vitae.2524.cloud/api/health
+# HTTP/2 200
+# server: nginx/...            <- the request went through vitae-ui
+# {"status":"ok","database":"connected"}
 ```
 
 Open `https://app.vitae.2524.cloud` in a browser — the admin UI loads.
@@ -192,7 +195,7 @@ In the GitHub repo → Settings → Secrets and variables → Actions, add:
 | `VPS_USER`     | `deploy`                                                             |
 | `VPS_SSH_KEY`  | contents of `~/.ssh/vitae-deploy` (the private key, full file)       |
 
-Push any commit to `main` — the deploy job should succeed end-to-end. From here on, push-to-main is the deploy mechanism.
+[Run the workflow by hand](#running-a-deploy-by-hand) — the deploy job should succeed end-to-end. From here on, a push to `main` that changes more than documents deploys by itself.
 
 ## SSH access and hardening
 
@@ -206,6 +209,31 @@ Push any commit to `main` — the deploy job should succeed end-to-end. From her
 ## Steady-state operations
 
 All commands run on the VPS unless noted.
+
+### Running a deploy by hand
+
+From your local machine:
+
+```bash
+gh workflow run deploy.yml --ref main
+```
+
+Or on GitHub: Actions → **Deploy** → **Run workflow**, with `main` as the branch. A manual run builds and deploys whatever `main` holds, whichever files changed.
+
+A documents-only push starts no run, so it also does not retry an earlier deploy that failed. Run the workflow by hand, or re-run the failed run if no newer run has succeeded since (re-running an older one puts that older commit back).
+
+### Upload size limits
+
+The admin app sends each document in its own request. Two limits apply to it:
+
+| Limit | Value | Set in | What refusal looks like |
+|---|---|---|---|
+| Whole request | 11 MB | `client_max_body_size` in `src-ui/nginx.conf` | `413` with an HTML page ending `nginx/...` |
+| One document | 10 MB | `MAX_UPLOAD_SIZE_MB` read by `vitae-api` (default 10) | `413` naming the file size and the maximum |
+
+Profile photos have their own limit of 5 MB, fixed in the code. `GET /api/config` reports the accepted document types and the per-document limit.
+
+To raise the document limit, change both: `client_max_body_size` (leave about 1 MB above the file limit for the request framing), and add `MAX_UPLOAD_SIZE_MB` to the `vitae-api` environment in `docker-compose.prod.yml`. Putting it only in `/opt/vitae/.env` does nothing, because the compose file does not pass it on.
 
 ### Read logs
 
@@ -254,9 +282,15 @@ sudo docker compose -f /opt/vitae/docker-compose.prod.yml restart vitae-api
 
 ### Rolling back
 
-Each push tags two images: `:latest` (moving) and `:sha-<short>` (immutable). To roll back to a previous commit's images:
+Each deploy run tags both images twice: `:latest` (moving) and `:sha-<short>` (immutable). To roll back to a previous commit's images:
 
-1. Find the SHA of the working commit (look at `git log` or the GHA run page).
+1. Find the SHA of the working commit among the successful **Deploy** runs: on the Actions page, or from your local machine with the command below. Don't take it from `git log`, because a commit that started no run has no image.
+
+```bash
+gh run list --workflow deploy.yml --status success --json headSha,createdAt,displayTitle \
+  --jq '.[] | "\(.headSha[0:7])  \(.createdAt)  \(.displayTitle)"'
+```
+
 2. On the VPS:
 
 ```bash
@@ -268,7 +302,7 @@ done
 sudo docker compose -f /opt/vitae/docker-compose.prod.yml up -d
 ```
 
-The next push to `main` will overwrite `:latest` again — so do `git revert` if you want the rollback to persist past the next deploy.
+The next deploy will overwrite `:latest` again — so do `git revert` if you want the rollback to persist past the next deploy.
 
 ### Updating the compose file
 
@@ -320,7 +354,7 @@ sudo chmod 600 /home/deploy/.ssh/authorized_keys
 
 ### Other problems
 
-**`/api/health` returns 502** — Pangolin can't reach `vitae-api`. Check that the container is healthy (`docker ps`), and that it's on the `pangolin` network (`docker inspect vitae-api | grep -A5 Networks`).
+**`/api/health` returns 502** — something between you and the API can't reach the next hop: Pangolin to `vitae-ui`, or `vitae-ui`'s nginx to `vitae-api`. Check that both containers are healthy (`docker ps`) and on the `pangolin` network (`docker inspect vitae-ui vitae-api | grep -A5 Networks`). nginx looks up `vitae-api`'s address when it starts, so if the API container was recreated and `vitae-ui` was not, restart `vitae-ui`.
 
 **Alembic migration fails on startup** — read the api logs. Most common cause: a hand-edited migration file that doesn't apply cleanly. Roll back to the previous image while you fix forward.
 

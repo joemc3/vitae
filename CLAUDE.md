@@ -243,7 +243,7 @@ Practices:
 - Write tests with the code, and end every task green on the suite that covers it.
 - Get onto the real stack early: the live dev stack or the device is where specs and reviews miss things.
 - Before opening a pull request, run `make check` and get one independent review of the whole branch (`/code-review`).
-- One pull request per sitting. A merge to `main` deploys to the VPS, so merging is Joe's call.
+- One pull request per sitting. A merge to `main` deploys to the VPS unless it changes only documents (`paths-ignore` in `.github/workflows/deploy.yml`), so merging is Joe's call.
 - Before building from a plan written in an earlier sitting, re-read it against the current code and correct it first.
 - At the end of a session run `make tidy`; it stops and removes this repo's dev containers and network (volumes and data are kept).
 
