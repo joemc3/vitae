@@ -6,6 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import llm_service
 
+# Tailoring rewrites the whole profile, as long an answer as synthesis itself.
+TAILOR_TIMEOUT_SECONDS = 300
+
 TAILORING_SYSTEM_PROMPT = """You are a professional profile tailor. You will receive a person's professional profile and a job posting. Your task is to produce a tailored version of the profile that emphasizes the most relevant experience, skills, and accomplishments for the specific role.
 
 Guidelines:
@@ -59,7 +62,7 @@ async def tailor_profile(
     """Produce a tailored profile variant for a specific job posting."""
     messages = build_tailoring_prompt(profile_data, job_posting)
 
-    response_text = await llm_service.complete(model, messages, user_id, db)
+    response_text = await llm_service.complete(model, messages, user_id, db, timeout=TAILOR_TIMEOUT_SECONDS)
 
     try:
         return _parse_json_response(response_text)
@@ -70,5 +73,5 @@ async def tailor_profile(
             "role": "user",
             "content": "Your response was not valid JSON. Please respond with ONLY valid JSON matching the profile schema. No markdown, no explanation.",
         })
-        response_text = await llm_service.complete(model, messages, user_id, db)
+        response_text = await llm_service.complete(model, messages, user_id, db, timeout=TAILOR_TIMEOUT_SECONDS)
         return _parse_json_response(response_text)

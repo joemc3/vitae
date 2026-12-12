@@ -21,7 +21,7 @@ from app.schemas.settings import (
 )
 from app.services import llm_service
 from app.services.encryption_service import decrypt, encrypt
-from app.services.llm_service import LLMError
+from app.services.llm_service import LLMError, litellm_model
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -204,10 +204,14 @@ async def test_connection(
 ):
     user_uuid = uuid.UUID(current_user["id"])
 
-    # Determine the model to test with
-    model_to_test = request.model
-
-    if model_to_test is None:
+    # Determine the model to test with. Both paths go through litellm_model, the
+    # same conversion every other consumer uses (via resolve_model).
+    if request.model is not None:
+        try:
+            model_to_test = litellm_model(request.provider, request.model)
+        except LLMError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
         if request.provider == "ollama":
             # For Ollama, just check connectivity
             try:
@@ -228,9 +232,9 @@ async def test_connection(
         key_record = result.scalar_one_or_none()
         if key_record is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No API key set for {request.provider}")
-        if key_record.selected_model is None:
+        if not (key_record.selected_model or "").strip():
             raise HTTPException(status_code=400, detail=f"No model selected for {request.provider}. Select a model first.")
-        model_to_test = f"{request.provider}/{key_record.selected_model}"
+        model_to_test = litellm_model(request.provider, key_record.selected_model)
 
     # Test via LiteLLM with a minimal prompt
     messages = [{"role": "user", "content": "Respond with the single word: ok"}]

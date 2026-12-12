@@ -16,6 +16,10 @@ vi.mock('@/contexts/auth-context', () => ({
 
 const getPublicConfig = vi.mocked(api.getPublicConfig);
 
+function config(registration_enabled: boolean) {
+  return { registration_enabled, upload_extensions: ['.pdf'], max_upload_size_mb: 10 };
+}
+
 function renderAt(path: string) {
   const client = new QueryClient();
   return render(
@@ -36,13 +40,13 @@ beforeEach(() => {
 
 describe('sign-in page', () => {
   it('shows "Create one" when registration is enabled', async () => {
-    getPublicConfig.mockResolvedValue({ registration_enabled: true });
+    getPublicConfig.mockResolvedValue(config(true));
     renderAt('/login');
     expect(await screen.findByRole('link', { name: 'Create one' })).toBeInTheDocument();
   });
 
   it('hides "Create one" when registration is disabled', async () => {
-    getPublicConfig.mockResolvedValue({ registration_enabled: false });
+    getPublicConfig.mockResolvedValue(config(false));
     renderAt('/login');
     await waitFor(() => expect(getPublicConfig).toHaveBeenCalled());
     await screen.findByRole('button', { name: 'Sign in' });
@@ -71,13 +75,13 @@ describe('sign-in page', () => {
 
 describe('register route', () => {
   it('shows the form when registration is enabled', async () => {
-    getPublicConfig.mockResolvedValue({ registration_enabled: true });
+    getPublicConfig.mockResolvedValue(config(true));
     renderAt('/register');
     expect(await screen.findByRole('button', { name: 'Create account' })).toBeInTheDocument();
   });
 
   it('redirects to sign-in and never shows the form when registration is disabled', async () => {
-    getPublicConfig.mockResolvedValue({ registration_enabled: false });
+    getPublicConfig.mockResolvedValue(config(false));
     renderAt('/register');
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create account' })).not.toBeInTheDocument();

@@ -11,6 +11,10 @@ export interface RegisterRequest {
 
 export interface PublicConfig {
   registration_enabled: boolean;
+  /** Document types the upload accepts, as extensions (".pdf", ".txt", ...). */
+  upload_extensions: string[];
+  /** Largest document the upload accepts, in MB. */
+  max_upload_size_mb: number;
 }
 
 export interface TokenResponse {
@@ -147,7 +151,8 @@ export interface ProfileResponse {
 }
 
 export interface SynthesizeRequest {
-  model: string;
+  /** The provider whose model, as chosen in Settings, to synthesize with. */
+  provider: string;
   guidance?: string | null;
 }
 

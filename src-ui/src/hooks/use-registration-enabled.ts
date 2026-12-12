@@ -1,5 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
-import * as api from '@/services/api';
+import { usePublicConfig } from '@/hooks/use-public-config';
 
 /**
  * Whether this instance accepts new sign-ups, as reported by GET /api/config.
@@ -8,11 +7,7 @@ import * as api from '@/services/api';
  * is false, so a visitor is never offered an account the API would refuse.
  */
 export function useRegistrationEnabled() {
-  const query = useQuery({
-    queryKey: ['public-config'],
-    queryFn: api.getPublicConfig,
-    retry: false,
-  });
+  const query = usePublicConfig();
   return {
     enabled: query.data?.registration_enabled === true,
     isLoading: query.isLoading,

@@ -93,6 +93,10 @@ class TestProfileSynthesis:
             )
             await db.commit()
 
+        # A key and a chosen model, as the Settings page stores them
+        await client.post("/api/settings/api-keys", headers=headers, json={"provider": "anthropic", "api_key": "sk-test"})
+        await client.put("/api/settings/api-keys/anthropic/model", headers=headers, json={"model": "claude-sonnet-4-20250514"})
+
         # Mock the llm_service.complete function that profile_synthesizer calls
         with patch("app.services.profile_synthesizer.llm_service") as mock_llm:
             mock_llm.complete = AsyncMock(return_value=SAMPLE_PROFILE_JSON)
@@ -101,7 +105,7 @@ class TestProfileSynthesis:
             resp = await client.post(
                 "/api/profile/synthesize",
                 headers=headers,
-                json={"model": "anthropic/claude-sonnet-4-20250514"},
+                json={"provider": "anthropic"},
             )
             assert resp.status_code == 200
             assert resp.headers["content-type"].startswith("text/event-stream")

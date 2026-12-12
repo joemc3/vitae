@@ -1,3 +1,4 @@
+import re
 import uuid
 from collections.abc import AsyncGenerator
 
@@ -12,6 +13,84 @@ from app.services.encryption_service import decrypt
 
 class LLMError(Exception):
     """Raised when an LLM operation fails."""
+
+
+class NoModelConfigured(LLMError):
+    """Raised when the user has no usable model chosen in Settings."""
+
+
+# Providers whose own model ids never contain a slash. For these, a stored value
+# that already starts with "<provider>/" is taken as already in LiteLLM's form.
+# OpenRouter ids always contain a slash ("anthropic/claude-3.5-sonnet", and its own
+# router is literally "openrouter/auto"), and Ollama names may ("namespace/model"),
+# so for those the provider prefix is always added.
+_SLASHLESS_ID_PROVIDERS = {"anthropic", "openai", "gemini"}
+
+
+def litellm_model(provider: str, stored_model: str) -> str:
+    """Turn a model as Settings stores it (the provider's own id) into LiteLLM's
+    "provider/model" string. This is the only place that conversion is made."""
+    stored_model = stored_model.strip()
+    if not stored_model:
+        raise NoModelConfigured(f"No model selected for {provider}. Choose one in Settings.")
+    if provider in _SLASHLESS_ID_PROVIDERS and stored_model.startswith(f"{provider}/"):
+        return stored_model
+    return f"{provider}/{stored_model}"
+
+
+async def resolve_model(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    provider: str | None = None,
+    model: str | None = None,
+) -> str:
+    """Return the LiteLLM model string for the user's model chosen in Settings.
+
+    - ``provider`` given: that provider's chosen model.
+    - ``model`` given (older clients send the stored model id): the configured
+      model it names, either as stored or already in "provider/model" form.
+    - neither: the model of the most recently updated key record (a model choice or
+      a key re-save both count), as job extraction and the worker have no picker.
+
+    Raises NoModelConfigured when nothing usable is set up.
+    """
+    result = await db.execute(
+        select(APIKey)
+        .where(APIKey.user_id == user_id, APIKey.selected_model.isnot(None))
+        .order_by(APIKey.updated_at.desc(), APIKey.provider)
+    )
+    records = [r for r in result.scalars().all() if r.selected_model and r.selected_model.strip()]
+
+    if provider is not None:
+        for r in records:
+            if r.provider == provider:
+                return litellm_model(r.provider, r.selected_model)
+        raise NoModelConfigured(f"No model selected for {provider}. Choose one in Settings.")
+
+    if model is not None:
+        # An exact stored id first: OpenRouter's "openai/gpt-4o" must not be taken for
+        # OpenAI's "gpt-4o" in LiteLLM form, or the other way round.
+        for r in records:
+            if model == r.selected_model:
+                return litellm_model(r.provider, r.selected_model)
+        for r in records:
+            if model == litellm_model(r.provider, r.selected_model):
+                return litellm_model(r.provider, r.selected_model)
+        raise NoModelConfigured(f"The model '{model}' is not chosen in Settings. Choose it there first.")
+
+    if not records:
+        raise NoModelConfigured("No AI model is set up. Add a key and choose a model in Settings.")
+    return litellm_model(records[0].provider, records[0].selected_model)
+
+
+_KEY_LIKE = re.compile(r"\b(sk-[A-Za-z0-9_\-*]{6,}|AIza[A-Za-z0-9_\-]{10,})")
+
+
+def redact(message: str, secret: str | None = None) -> str:
+    """Strip an API key (the known one, and anything shaped like one) from a message."""
+    if secret:
+        message = message.replace(secret, "[redacted]")
+    return _KEY_LIKE.sub("[redacted]", message)
 
 
 def extract_provider(model: str) -> str:
@@ -65,12 +144,20 @@ async def complete(
 
     try:
         response = await litellm.acompletion(**kwargs)
-        content = response.choices[0].message.content
-        if content is None:
-            raise LLMError("Model returned empty content")
-        return content
     except Exception as e:
-        raise LLMError(str(e)) from e
+        raise LLMError(redact(str(e), api_key)) from e
+
+    try:
+        choice = response.choices[0]
+        finish_reason = getattr(choice, "finish_reason", None)
+        content = choice.message.content
+    except (AttributeError, IndexError, TypeError) as e:
+        raise LLMError(f"The AI service sent a response with no answer in it ({type(e).__name__})") from e
+    if finish_reason == "length":
+        raise LLMError("The AI's answer was cut off at its output limit before it finished.")
+    if content is None:
+        raise LLMError("Model returned empty content")
+    return content
 
 
 async def stream(
@@ -104,4 +191,4 @@ async def stream(
             if delta:
                 yield delta
     except Exception as e:
-        raise LLMError(str(e)) from e
+        raise LLMError(redact(str(e), api_key)) from e

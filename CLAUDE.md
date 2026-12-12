@@ -114,12 +114,12 @@ make tidy                                 # Stop and remove this repo's dev cont
 ### Currently Implemented
 
 - `GET /api/health` (also `/health`) — Health check with database connectivity
-- `GET /api/config` — Public settings the sign-in page needs (`registration_enabled` only; no auth)
+- `GET /api/config` — Public settings (no auth): `registration_enabled`, and what the document upload accepts (`upload_extensions`, `max_upload_size_mb`)
 - `POST /api/auth/register` — User registration (returns JWT)
 - `POST /api/auth/login` — Login (returns JWT)
 - `POST /api/auth/logout` — Logout (JWT required)
 - `GET /api/auth/me` — Get current user info (JWT required)
-- `POST /api/documents` — Upload documents (multipart, returns processing status)
+- `POST /api/documents` — Upload documents (multipart, returns processing status; PDF, DOCX, MD, TXT, XLSX, PPTX, 10 MB each; the admin app sends one file per request)
 - `GET /api/documents` — List all documents (optional status filter)
 - `GET /api/documents/:id` — Get document details and parsed text
 - `DELETE /api/documents/:id` — Remove document and file
@@ -129,7 +129,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `POST /api/settings/test-connection` — Test LLM provider connectivity
 - `GET /api/settings/models/:provider` — List available models from provider
 - `PUT /api/settings/api-keys/:provider/model` — Set selected model for provider
-- `POST /api/profile/synthesize` — Synthesize profile via LLM (SSE stream)
+- `POST /api/profile/synthesize` — Synthesize profile via LLM (SSE stream; body `{provider}`, ends with `complete` or `error`, keepalive comments while the AI call runs)
 - `GET /api/profile` — Get current synthesized profile
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
@@ -166,6 +166,8 @@ make tidy                                 # Stop and remove this repo's dev cont
 - **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites`, `resumes`
 
 All tables use UUID primary keys and automatic timestamps.
+
+`api_keys.selected_model` holds the provider's own model id as its model list gives it (`claude-sonnet-5-5`; for OpenRouter `anthropic/claude-3.5-sonnet`). Every AI call turns it into LiteLLM's `provider/model` form through `llm_service.resolve_model` / `litellm_model`, never by hand.
 
 To create a new migration:
 ```bash

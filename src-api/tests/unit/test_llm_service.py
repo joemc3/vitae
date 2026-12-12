@@ -228,3 +228,51 @@ class TestStream:
             with pytest.raises(LLMError, match="Connection failed"):
                 async for _ in stream("anthropic/claude-sonnet-4-20250514", messages, user_id, mock_db):
                     pass
+
+
+class TestLitellmModel:
+    @pytest.mark.parametrize(
+        "provider,stored,expected",
+        [
+            ("anthropic", "claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"),
+            ("anthropic", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"),
+            ("anthropic", "  claude-sonnet-5-5 ", "anthropic/claude-sonnet-5-5"),
+            ("openai", "gpt-4o", "openai/gpt-4o"),
+            ("gemini", "gemini-2.0-flash", "gemini/gemini-2.0-flash"),
+            ("openrouter", "anthropic/claude-3.5-sonnet", "openrouter/anthropic/claude-3.5-sonnet"),
+            ("openrouter", "openrouter/auto", "openrouter/openrouter/auto"),
+            ("ollama", "library/llama3", "ollama/library/llama3"),
+        ],
+    )
+    def test_forms(self, provider, stored, expected):
+        from app.services.llm_service import litellm_model
+
+        assert litellm_model(provider, stored) == expected
+
+    def test_blank_is_no_model(self):
+        from app.services.llm_service import NoModelConfigured, litellm_model
+
+        with pytest.raises(NoModelConfigured):
+            litellm_model("anthropic", "  ")
+
+
+class TestRedact:
+    def test_known_key_and_key_shapes(self):
+        from app.services.llm_service import redact
+
+        out = redact("bad key my-secret-value and sk-ant-abc123456789 and AIzaSyA1234567890abc", "my-secret-value")
+        assert "my-secret-value" not in out
+        assert "sk-ant-abc123456789" not in out
+        assert "AIzaSyA1234567890abc" not in out
+
+
+class TestMalformedResponse:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("response", [MagicMock(choices=[]), MagicMock(choices=[object()])])
+    async def test_is_an_llm_error_not_a_crash(self, response):
+        with (
+            patch("app.services.llm_service.get_api_key_for_provider", AsyncMock(return_value="k")),
+            patch("app.services.llm_service.litellm.acompletion", AsyncMock(return_value=response)),
+        ):
+            with pytest.raises(LLMError, match="no answer"):
+                await complete("anthropic/claude-sonnet-5-5", [], uuid.uuid4(), AsyncMock())

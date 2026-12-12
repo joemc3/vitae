@@ -94,7 +94,8 @@ export default function ProfilePage() {
   const [synthesizing, setSynthesizing] = useState(false);
   const [synthStatus, setSynthStatus] = useState('');
   const [synthError, setSynthError] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
+  // The provider whose chosen model (Settings) to synthesize with.
+  const [selectedProvider, setSelectedProvider] = useState('');
 
   const configuredProviders = apiKeyStatuses?.filter((s) => s.is_set && s.selected_model) || [];
 
@@ -108,13 +109,19 @@ export default function ProfilePage() {
   );
 
   const handleSynthesize = useCallback(() => {
-    if (!selectedModel) return;
+    if (!selectedProvider) return;
     setSynthesizing(true);
     setSynthStatus('Starting...');
     setSynthError('');
 
+    const fail = (message: string) => {
+      setSynthesizing(false);
+      setSynthStatus('');
+      setSynthError(message);
+    };
+
     const cancel = synthesizeProfile(
-      { model: selectedModel },
+      { provider: selectedProvider },
       (event, payload) => {
         if (event === 'status') {
           setSynthStatus((payload as { message: string }).message);
@@ -124,16 +131,15 @@ export default function ProfilePage() {
           setSynthesizing(false);
           setSynthStatus('');
           queryClient.invalidateQueries({ queryKey: ['profile'] });
+        } else if (event === 'error') {
+          fail((payload as { message?: string }).message || 'Synthesis failed.');
         }
       },
-      (err) => {
-        setSynthesizing(false);
-        setSynthError(err);
-      }
+      fail
     );
 
     return cancel;
-  }, [selectedModel, queryClient]);
+  }, [selectedProvider, queryClient]);
 
   if (isLoading) {
     return (
@@ -159,19 +165,23 @@ export default function ProfilePage() {
 
             {configuredProviders.length > 0 && (
               <div className="flex items-center gap-2">
-                <Select value={selectedModel} onValueChange={setSelectedModel}>
-                  <SelectTrigger className="w-64">
+                <Select
+                  value={selectedProvider}
+                  onValueChange={setSelectedProvider}
+                  disabled={synthesizing}
+                >
+                  <SelectTrigger className="w-64" aria-label="Model">
                     <SelectValue placeholder="Select a model" />
                   </SelectTrigger>
                   <SelectContent>
                     {configuredProviders.map((p) => (
-                      <SelectItem key={p.provider} value={p.selected_model!}>
+                      <SelectItem key={p.provider} value={p.provider}>
                         {p.selected_model} ({p.provider})
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                <Button onClick={handleSynthesize} disabled={!selectedModel || synthesizing}>
+                <Button onClick={handleSynthesize} disabled={!selectedProvider || synthesizing}>
                   <Sparkles className="mr-2 h-4 w-4" />
                   {synthesizing ? 'Synthesizing...' : 'Synthesize Profile'}
                 </Button>
@@ -216,19 +226,23 @@ export default function ProfilePage() {
               {synthStatus}
             </Badge>
           )}
-          <Select value={selectedModel} onValueChange={setSelectedModel}>
-            <SelectTrigger className="w-52">
+          <Select
+            value={selectedProvider}
+            onValueChange={setSelectedProvider}
+            disabled={synthesizing}
+          >
+            <SelectTrigger className="w-52" aria-label="Model">
               <SelectValue placeholder="Select model" />
             </SelectTrigger>
             <SelectContent>
               {configuredProviders.map((p) => (
-                <SelectItem key={p.provider} value={p.selected_model!}>
+                <SelectItem key={p.provider} value={p.provider}>
                   {p.selected_model} ({p.provider})
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Button onClick={handleSynthesize} disabled={!selectedModel || synthesizing}>
+          <Button onClick={handleSynthesize} disabled={!selectedProvider || synthesizing}>
             <Sparkles className="mr-2 h-4 w-4" />
             Re-synthesize
           </Button>

@@ -26,11 +26,11 @@ export function useApiKeyStatuses() {
   });
 }
 
-export function useModels(provider: string) {
+export function useModels(provider: string, enabled = true) {
   return useQuery({
     queryKey: ['models', provider],
     queryFn: () => api.getModels(provider),
-    enabled: !!provider,
+    enabled: !!provider && enabled,
   });
 }
 

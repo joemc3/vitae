@@ -31,17 +31,23 @@ WORKDIR /app
 COPY src-api/pyproject.toml src-api/uv.lock ./
 RUN uv sync --frozen --no-dev
 
-# Generator deps (cached when package.json + package-lock.json don't change)
+# Generator deps (cached when package.json + package-lock.json don't change).
+# All of them, devDependencies included: the worker runs `next build` for every site,
+# and that build needs tailwindcss, postcss, autoprefixer and typescript. With
+# --omit=dev every generation failed with "Cannot find module 'tailwindcss'".
 COPY src-generator/package.json src-generator/package-lock.json* ./generator/
-RUN cd generator && npm ci --omit=dev
+RUN cd generator && npm ci
 
 # Application code
 COPY src-api/app/ app/
 COPY src-api/migrations/ migrations/
 COPY src-api/alembic.ini ./
 
-# Generator code (full tree, on top of the already-installed node_modules)
+# Generator code (full tree, on top of the already-installed node_modules).
+# Its unit tests are dropped: `next build` type-checks the whole tree, and a test-only
+# type error must not stop site generation in production.
 COPY src-generator/ generator/
+RUN rm -rf generator/__tests__ generator/vitest.config.ts
 
 EXPOSE 8000
 

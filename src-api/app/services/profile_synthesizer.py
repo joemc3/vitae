@@ -3,12 +3,17 @@ import re
 import uuid
 from datetime import datetime, timezone
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.schemas.profile import ProfileData
 from app.services import llm_service, profile_service
+
+# A profile from a dozen or more documents is a long answer: at typical output
+# speeds it takes well over a minute. LiteLLM's timeout covers the whole call.
+SYNTHESIS_TIMEOUT_SECONDS = 300
 
 SYSTEM_PROMPT = """You are a professional profile synthesizer. You will receive a collection of professional documents (resumes, project descriptions, certifications, etc.) and must synthesize them into a single unified professional profile.
 
@@ -119,7 +124,13 @@ def parse_profile_response(response_text: str) -> ProfileData:
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in LLM response: {e}") from e
 
-    return ProfileData(**data)
+    try:
+        return ProfileData(**data)
+    except ValidationError as e:
+        # Name the fields only: pydantic's own message quotes the values, which come
+        # from the user's documents and must not reach the server log.
+        fields = ", ".join(".".join(str(p) for p in err["loc"]) for err in e.errors(include_input=False)[:5])
+        raise ValueError(f"The AI's profile did not match the expected shape (fields: {fields})") from None
 
 
 async def synthesize_profile(
@@ -144,7 +155,7 @@ async def synthesize_profile(
     messages = build_prompt(documents, guidance)
 
     # First attempt
-    response_text = await llm_service.complete(model, messages, user_id, db)
+    response_text = await llm_service.complete(model, messages, user_id, db, timeout=SYNTHESIS_TIMEOUT_SECONDS)
 
     try:
         profile_data = parse_profile_response(response_text)
@@ -155,7 +166,7 @@ async def synthesize_profile(
             "role": "user",
             "content": "Your response was not valid JSON. Please respond with ONLY valid JSON matching the schema. No markdown, no explanation.",
         })
-        response_text = await llm_service.complete(model, messages, user_id, db)
+        response_text = await llm_service.complete(model, messages, user_id, db, timeout=SYNTHESIS_TIMEOUT_SECONDS)
         profile_data = parse_profile_response(response_text)
 
     # Save to database
