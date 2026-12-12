@@ -16,6 +16,7 @@ help:
 	@echo "    make rebuild    — rebuild images and restart"
 	@echo "    make test       — run the API test suite"
 	@echo "    make check      — everything a pull request must pass (needs Docker for integration tests)"
+	@echo "    make check-image — build the API image and start it with no network"
 	@echo "    make tidy       — stop and remove this repo's dev containers and network (keeps volumes and data)"
 	@echo ""
 	@echo "  Operations (run on the VPS unless noted):"
@@ -53,6 +54,13 @@ check:
 	cd src-ui && npm run lint
 	cd src-ui && npx tsc --noEmit
 	cd src-ui && npm test
+
+# Build the production image and start the API and worker from it with no network.
+# Not part of `check`: it needs the network to build and takes minutes without a
+# warm cache. The deploy workflow runs the same script before it pushes the image.
+.PHONY: check-image
+check-image:
+	src-api/docker/check_image.sh
 
 # Stop and remove the dev containers and network of THIS checkout's compose
 # project (default project name = directory name). No `-v`: volumes, and with

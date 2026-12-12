@@ -1,0 +1,59 @@
+# Laid over docker-compose.prod.yml by check_image.sh: the built image, no way out
+# (the network is internal), and every HTTP request that would leave sent to a proxy
+# that logs it. Commands, environment and health check are the production file's.
+
+x-no-way-out: &proxy
+  HTTP_PROXY: http://sink:3128
+  HTTPS_PROXY: http://sink:3128
+  http_proxy: http://sink:3128
+  https_proxy: http://sink:3128
+  NO_PROXY: localhost,127.0.0.1
+  no_proxy: localhost,127.0.0.1
+
+services:
+  sink:
+    image: ${CHECK_IMAGE}
+    command: ["python", "-u", "/check/sink.py"]
+    # The API and the worker wait for it, so an early request cannot go unrecorded.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 3128), 2)"]
+      interval: 1s
+      retries: 30
+    volumes:
+      - ${CHECK_DIR}:/check:ro
+    networks:
+      - vitae-internal
+
+  vitae-postgres:
+    container_name: !reset null
+
+  vitae-redis:
+    container_name: !reset null
+
+  vitae-api:
+    image: ${CHECK_IMAGE}
+    container_name: !reset null
+    restart: "no"
+    environment: *proxy
+    depends_on:
+      sink:
+        condition: service_healthy
+    volumes:
+      - ${CHECK_DIR}:/check:ro
+    networks: !override
+      - vitae-internal
+
+  vitae-worker:
+    image: ${CHECK_IMAGE}
+    container_name: !reset null
+    restart: "no"
+    environment: *proxy
+    depends_on:
+      sink:
+        condition: service_healthy
+    networks: !override
+      - vitae-internal
+
+networks:
+  vitae-internal:
+    internal: true

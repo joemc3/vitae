@@ -30,6 +30,12 @@ WORKDIR /app
 # Python deps (cached when pyproject.toml + uv.lock don't change)
 COPY src-api/pyproject.toml src-api/uv.lock ./
 RUN uv sync --frozen --no-dev
+# The container runs what was installed above and fetches nothing when it starts.
+# Without this, each `uv run` (the compose commands, the migration in app/main.py,
+# the Makefile's `exec` targets) first installs the dev group left out here, from
+# the package index, so a new container could not start without it. Set on the image
+# rather than on each command so that an older image or compose file still works.
+ENV UV_NO_SYNC=1
 
 # Generator deps (cached when package.json + package-lock.json don't change).
 # All of them, devDependencies included: the worker runs `next build` for every site,
@@ -48,6 +54,22 @@ COPY src-api/alembic.ini ./
 # type error must not stop site generation in production.
 COPY src-generator/ generator/
 RUN rm -rf generator/__tests__ generator/vitest.config.ts
+
+# LiteLLM's model table (each model's output limit among it). LiteLLM would download
+# it at every start; the copy inside the locked package lacks current models, and for
+# a model it does not know LiteLLM asks Anthropic for 4096 tokens of output at most.
+# So the build takes the current table, puts it in the package's place and switches
+# the download off. A Claude model newer than the image's table gets that low default until
+# the next build. A failed download or an unusable table fails the build. ADD fetches
+# the address on every build, so a changed table is not hidden by the layer cache; it
+# comes last so that a change rebuilds nothing else. Where and when the table was
+# taken: /app/model-table.json.
+ARG MODEL_TABLE_URL=https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
+ADD ${MODEL_TABLE_URL} /tmp/model_table.json
+COPY src-api/docker/install_model_table.py /tmp/
+RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python /tmp/install_model_table.py /tmp/model_table.json "${MODEL_TABLE_URL}" \
+    && rm /tmp/model_table.json /tmp/install_model_table.py
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 EXPOSE 8000
 
