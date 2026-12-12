@@ -169,6 +169,8 @@ curl -fsS -i https://app.vitae.2524.cloud/api/health
 # {"status":"ok","database":"connected"}
 ```
 
+When the API cannot reach its database, the health address answers 503 with `{"status":"degraded","database":"disconnected"}`, within about three seconds. That fails the deploy's smoke check and, after three failed checks in a row, marks `vitae-api` as unhealthy. Nothing in the compose file restarts an unhealthy container; it turns healthy again by itself when the database answers.
+
 Open `https://app.vitae.2524.cloud` in a browser — the admin UI loads.
 
 The bare root `https://vitae.2524.cloud/` answers 403 (an earlier version of this document said 404), and that is expected, also after sites exist: the public-sites nginx has no index file at `/` and directory listing is off. Sites are served under `/{username}` (the portfolio's output path is the username), so once a portfolio site has been generated, check `https://vitae.2524.cloud/<username>`.
@@ -354,11 +356,13 @@ sudo chmod 600 /home/deploy/.ssh/authorized_keys
 
 ### Other problems
 
+**`/api/health` returns 503 with `"database":"disconnected"`** — the API is running and cannot reach its database. Check `docker ps` for `vitae-postgres`, and the logs of both (`docker logs vitae-api` has a line saying why each check failed). If the database was down while the API started, the migrations did not run: once it is back, restart `vitae-api`.
+
 **`/api/health` returns 502** — something between you and the API can't reach the next hop: Pangolin to `vitae-ui`, or `vitae-ui`'s nginx to `vitae-api`. Check that both containers are healthy (`docker ps`) and on the `pangolin` network (`docker inspect vitae-ui vitae-api | grep -A5 Networks`). nginx looks up `vitae-api`'s address when it starts, so if the API container was recreated and `vitae-ui` was not, restart `vitae-ui`.
 
 **Alembic migration fails on startup** — read the api logs. Most common cause: a hand-edited migration file that doesn't apply cleanly. Roll back to the previous image while you fix forward.
 
-**GHA deploy job hangs on smoke check** — the deploy succeeded but the health check is failing. Either the API is still warming up (it takes ~20s on a cold cache) or Pangolin needs reconfiguring. Check logs.
+**GHA deploy job hangs on smoke check** — the deploy succeeded but the health check is failing. Either the API is still warming up (it takes ~20s on a cold cache), it cannot reach its database (503, above) or Pangolin needs reconfiguring. Check logs.
 
 **`/api/auth/register` returns 403** — that's correct. `REGISTRATION_ENABLED=false` is the production default. Create accounts with `make create-user`.
 

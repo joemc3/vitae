@@ -113,7 +113,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 
 ### Currently Implemented
 
-- `GET /api/health` (also `/health`) — Health check with database connectivity
+- `GET /api/health` (also `/health`) — Health check with database connectivity (503 when the database cannot be reached within 3 s)
 - `GET /api/config` — Public settings (no auth): `registration_enabled`, and what the document upload accepts (`upload_extensions`, `max_upload_size_mb`)
 - `POST /api/auth/register` — User registration (returns JWT)
 - `POST /api/auth/login` — Login (returns JWT)
