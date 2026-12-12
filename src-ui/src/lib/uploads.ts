@@ -36,9 +36,7 @@ export function typeList(extensions: string[]): string {
 export function checkFile(file: File, rules: UploadRules): string | null {
   const ext = extensionOf(file.name);
   if (!rules.extensions.includes(ext)) {
-    return ext === '.doc'
-      ? '.doc files are not supported yet; save it as .docx or PDF'
-      : `this file type is not accepted (accepted: ${typeList(rules.extensions)})`;
+    return `this file type is not accepted (accepted: ${typeList(rules.extensions)})`;
   }
   if (file.size > rules.maxMb * 1024 * 1024) {
     return `larger than the ${rules.maxMb} MB limit`;

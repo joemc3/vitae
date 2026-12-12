@@ -6,7 +6,7 @@ import DocumentsPage from '@/pages/documents';
 vi.mock('@/services/api', () => ({
   getPublicConfig: vi.fn().mockResolvedValue({
     registration_enabled: false,
-    upload_extensions: ['.docx', '.md', '.pdf', '.pptx', '.txt', '.xlsx'],
+    upload_extensions: ['.doc', '.docx', '.md', '.pdf', '.pptx', '.txt', '.xlsx'],
     max_upload_size_mb: 10,
   }),
   getDocuments: vi.fn().mockResolvedValue([]),
@@ -21,10 +21,9 @@ describe('Documents upload zone', () => {
         <DocumentsPage />
       </QueryClientProvider>
     );
-    expect(await screen.findByText(/DOCX, MD, PDF, PPTX, TXT, XLSX, up to 10 MB each\./)).toBeInTheDocument();
+    expect(await screen.findByText(/DOC, DOCX, MD, PDF, PPTX, TXT, XLSX, up to 10 MB each\./)).toBeInTheDocument();
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    expect(input.accept).toBe('.docx,.md,.pdf,.pptx,.txt,.xlsx');
-    expect(input.accept).not.toContain('.doc,');
+    expect(input.accept).toBe('.doc,.docx,.md,.pdf,.pptx,.txt,.xlsx');
     expect(input.multiple).toBe(true);
   });
 });

@@ -99,7 +99,8 @@ class TestResolveContentType:
             ("notes.txt", "application/octet-stream", "text/plain"),
             ("notes.TXT", "", "text/plain"),
             ("old.doc", "application/msword", "application/msword"),
-            ("old.doc", "application/octet-stream", "application/octet-stream"),
+            ("old.doc", "application/octet-stream", "application/msword"),
+            ("OLD.DOC", "", "application/msword"),
         ],
     )
     def test_resolves(self, filename, declared, expected):
@@ -107,15 +108,15 @@ class TestResolveContentType:
 
         assert resolve_content_type(filename, declared) == expected
 
-    def test_doc_is_not_accepted_yet(self):
-        assert "application/msword" not in ALLOWED_CONTENT_TYPES
+    def test_doc_is_accepted(self):
+        assert ALLOWED_CONTENT_TYPES["application/msword"] == ".doc"
 
 
 class TestUploadExtensions:
     def test_lists_each_accepted_extension_once(self):
         from app.services.document_parser import UPLOAD_EXTENSIONS
 
-        assert UPLOAD_EXTENSIONS == [".docx", ".md", ".pdf", ".pptx", ".txt", ".xlsx"]
+        assert UPLOAD_EXTENSIONS == [".doc", ".docx", ".md", ".pdf", ".pptx", ".txt", ".xlsx"]
 
 
 class TestParseTextUnicodeForms:
@@ -137,3 +138,60 @@ def test_worker_job_timeout_covers_two_tailoring_calls():
     from app.worker import WorkerSettings
 
     assert WorkerSettings.job_timeout > 2 * TAILOR_TIMEOUT_SECONDS + 120
+
+
+class TestClassifyDoc:
+    """What an upload named .doc really is, decided from its first bytes."""
+
+    DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    def test_word_97_file(self):
+        from app.services.document_parser import classify_doc
+
+        content = (FIXTURES_DIR / "doc" / "resume-lo.doc").read_bytes()
+        assert classify_doc(content, "cv.doc") == "application/msword"
+
+    def test_docx_renamed_doc_is_read_as_docx(self):
+        from app.services.document_parser import classify_doc
+
+        content = (FIXTURES_DIR / "doc" / "resume-lo.docx").read_bytes()
+        assert classify_doc(content, "cv.doc") == self.DOCX
+
+    def test_damaged_zip_is_left_to_the_docx_reader(self):
+        from app.services.document_parser import classify_doc
+
+        assert classify_doc(b"PK\x03\x04 not really a zip", "cv.doc") == self.DOCX
+
+    def test_spreadsheet_renamed_doc(self):
+        import io
+        import zipfile
+
+        from app.services.document_parser import NotAWordDocument, classify_doc
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("xl/workbook.xml", "<workbook/>")
+        with pytest.raises(NotAWordDocument, match=r"^budget\.doc is not a Word document \(it is an Excel"):
+            classify_doc(buf.getvalue(), "budget.doc")
+
+    @pytest.mark.parametrize(
+        "content,expected",
+        [
+            (b"{\\rtf1\\ansi Invented RTF text.\\par}",
+             "cv.doc is an RTF file, not a Word document; RTF is not accepted, so save it as .docx or PDF"),
+            (b"", "cv.doc is empty"),
+            ("Plain text pretending to be Word.\nInvented line two, café.\n".encode("utf-8"),
+             "cv.doc is not a Word document (it looks like plain text); if it is text, rename it to .txt "
+             "and upload it again, otherwise open it in Word or LibreOffice and save it as .docx or PDF"),
+            ("Jane’s notes".encode("cp1252"), "cv.doc is not a Word document (it looks like plain text)"),
+            (bytes(range(256)) * 4,
+             "cv.doc is not a Word document (it looks like unknown data); "
+             "open it in Word or LibreOffice and save it as .docx or PDF"),
+        ],
+    )
+    def test_refused_with_the_name_and_a_way_forward(self, content, expected):
+        from app.services.document_parser import NotAWordDocument, classify_doc
+
+        with pytest.raises(NotAWordDocument) as e:
+            classify_doc(content, "cv.doc")
+        assert str(e.value).startswith(expected)

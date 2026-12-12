@@ -109,15 +109,6 @@ class TestDocumentUpload:
         assert resp.status_code == 201, resp.text
         assert resp.json()[0]["content_type"] == "text/plain"
 
-    async def test_upload_doc_is_refused_until_supported(self, test_env):
-        client, _, _ = test_env
-        token = await _register_and_get_token(client)
-        resp = await client.post(
-            "/api/documents",
-            files={"files": ("old.doc", b"\xd0\xcf\x11\xe0 legacy", "application/msword")},
-            headers=_auth_headers(token),
-        )
-        assert resp.status_code == 415
 
     async def test_upload_several_files_at_once(self, test_env):
         client, _, _ = test_env
@@ -246,3 +237,81 @@ class TestParseJobStorageFailure:
             doc = (await db.execute(select(Document).where(Document.id == uuid.UUID(doc_id)))).scalar_one()
         assert doc.status == "failed"
         assert doc.error_message == "The document's text could not be stored."
+
+
+class TestWord97Documents:
+    """Old Word (.doc) files: accepted, read in the worker, refused by name when unreadable."""
+
+    async def _upload(self, client, token, name, content, content_type="application/msword"):
+        return await client.post(
+            "/api/documents",
+            files={"files": (name, content, content_type)},
+            headers=_auth_headers(token),
+        )
+
+    async def _parse(self, session_factory, doc_id) -> Document:
+        from app.worker import parse_document_job
+
+        await parse_document_job({"session_factory": session_factory}, doc_id)
+        async with session_factory() as db:
+            return (await db.execute(select(Document).where(Document.id == uuid.UUID(doc_id)))).scalar_one()
+
+    async def test_doc_is_uploaded_parsed_and_its_text_stored(self, test_env):
+        client, session_factory, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await self._upload(client, token, "cv.doc", (FIXTURES_DIR / "doc" / "resume-lo.doc").read_bytes())
+        assert resp.status_code == 201, resp.text
+        body = resp.json()[0]
+        assert body["content_type"] == "application/msword"
+
+        doc = await self._parse(session_factory, body["id"])
+        assert doc.status == "completed", doc.error_message
+        assert doc.file_path.endswith(".doc")
+        assert "Marisol Quentin-Ährenfeld" in doc.parsed_text
+        assert "Ελληνικά: Καλημέρα κόσμε." in doc.parsed_text
+        assert "Languages\tC++, Rust, Python\t15" in doc.parsed_text
+
+        resp = await client.get(f"/api/documents/{body['id']}", headers=_auth_headers(token))
+        assert "中文: 系统工程师." in resp.json()["parsed_text"]
+
+    async def test_password_protected_doc_fails_with_its_name_and_the_reason(self, test_env):
+        client, session_factory, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await self._upload(client, token, "locked.doc", (FIXTURES_DIR / "doc" / "password.doc").read_bytes())
+        assert resp.status_code == 201, resp.text
+        good = await self._upload(client, token, "cv.doc", (FIXTURES_DIR / "doc" / "resume-lo.doc").read_bytes())
+
+        doc = await self._parse(session_factory, resp.json()[0]["id"])
+        assert doc.status == "failed"
+        assert doc.parsed_text is None
+        assert doc.error_message == (
+            "locked.doc: it is password-protected; remove the password in Word and upload it again"
+        )
+        # One unreadable file does not affect the next.
+        other = await self._parse(session_factory, good.json()[0]["id"])
+        assert other.status == "completed"
+
+    async def test_text_file_named_doc_is_refused_by_name(self, test_env):
+        client, _, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await self._upload(client, token, "notes.doc", b"Plain text pretending to be Word.\nInvented line two.\n")
+        assert resp.status_code == 422
+        assert resp.json()["detail"].startswith("notes.doc is not a Word document (it looks like plain text)")
+        resp = await client.get("/api/documents", headers=_auth_headers(token))
+        assert resp.json() == []
+
+    async def test_docx_renamed_doc_is_stored_and_read_as_docx(self, test_env):
+        client, session_factory, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await self._upload(
+            client, token, "cv.doc", (FIXTURES_DIR / "doc" / "resume-lo.docx").read_bytes(), "application/octet-stream"
+        )
+        assert resp.status_code == 201, resp.text
+        body = resp.json()[0]
+        assert body["filename"] == "cv.doc"
+        assert body["content_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+        doc = await self._parse(session_factory, body["id"])
+        assert doc.status == "completed", doc.error_message
+        assert doc.file_path.endswith(".docx")
+        assert "Marisol Quentin-Ährenfeld" in doc.parsed_text

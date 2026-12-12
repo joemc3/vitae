@@ -1,13 +1,25 @@
+import json
+import signal
+import subprocess
+import sys
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import markdown
 from bs4 import BeautifulSoup
 
+from app.services.word97 import MEMORY_REASON, DocReadError
+
+DOC_CONTENT_TYPE = "application/msword"
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
 ALLOWED_CONTENT_TYPES = {
     "text/markdown": ".md",
     "text/x-markdown": ".md",
     "text/plain": ".txt",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    DOCX_CONTENT_TYPE: ".docx",
+    DOC_CONTENT_TYPE: ".doc",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
@@ -33,7 +45,8 @@ def parse_document(file_path: str, content_type: str) -> str:
         "text/markdown": _parse_markdown,
         "text/x-markdown": _parse_markdown,
         "text/plain": _parse_text,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": _parse_docx,
+        DOCX_CONTENT_TYPE: _parse_docx,
+        DOC_CONTENT_TYPE: _parse_doc,
         "application/pdf": _parse_pdf,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _parse_xlsx,
         "application/vnd.openxmlformats-officedocument.presentationml.presentation": _parse_pptx,
@@ -82,6 +95,113 @@ def _parse_docx(file_path: str) -> str:
             if row_text:
                 parts.append(row_text)
     return "\n".join(parts)
+
+
+DOC_PARSE_TIMEOUT_SECONDS = 30
+DOC_PARSE_MEMORY_MB = 512
+_WORD97_SCRIPT = str(Path(__file__).with_name("word97.py"))
+
+
+def _parse_doc(file_path: str) -> str:
+    """Text of a Word 97-2003 .doc, read by word97.py in a limited child process.
+
+    The child gets no environment (so no secrets), the interpreter's isolated mode,
+    memory/CPU/file limits and an audit hook that refuses network, processes and
+    writes. Raises DocReadError with a reason for the user.
+    """
+    timeout = DOC_PARSE_TIMEOUT_SECONDS
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", _WORD97_SCRIPT, file_path, str(timeout), str(DOC_PARSE_MEMORY_MB)],
+            env={"PYTHONIOENCODING": "utf-8"},
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise DocReadError(
+            f"reading it took longer than {timeout} seconds, so it was stopped; the file may be damaged"
+        )
+    if proc.returncode == -signal.SIGXCPU:
+        raise DocReadError(
+            f"reading it took longer than {timeout} seconds, so it was stopped; the file may be damaged"
+        )
+    if proc.returncode == -signal.SIGKILL:
+        raise DocReadError(MEMORY_REASON)
+    try:
+        result = json.loads(proc.stdout)
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        raise DocReadError("the file is damaged (the reader stopped unexpectedly)")
+    if isinstance(result.get("error"), str):
+        raise DocReadError(result["error"])
+    text = result.get("text")
+    if not isinstance(text, str) or proc.returncode != 0:
+        raise DocReadError("the file is damaged (the reader stopped unexpectedly)")
+    if not text.strip():
+        raise DocReadError("no text was found in it")
+    return text
+
+
+class NotAWordDocument(Exception):
+    """An upload named .doc that is not a Word file; the message names it and says why."""
+
+
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ZIP_MAGIC = b"PK\x03\x04"
+_SAVE_AS = "open it in Word or LibreOffice and save it as .docx or PDF"
+
+
+def classify_doc(content: bytes, filename: str) -> str:
+    """The content type to store for an upload that claims to be a .doc.
+
+    A real Word 97-2003 file is a .doc; a .docx renamed .doc is read as .docx;
+    anything else is refused with a NotAWordDocument naming the file.
+    """
+    if content.startswith(_OLE_MAGIC):
+        return DOC_CONTENT_TYPE
+    if content.startswith(_ZIP_MAGIC):
+        try:
+            with zipfile.ZipFile(BytesIO(content)) as z:
+                names = set(z.namelist())
+        except (zipfile.BadZipFile, ValueError):
+            return DOCX_CONTENT_TYPE  # damaged .docx: the parse reports it
+        if "word/document.xml" in names or not names & {"xl/workbook.xml", "ppt/presentation.xml"}:
+            return DOCX_CONTENT_TYPE
+        raise NotAWordDocument(
+            f"{filename} is not a Word document (it is an Excel or PowerPoint file); "
+            "give it its real extension (.xlsx or .pptx) and upload it again"
+        )
+    if not content:
+        raise NotAWordDocument(f"{filename} is empty")
+    if content.lstrip().startswith(b"{\\rtf"):
+        raise NotAWordDocument(
+            f"{filename} is an RTF file, not a Word document; RTF is not accepted, so save it as .docx or PDF"
+        )
+    if _looks_like_text(content):
+        raise NotAWordDocument(
+            f"{filename} is not a Word document (it looks like plain text); "
+            "if it is text, rename it to .txt and upload it again, otherwise " + _SAVE_AS
+        )
+    raise NotAWordDocument(f"{filename} is not a Word document (it looks like unknown data); {_SAVE_AS}")
+
+
+def _looks_like_text(content: bytes) -> bool:
+    sample = content[:4096]
+    if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True  # UTF-16 with a byte-order mark
+    if b"\x00" in sample:
+        return False
+    try:
+        text = sample.decode("utf-8")
+    except UnicodeDecodeError as e:
+        if e.start < len(sample) - 3:  # not merely a character cut at the sample's end
+            text = sample.decode("cp1252", errors="replace")
+        else:
+            text = sample[: e.start].decode("utf-8")
+    controls = sum(1 for ch in text if ord(ch) < 0x20 and ch not in "\t\r\n\f")
+    return controls == 0
 
 
 def _parse_pdf(file_path: str) -> str:

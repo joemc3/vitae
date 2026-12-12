@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.schemas.documents import DocumentResponse
+from app.services.document_parser import NotAWordDocument
 from app.services.document_service import (
     FileTooLarge,
     UnsupportedFileType,
@@ -53,6 +54,11 @@ async def upload_documents(
         except FileTooLarge as e:
             raise HTTPException(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=str(e),
+            )
+        except NotAWordDocument as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(e),
             )
     return results
