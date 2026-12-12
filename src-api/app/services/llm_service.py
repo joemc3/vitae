@@ -147,12 +147,14 @@ async def complete(
     except Exception as e:
         raise LLMError(redact(str(e), api_key)) from e
 
-    choice = response.choices[0]
-    if getattr(choice, "finish_reason", None) == "length":
-        raise LLMError(
-            "The AI's answer was cut off at its output limit before it finished."
-        )
-    content = choice.message.content
+    try:
+        choice = response.choices[0]
+        finish_reason = getattr(choice, "finish_reason", None)
+        content = choice.message.content
+    except (AttributeError, IndexError, TypeError) as e:
+        raise LLMError(f"The AI service sent a response with no answer in it ({type(e).__name__})") from e
+    if finish_reason == "length":
+        raise LLMError("The AI's answer was cut off at its output limit before it finished.")
     if content is None:
         raise LLMError("Model returned empty content")
     return content

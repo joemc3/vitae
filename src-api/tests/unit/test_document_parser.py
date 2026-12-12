@@ -116,3 +116,24 @@ class TestUploadExtensions:
         from app.services.document_parser import UPLOAD_EXTENSIONS
 
         assert UPLOAD_EXTENSIONS == [".docx", ".md", ".pdf", ".pptx", ".txt", ".xlsx"]
+
+
+class TestParseTextUnicodeForms:
+    @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+    def test_byte_order_marked_unicode(self, tmp_path, encoding):
+        f = tmp_path / "notepad-unicode.txt"
+        bom = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(encoding, b"")
+        f.write_bytes(bom + "Jane Doe\nLed the café rewrite.".encode(encoding))
+        assert parse_document(str(f), "text/plain") == "Jane Doe\nLed the café rewrite."
+
+    def test_no_nul_characters_reach_the_database(self, tmp_path):
+        f = tmp_path / "nul.txt"
+        f.write_bytes(b"Jane\x00 Doe")
+        assert "\x00" not in parse_document(str(f), "text/plain")
+
+
+def test_worker_job_timeout_covers_two_tailoring_calls():
+    from app.services.profile_tailor import TAILOR_TIMEOUT_SECONDS
+    from app.worker import WorkerSettings
+
+    assert WorkerSettings.job_timeout > 2 * TAILOR_TIMEOUT_SECONDS + 120

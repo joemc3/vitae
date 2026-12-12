@@ -264,3 +264,15 @@ class TestRedact:
         assert "my-secret-value" not in out
         assert "sk-ant-abc123456789" not in out
         assert "AIzaSyA1234567890abc" not in out
+
+
+class TestMalformedResponse:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("response", [MagicMock(choices=[]), MagicMock(choices=[object()])])
+    async def test_is_an_llm_error_not_a_crash(self, response):
+        with (
+            patch("app.services.llm_service.get_api_key_for_provider", AsyncMock(return_value="k")),
+            patch("app.services.llm_service.litellm.acompletion", AsyncMock(return_value=response)),
+        ):
+            with pytest.raises(LLMError, match="no answer"):
+                await complete("anthropic/claude-sonnet-5-5", [], uuid.uuid4(), AsyncMock())

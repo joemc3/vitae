@@ -80,7 +80,20 @@ async def parse_document_job(ctx, doc_id: str):
             document.status = "failed"
             document.error_message = str(e)
 
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as e:
+            # The parsed text could not be stored: record the failure rather than
+            # leaving the document "processing" for ever.
+            logger.error(f"Failed to store parsed document {doc_id}: {type(e).__name__}")
+            await session.rollback()
+            document = (
+                await session.execute(select(Document).where(Document.id == uuid.UUID(doc_id)))
+            ).scalar_one()
+            document.status = "failed"
+            document.parsed_text = None
+            document.error_message = "The document's text could not be stored."
+            await session.commit()
 
 
 async def generate_site_job(ctx, site_id: str):
@@ -313,6 +326,11 @@ async def generate_resume_job(ctx, resume_id: str):
 
 class WorkerSettings:
     functions = [parse_document_job, generate_site_job, generate_resume_job]
+    # arq's default is 300 s per job, and a job past it is cancelled without its
+    # status being set to failed. A targeted site can spend two tailoring calls of up
+    # to TAILOR_TIMEOUT_SECONDS (300 s) before `next build`; a résumé up to three AI
+    # calls of 120 s plus rendering. 15 minutes covers both.
+    job_timeout = 900
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = get_redis_settings()

@@ -41,7 +41,8 @@ def parse_document(file_path: str, content_type: str) -> str:
     parser = parsers.get(content_type)
     if parser is None:
         raise ValueError(f"Unsupported content type: {content_type}")
-    return parser(file_path)
+    # PostgreSQL text cannot hold NUL characters; no document's meaning lives in them.
+    return parser(file_path).replace("\x00", "")
 
 
 def _parse_markdown(file_path: str) -> str:
@@ -53,8 +54,14 @@ def _parse_markdown(file_path: str) -> str:
 def _parse_text(file_path: str) -> str:
     data = Path(file_path).read_bytes()
     try:
-        # utf-8-sig drops the byte-order mark Windows editors put at the start.
-        text = data.decode("utf-8-sig")
+        if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            text = data.decode("utf-32")
+        elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            # Notepad's "Unicode" is UTF-16 with a byte-order mark.
+            text = data.decode("utf-16")
+        else:
+            # utf-8-sig drops the byte-order mark Windows editors put at the start.
+            text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         # Older documents saved on Windows: cp1252 decodes "smart quotes" and the like.
         text = data.decode("cp1252", errors="replace")

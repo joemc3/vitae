@@ -220,3 +220,29 @@ class TestDocumentOwnership:
 
         resp = await client.delete(f"/api/documents/{doc_id}", headers=_auth_headers(token2))
         assert resp.status_code == 404
+
+
+class TestParseJobStorageFailure:
+    async def test_text_postgres_refuses_marks_the_document_failed(self, test_env):
+        """If the parsed text cannot be stored, the document ends "failed", not "processing"."""
+        from unittest.mock import patch as _patch
+
+        from app.models.document import Document
+        from app.worker import parse_document_job
+
+        client, session_factory, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await client.post(
+            "/api/documents",
+            files={"files": ("notes.txt", b"Jane Doe", "text/plain")},
+            headers=_auth_headers(token),
+        )
+        doc_id = resp.json()[0]["id"]
+
+        with _patch("app.worker.parse_document", return_value="Jane\x00Doe"):
+            await parse_document_job({"session_factory": session_factory}, doc_id)
+
+        async with session_factory() as db:
+            doc = (await db.execute(select(Document).where(Document.id == uuid.UUID(doc_id)))).scalar_one()
+        assert doc.status == "failed"
+        assert doc.error_message == "The document's text could not be stored."
