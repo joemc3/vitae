@@ -105,9 +105,13 @@ npm run lint                              # Lint
 npm test                                  # UI tests (vitest)
 
 # Whole repo
-make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests (Docker must be running)
+make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests, and the production image started with no network (Docker must be running)
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
+
+## The API/worker image fetches nothing at start
+
+`vitae-api` and `vitae-worker` run what the image holds. `UV_NO_SYNC=1` stops `uv run` installing anything, and LiteLLM's model table (output limits among it) is downloaded by the build, not at start: it replaces the copy in the installed package and `/app/model-table.json` records where and when it was taken. A model newer than that table gets LiteLLM's 4096-token default until the image is rebuilt. `src-api/docker/check_image.sh` (part of `make check`) fails if a start tries to fetch anything over HTTP. Python packages come from the standard index.
 
 ## REST API Endpoints
 

@@ -75,7 +75,7 @@ uv run pytest tests/unit/ -v           # Unit tests
 uv run pytest tests/integration/ -v    # Integration tests (needs Docker)
 ```
 
-From the repository root, `make check` runs everything a pull request must pass (API tests, UI lint, type-check and tests; Docker must be running), and `make tidy` stops and removes the dev containers and network when you are done (volumes and data are kept).
+From the repository root, `make check` runs everything a pull request must pass (API tests, UI lint, type-check and tests, and the production image built and started with no network; Docker must be running), and `make tidy` stops and removes the dev containers and network when you are done (volumes and data are kept).
 
 ## Environment Variables
 

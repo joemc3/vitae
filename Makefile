@@ -46,13 +46,16 @@ test:
 
 # Everything a pull request must pass: API tests (unit + integration, which
 # start a throwaway PostgreSQL through testcontainers, so Docker must be running),
-# then UI lint, type-check and tests. Stops at the first failure.
+# then UI lint, type-check and tests, then the production image started with no
+# network (src-api/docker/check_image.sh; the build needs the network). Stops at
+# the first failure.
 .PHONY: check
 check:
 	cd src-api && .venv/bin/python -m pytest -q
 	cd src-ui && npm run lint
 	cd src-ui && npx tsc --noEmit
 	cd src-ui && npm test
+	src-api/docker/check_image.sh
 
 # Stop and remove the dev containers and network of THIS checkout's compose
 # project (default project name = directory name). No `-v`: volumes, and with
