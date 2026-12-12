@@ -95,8 +95,22 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
 
+      # The server's SSH port can be slow to answer a runner, so wait longer than the
+      # default 5 s and try again. Only a scan that returned a key is written.
       - name: Add VPS to known_hosts
-        run: ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+        run: |
+          for i in $(seq 1 5); do
+            keys=$(ssh-keyscan -T 20 -H ${{ secrets.VPS_HOST }}) || keys=""
+            if [ -n "$keys" ]; then
+              printf '%s\n' "$keys" >> ~/.ssh/known_hosts
+              echo "Host key scan succeeded on attempt $i of 5"
+              exit 0
+            fi
+            echo "Attempt $i of 5 got no host key"
+            if [ "$i" -lt 5 ]; then sleep 10; fi
+          done
+          echo "::error::Host key scan got no key in 5 attempts; nothing was sent to the server"
+          exit 1
 
       - name: Sync compose + nginx config to VPS
         run: |
