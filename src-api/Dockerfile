@@ -43,8 +43,11 @@ COPY src-api/app/ app/
 COPY src-api/migrations/ migrations/
 COPY src-api/alembic.ini ./
 
-# Generator code (full tree, on top of the already-installed node_modules)
+# Generator code (full tree, on top of the already-installed node_modules).
+# Its unit tests are dropped: `next build` type-checks the whole tree, and a test-only
+# type error must not stop site generation in production.
 COPY src-generator/ generator/
+RUN rm -rf generator/__tests__ generator/vitest.config.ts
 
 EXPOSE 8000
 

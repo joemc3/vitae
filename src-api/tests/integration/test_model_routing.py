@@ -374,27 +374,44 @@ async def test_invalid_profile_shape_is_logged_without_document_text(client, ses
 
 
 @pytest.mark.asyncio
-async def test_provider_without_a_model_is_an_error_event(client, session_factory):
+async def test_provider_without_a_model_is_a_400(client, session_factory):
     headers = await _user_with_model(client, "anthropic", "claude-sonnet-5-5")
     await _completed_document(client, headers, session_factory)
     stand_in = ProviderStandIn(PROFILE_JSON)
     with patch("app.services.llm_service.litellm.acompletion", stand_in):
         resp = await client.post("/api/profile/synthesize", headers=headers, json={"provider": "openai"})
-    name, data = _sse_events(resp.text)[-1]
-    assert name == "error" and "No model selected for openai" in data["message"]
+    # A plain 400 before any stream, so even a page without error-event handling shows it.
+    assert resp.status_code == 400
+    assert "No model selected for openai" in resp.json()["detail"]
     assert stand_in.calls == []
 
 
 @pytest.mark.asyncio
-async def test_unknown_model_from_an_old_page_is_an_error_event(client, session_factory):
+async def test_unknown_model_from_an_old_page_is_a_400(client, session_factory):
     headers = await _user_with_model(client, "anthropic", "claude-sonnet-5-5")
     await _completed_document(client, headers, session_factory)
     stand_in = ProviderStandIn(PROFILE_JSON)
     with patch("app.services.llm_service.litellm.acompletion", stand_in):
         resp = await client.post("/api/profile/synthesize", headers=headers, json={"model": "gpt-4o"})
-    name, data = _sse_events(resp.text)[-1]
-    assert name == "error" and "not chosen in Settings" in data["message"]
+    assert resp.status_code == 400
+    assert "not chosen in Settings" in resp.json()["detail"]
     assert stand_in.calls == []
+
+
+@pytest.mark.asyncio
+async def test_old_page_model_prefers_the_exact_stored_id(client, session_factory):
+    """OpenAI stores gpt-4o, OpenRouter stores openai/gpt-4o: an old page sending
+    "openai/gpt-4o" picked the OpenRouter entry, so it must go to OpenRouter."""
+    headers = await _user_with_model(client, "openrouter", "openai/gpt-4o")
+    await client.post("/api/settings/api-keys", headers=headers, json={"provider": "openai", "api_key": "sk-stand-in"})
+    await client.put("/api/settings/api-keys/openai/model", headers=headers, json={"model": "gpt-4o"})
+    await _completed_document(client, headers, session_factory)
+
+    stand_in = ProviderStandIn(PROFILE_JSON)
+    with patch("app.services.llm_service.litellm.acompletion", stand_in):
+        resp = await client.post("/api/profile/synthesize", headers=headers, json={"model": "openai/gpt-4o"})
+    assert _sse_events(resp.text)[-1][0] == "complete"
+    _assert_routed(stand_in, "openrouter", "openai/gpt-4o")
 
 
 @pytest.mark.asyncio

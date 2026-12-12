@@ -49,7 +49,8 @@ async def resolve_model(
     - ``provider`` given: that provider's chosen model.
     - ``model`` given (older clients send the stored model id): the configured
       model it names, either as stored or already in "provider/model" form.
-    - neither: the most recently chosen model of any provider.
+    - neither: the model of the most recently updated key record (a model choice or
+      a key re-save both count), as job extraction and the worker have no picker.
 
     Raises NoModelConfigured when nothing usable is set up.
     """
@@ -67,8 +68,13 @@ async def resolve_model(
         raise NoModelConfigured(f"No model selected for {provider}. Choose one in Settings.")
 
     if model is not None:
+        # An exact stored id first: OpenRouter's "openai/gpt-4o" must not be taken for
+        # OpenAI's "gpt-4o" in LiteLLM form, or the other way round.
         for r in records:
-            if model == r.selected_model or model == litellm_model(r.provider, r.selected_model):
+            if model == r.selected_model:
+                return litellm_model(r.provider, r.selected_model)
+        for r in records:
+            if model == litellm_model(r.provider, r.selected_model):
                 return litellm_model(r.provider, r.selected_model)
         raise NoModelConfigured(f"The model '{model}' is not chosen in Settings. Choose it there first.")
 
@@ -144,8 +150,7 @@ async def complete(
     choice = response.choices[0]
     if getattr(choice, "finish_reason", None) == "length":
         raise LLMError(
-            "The model stopped at its output limit before finishing its answer. "
-            "Try a model with a larger output limit."
+            "The AI's answer was cut off at its output limit before it finished."
         )
     content = choice.message.content
     if content is None:

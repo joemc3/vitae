@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useDocuments, useUploadDocuments, useDeleteDocument } from '@/hooks/use-documents';
-import { useUploadRules } from '@/hooks/use-public-config';
+import { usePublicConfig, useUploadRules } from '@/hooks/use-public-config';
 import { typeList } from '@/lib/uploads';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -55,10 +55,12 @@ export default function DocumentsPage() {
   const [dragActive, setDragActive] = useState(false);
 
   const rules = useUploadRules();
+  const config = usePublicConfig();
 
   const handleFiles = useCallback(
     (files: FileList | null) => {
-      if (!files || files.length === 0 || !rules) return;
+      // One batch at a time, so a batch's list of refused files is not replaced mid-way.
+      if (!files || files.length === 0 || !rules || upload.isPending) return;
       upload.mutate({ files: Array.from(files), rules });
     },
     [upload, rules]
@@ -126,6 +128,11 @@ export default function DocumentsPage() {
             ? `${typeList(rules.extensions)}, up to ${rules.maxMb} MB each. Resumes, project descriptions, accomplishments.`
             : 'Resumes, project descriptions, accomplishments.'}
         </p>
+        {config.isError && (
+          <p className="mt-2 text-sm text-destructive">
+            Could not load the upload settings. Reload the page to try again.
+          </p>
+        )}
         {upload.isPending && (
           <p className="mt-2 text-sm text-muted-foreground">Uploading...</p>
         )}

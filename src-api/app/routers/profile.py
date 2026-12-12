@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import logging
 import uuid
@@ -14,7 +15,7 @@ from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.schemas.profile import ProfileData, ProfileResponse, SynthesizeRequest
 from app.services import profile_service
-from app.services.llm_service import LLMError, resolve_model
+from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
 from app.services.photo_service import delete_photo, resize_photo, save_photo, validate_photo
 from app.services.profile_synthesizer import synthesize_profile
 from app.services.resume_service import mark_resumes_stale
@@ -99,13 +100,18 @@ async def synthesize_profile_endpoint(
 ):
     user_id = uuid.UUID(current_user["id"])
 
+    # Resolved before the stream starts, so a model that is not set up is a plain 400:
+    # a page that predates the stream's error handling still shows that.
+    try:
+        model = await resolve_model(db, user_id, provider=request.provider, model=request.model)
+    except NoModelConfigured as e:
+        logger.warning("Profile synthesis refused for user %s: %s", user_id, e)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
     async def event_stream():
         task: asyncio.Task | None = None
         try:
             yield _sse_event("status", {"message": "Analyzing documents..."})
-
-            model = await resolve_model(db, user_id, provider=request.provider, model=request.model)
-
             yield _sse_event("status", {"message": "Synthesizing profile..."})
 
             task = asyncio.create_task(
@@ -138,6 +144,9 @@ async def synthesize_profile_endpoint(
             # The client went away mid-synthesis: do not leave the AI call running.
             if task is not None and not task.done():
                 task.cancel()
+                # Let it finish unwinding before the request's database session closes.
+                with contextlib.suppress(BaseException):
+                    await task
 
     return StreamingResponse(
         event_stream(),
