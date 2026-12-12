@@ -94,7 +94,7 @@ async def test_503_in_time_when_the_database_stops_answering(client, database_at
         assert len(connections) == 1
 
 
-async def test_overlapping_requests_share_one_connection(client, database_at):
+async def test_overlapping_requests_share_one_connection(client, database_at, caplog):
     async with silent_server() as (port, connections):
         database_at(port)
 
@@ -102,3 +102,4 @@ async def test_overlapping_requests_share_one_connection(client, database_at):
 
         assert [r.status_code for r in responses] == [503] * 20
         assert len(connections) == 1
+        assert caplog.text.count("cannot reach the database") == 1

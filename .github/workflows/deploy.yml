@@ -109,5 +109,5 @@ jobs:
             echo "Attempt $i failed, retrying in 5s..."
             sleep 5
           done
-          echo "Smoke check failed after 90s"
+          echo "Smoke check failed after 18 attempts"
           exit 1

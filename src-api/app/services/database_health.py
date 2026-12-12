@@ -13,7 +13,11 @@ logger = logging.getLogger(__name__)
 # health check waits (docker-compose*.yml), so that check reads the answer.
 TIMEOUT_SECONDS = 3.0
 
-_probe: asyncio.Task[None] | None = None
+# Query options of the database URL that SQLAlchemy takes for itself; asyncpg
+# refuses them.
+_SQLALCHEMY_OPTIONS = ("async_fallback", "prepared_statement_cache_size", "prepared_statement_name_func")
+
+_probe: asyncio.Task[bool] | None = None
 
 
 async def _select_one() -> None:
@@ -21,6 +25,8 @@ async def _select_one() -> None:
     # over from before a database restart, or all of them can be busy, and neither
     # means the database cannot be reached.
     _, params = engine.dialect.create_connect_args(engine.url)
+    for option in _SQLALCHEMY_OPTIONS:
+        params.pop(option, None)
     connection = await asyncpg.connect(**params)
     try:
         await connection.fetchval("SELECT 1")
@@ -29,17 +35,22 @@ async def _select_one() -> None:
         connection.terminate()
 
 
+async def _attempt() -> bool:
+    try:
+        await asyncio.wait_for(_select_one(), TIMEOUT_SECONDS)
+    except Exception as error:
+        # Logged here, once per attempt, however many requests are waiting for it.
+        logger.warning("Health check cannot reach the database: %r", error)
+        return False
+    return True
+
+
 async def database_reachable() -> bool:
     """True when the database answers a query within TIMEOUT_SECONDS."""
     global _probe
     # The address is public, so requests that overlap share one attempt and cannot
     # use up the database's connections.
     if _probe is None or _probe.done():
-        _probe = asyncio.create_task(asyncio.wait_for(_select_one(), TIMEOUT_SECONDS))
-    try:
-        # shield: a caller that goes away must not cancel the others' attempt.
-        await asyncio.shield(_probe)
-    except Exception as error:
-        logger.warning("Health check cannot reach the database: %r", error)
-        return False
-    return True
+        _probe = asyncio.create_task(_attempt())
+    # shield: a caller that goes away must not cancel the others' attempt.
+    return await asyncio.shield(_probe)
