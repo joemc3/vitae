@@ -98,6 +98,55 @@ class TestDocumentUpload:
         )
         assert resp.status_code == 415
 
+    async def test_upload_text_file(self, test_env):
+        client, _, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await client.post(
+            "/api/documents",
+            files={"files": ("notes.txt", b"Jane Doe\nLed the platform team.", "text/plain")},
+            headers=_auth_headers(token),
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()[0]["content_type"] == "text/plain"
+
+    async def test_upload_doc_is_refused_until_supported(self, test_env):
+        client, _, _ = test_env
+        token = await _register_and_get_token(client)
+        resp = await client.post(
+            "/api/documents",
+            files={"files": ("old.doc", b"\xd0\xcf\x11\xe0 legacy", "application/msword")},
+            headers=_auth_headers(token),
+        )
+        assert resp.status_code == 415
+
+    async def test_upload_several_files_at_once(self, test_env):
+        client, _, _ = test_env
+        token = await _register_and_get_token(client)
+        files = [("files", (f"doc{i}.md", b"# Doc %d" % i, "text/markdown")) for i in range(5)]
+        files.append(("files", ("notes.txt", b"plain notes", "text/plain")))
+        resp = await client.post("/api/documents", files=files, headers=_auth_headers(token))
+        assert resp.status_code == 201, resp.text
+        assert len(resp.json()) == 6
+
+    async def test_one_file_at_the_size_limit_is_accepted_and_one_byte_over_is_413(self, test_env):
+        from app.config import settings
+
+        client, _, _ = test_env
+        token = await _register_and_get_token(client)
+        limit = settings.max_upload_size_mb * 1024 * 1024
+        resp = await client.post(
+            "/api/documents",
+            files={"files": ("big.txt", b"a" * limit, "text/plain")},
+            headers=_auth_headers(token),
+        )
+        assert resp.status_code == 201, resp.text
+        resp = await client.post(
+            "/api/documents",
+            files={"files": ("bigger.txt", b"a" * (limit + 1), "text/plain")},
+            headers=_auth_headers(token),
+        )
+        assert resp.status_code == 413
+
     async def test_upload_requires_auth(self, test_env):
         client, _, _ = test_env
         resp = await client.post(

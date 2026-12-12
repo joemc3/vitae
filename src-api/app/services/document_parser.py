@@ -6,11 +6,15 @@ from bs4 import BeautifulSoup
 ALLOWED_CONTENT_TYPES = {
     "text/markdown": ".md",
     "text/x-markdown": ".md",
+    "text/plain": ".txt",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 }
+
+# What the upload screen offers and its hint names; served by GET /api/config.
+UPLOAD_EXTENSIONS = sorted(set(ALLOWED_CONTENT_TYPES.values()))
 
 EXTENSION_TO_CONTENT_TYPE = {v: k for k, v in ALLOWED_CONTENT_TYPES.items() if k != "text/x-markdown"}
 
@@ -28,6 +32,7 @@ def parse_document(file_path: str, content_type: str) -> str:
     parsers = {
         "text/markdown": _parse_markdown,
         "text/x-markdown": _parse_markdown,
+        "text/plain": _parse_text,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": _parse_docx,
         "application/pdf": _parse_pdf,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _parse_xlsx,
@@ -43,6 +48,17 @@ def _parse_markdown(file_path: str) -> str:
     text = Path(file_path).read_text(encoding="utf-8")
     html = markdown.markdown(text)
     return BeautifulSoup(html, "html.parser").get_text(separator="\n").strip()
+
+
+def _parse_text(file_path: str) -> str:
+    data = Path(file_path).read_bytes()
+    try:
+        # utf-8-sig drops the byte-order mark Windows editors put at the start.
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Older documents saved on Windows: cp1252 decodes "smart quotes" and the like.
+        text = data.decode("cp1252", errors="replace")
+    return text.strip()
 
 
 def _parse_docx(file_path: str) -> str:

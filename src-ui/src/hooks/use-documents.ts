@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as api from '@/services/api';
+import { uploadEach, type UploadRules } from '@/lib/uploads';
 
 export function useDocuments() {
   return useQuery({
@@ -19,8 +20,9 @@ export function useDocument(id: string) {
 export function useUploadDocuments() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (files: File[]) => api.uploadDocuments(files),
-    onSuccess: () => {
+    mutationFn: ({ files, rules }: { files: File[]; rules: UploadRules }) =>
+      uploadEach(files, rules, (file) => api.uploadDocuments([file])),
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['documents'] });
     },
   });

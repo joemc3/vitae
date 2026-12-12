@@ -7,9 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.config import settings
+from app.logging_setup import configure_app_logging
 from app.database import async_session_factory
 from app.routers import auth, config as config_router, documents, job_postings, preview, profile, resumes, settings as settings_router, sites, themes
 
+configure_app_logging()
 logger = logging.getLogger(__name__)
 
 

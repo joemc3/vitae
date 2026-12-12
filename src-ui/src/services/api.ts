@@ -169,14 +169,28 @@ export function synthesizeProfile(
     .then(async (response) => {
       if (!response.ok) {
         const text = await response.text();
-        onError(text);
+        let message = `Synthesis request failed (HTTP ${response.status})`;
+        try {
+          const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+          if (typeof detail === 'string') message = detail;
+        } catch {
+          // not JSON (a proxy's error page): keep the status line
+        }
+        onError(message);
         return;
       }
       const reader = response.body?.getReader();
-      if (!reader) return;
+      if (!reader) {
+        onError('The server sent no response.');
+        return;
+      }
+      // Every stream ends with `complete` or `error`; one that just stops was cut off.
+      let finished = false;
 
       const decoder = new TextDecoder();
       let buffer = '';
+      // Kept across reads: an event's `event:` and `data:` lines can arrive in different chunks.
+      let currentEvent = '';
 
       for (;;) {
         const { done, value } = await reader.read();
@@ -186,13 +200,13 @@ export function synthesizeProfile(
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
 
-        let currentEvent = '';
         for (const line of lines) {
           if (line.startsWith('event: ')) {
             currentEvent = line.slice(7).trim();
           } else if (line.startsWith('data: ') && currentEvent) {
             try {
               const payload = JSON.parse(line.slice(6));
+              if (currentEvent === 'complete' || currentEvent === 'error') finished = true;
               onEvent(currentEvent, payload);
             } catch {
               // skip malformed data
@@ -200,6 +214,9 @@ export function synthesizeProfile(
             currentEvent = '';
           }
         }
+      }
+      if (!finished) {
+        onError('The connection closed before synthesis finished. Try again.');
       }
     })
     .catch((err) => {

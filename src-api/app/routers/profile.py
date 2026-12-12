@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import uuid
 
 from pathlib import Path
@@ -12,11 +14,18 @@ from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.schemas.profile import ProfileData, ProfileResponse, SynthesizeRequest
 from app.services import profile_service
+from app.services.llm_service import LLMError, resolve_model
 from app.services.photo_service import delete_photo, resize_photo, save_photo, validate_photo
 from app.services.profile_synthesizer import synthesize_profile
 from app.services.resume_service import mark_resumes_stale
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
+logger = logging.getLogger(__name__)
+
+# A synthesis over many documents can run for minutes. While it runs, the stream
+# sends an SSE comment this often so that no proxy on the way (the UI's nginx,
+# the reverse proxy in front of it) closes the connection as idle.
+SSE_KEEPALIVE_SECONDS = 15.0
 
 
 @router.get("", response_model=ProfileResponse)
@@ -91,22 +100,24 @@ async def synthesize_profile_endpoint(
     user_id = uuid.UUID(current_user["id"])
 
     async def event_stream():
+        task: asyncio.Task | None = None
         try:
-            # Status: analyzing
             yield _sse_event("status", {"message": "Analyzing documents..."})
 
-            # Status: synthesizing
+            model = await resolve_model(db, user_id, provider=request.provider, model=request.model)
+
             yield _sse_event("status", {"message": "Synthesizing profile..."})
 
-            # Run synthesis
-            profile_data, profile = await synthesize_profile(
-                db=db,
-                user_id=user_id,
-                model=request.model,
-                guidance=request.guidance,
+            task = asyncio.create_task(
+                synthesize_profile(db=db, user_id=user_id, model=model, guidance=request.guidance)
             )
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=SSE_KEEPALIVE_SECONDS)
+                if done:
+                    break
+                yield ": keepalive\n\n"
+            profile_data, profile = task.result()
 
-            # Status: processing
             yield _sse_event("status", {"message": "Processing response..."})
 
             # Emit non-empty sections
@@ -114,18 +125,38 @@ async def synthesize_profile_endpoint(
             for section_name, section_content in profile_dict.items():
                 yield _sse_event("section", {"section": section_name, "content": section_content})
 
-            # Complete
-            yield _sse_event("complete", {"profile_id": str(profile.id)})
-
             # Mark resumes stale after re-synthesis
             await mark_resumes_stale(db, user_id)
 
-        except ValueError as e:
-            yield _sse_event("error", {"message": str(e)})
-        except Exception as e:
-            yield _sse_event("error", {"message": f"Synthesis failed: {str(e)}"})
+            yield _sse_event("complete", {"profile_id": str(profile.id)})
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+        except Exception as e:
+            reason = synthesis_failure_reason(e)
+            logger.error("Profile synthesis failed for user %s: %s", user_id, reason)
+            yield _sse_event("error", {"message": reason if isinstance(e, ValueError) else f"Synthesis failed: {reason}"})
+        finally:
+            # The client went away mid-synthesis: do not leave the AI call running.
+            if task is not None and not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        # Tell nginx not to buffer the stream, so each event reaches the page as it is sent.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def synthesis_failure_reason(e: Exception) -> str:
+    """A one-line reason safe for the log: no API key (LLMError messages are redacted
+    in llm_service) and no document text (only our own messages, or the first line of
+    an unexpected error, which for database errors leaves out the bound parameters)."""
+    if isinstance(e, (LLMError, ValueError)):
+        text = str(e)
+    else:
+        first_line = (str(e).splitlines() or [""])[0]
+        text = f"{type(e).__name__}: {first_line}" if first_line else type(e).__name__
+    return " ".join(text.split())[:500]
 
 
 def _sse_event(event_type: str, data: dict) -> str:

@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useDocuments, useUploadDocuments, useDeleteDocument } from '@/hooks/use-documents';
+import { useUploadRules } from '@/hooks/use-public-config';
+import { typeList } from '@/lib/uploads';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -52,12 +54,14 @@ export default function DocumentsPage() {
   const [deleteTarget, setDeleteTarget] = useState<DocumentResponse | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
+  const rules = useUploadRules();
+
   const handleFiles = useCallback(
     (files: FileList | null) => {
-      if (!files || files.length === 0) return;
-      upload.mutate(Array.from(files));
+      if (!files || files.length === 0 || !rules) return;
+      upload.mutate({ files: Array.from(files), rules });
     },
-    [upload]
+    [upload, rules]
   );
 
   const handleDrop = useCallback(
@@ -107,16 +111,39 @@ export default function DocumentsPage() {
               type="file"
               multiple
               className="hidden"
-              accept=".pdf,.docx,.doc,.md,.txt"
-              onChange={(e) => handleFiles(e.target.files)}
+              accept={rules?.extensions.join(',')}
+              disabled={!rules || upload.isPending}
+              onChange={(e) => {
+                handleFiles(e.target.files);
+                // Let the same file be picked again after a failed attempt.
+                e.target.value = '';
+              }}
             />
           </label>
         </p>
         <p className="text-xs text-muted-foreground">
-          PDF, DOCX, MD, TXT — resumes, project descriptions, accomplishments
+          {rules
+            ? `${typeList(rules.extensions)}, up to ${rules.maxMb} MB each. Resumes, project descriptions, accomplishments.`
+            : 'Resumes, project descriptions, accomplishments.'}
         </p>
         {upload.isPending && (
           <p className="mt-2 text-sm text-muted-foreground">Uploading...</p>
+        )}
+        {upload.isSuccess && upload.data.failed.length > 0 && (
+          <div className="mt-2 text-sm text-destructive" role="alert">
+            <p>
+              {upload.data.uploaded > 0
+                ? `Uploaded ${upload.data.uploaded} of ${upload.data.uploaded + upload.data.failed.length}. Not uploaded:`
+                : 'Not uploaded:'}
+            </p>
+            <ul className="list-inside list-disc">
+              {upload.data.failed.map((f, i) => (
+                <li key={`${f.name}-${i}`}>
+                  {f.name}: {f.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {upload.isError && (
           <p className="mt-2 text-sm text-destructive">

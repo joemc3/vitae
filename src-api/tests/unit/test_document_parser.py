@@ -72,3 +72,47 @@ class TestDispatcher:
         assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in ALLOWED_CONTENT_TYPES
         assert "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in ALLOWED_CONTENT_TYPES
         assert "application/vnd.openxmlformats-officedocument.presentationml.presentation" in ALLOWED_CONTENT_TYPES
+
+
+class TestParseText:
+    def test_utf8(self, tmp_path):
+        f = tmp_path / "notes.txt"
+        f.write_text("Jane Doe\nLed the café rewrite.\n", encoding="utf-8")
+        assert parse_document(str(f), "text/plain") == "Jane Doe\nLed the café rewrite."
+
+    def test_utf8_with_byte_order_mark(self, tmp_path):
+        f = tmp_path / "notes.txt"
+        f.write_bytes("﻿Jane Doe".encode("utf-8"))
+        assert parse_document(str(f), "text/plain") == "Jane Doe"
+
+    def test_windows_1252(self, tmp_path):
+        f = tmp_path / "old.txt"
+        f.write_bytes("Jane’s “best” year".encode("cp1252"))
+        assert parse_document(str(f), "text/plain") == "Jane’s “best” year"
+
+
+class TestResolveContentType:
+    @pytest.mark.parametrize(
+        "filename,declared,expected",
+        [
+            ("notes.txt", "text/plain", "text/plain"),
+            ("notes.txt", "application/octet-stream", "text/plain"),
+            ("notes.TXT", "", "text/plain"),
+            ("old.doc", "application/msword", "application/msword"),
+            ("old.doc", "application/octet-stream", "application/octet-stream"),
+        ],
+    )
+    def test_resolves(self, filename, declared, expected):
+        from app.services.document_parser import resolve_content_type
+
+        assert resolve_content_type(filename, declared) == expected
+
+    def test_doc_is_not_accepted_yet(self):
+        assert "application/msword" not in ALLOWED_CONTENT_TYPES
+
+
+class TestUploadExtensions:
+    def test_lists_each_accepted_extension_once(self):
+        from app.services.document_parser import UPLOAD_EXTENSIONS
+
+        assert UPLOAD_EXTENSIONS == [".docx", ".md", ".pdf", ".pptx", ".txt", ".xlsx"]

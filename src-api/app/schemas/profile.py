@@ -94,7 +94,10 @@ class ProfileData(BaseModel):
 
 
 class SynthesizeRequest(BaseModel):
-    model: str
+    # The Profile page sends the provider whose chosen model to use. `model` (the
+    # model id as Settings stores it) is still accepted from older clients.
+    provider: str | None = None
+    model: str | None = None
     guidance: str | None = None
 
 

@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
-from app.models.api_key import APIKey
+from app.logging_setup import configure_app_logging
 from app.models.document import Document
 from app.models.job_posting import JobPosting
 from app.models.profile import Profile
@@ -19,6 +19,7 @@ from app.models.resume import Resume
 from app.models.site import Site
 from app.models.user import User
 from app.services.document_parser import parse_document
+from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.profile_tailor import tailor_profile
 from app.services.site_generator import build_input_json, cleanup_generation_dir, run_generator, write_input_file
 from app.services.resume_generator import (
@@ -31,6 +32,7 @@ from app.services.resume_generator import (
     count_pdf_pages,
 )
 
+configure_app_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -124,19 +126,17 @@ async def generate_site_job(ctx, site_id: str):
                     "requirements": job_posting.requirements,
                 }
 
-                # Get user's selected model
-                result = await session.execute(
-                    select(APIKey).where(
-                        APIKey.user_id == site.user_id,
-                        APIKey.selected_model.isnot(None),
-                    )
-                )
-                key_record = result.scalars().first()
-                if key_record and key_record.selected_model:
+                # Tailor with the user's chosen model; with none set up, the
+                # site is built from the untailored profile.
+                try:
+                    model = await resolve_model(session, site.user_id)
+                except NoModelConfigured:
+                    model = None
+                if model is not None:
                     profile_data = await tailor_profile(
                         profile_data=profile_data,
                         job_posting=job_posting_dict,
-                        model=key_record.selected_model,
+                        model=model,
                         user_id=site.user_id,
                         db=session,
                     )
@@ -221,18 +221,7 @@ async def generate_resume_job(ctx, resume_id: str):
             profile = result.scalar_one()
             profile_data = profile.data
 
-            # Determine LLM model
-            result = await session.execute(
-                select(APIKey).where(
-                    APIKey.user_id == resume.user_id,
-                    APIKey.selected_model.isnot(None),
-                )
-            )
-            key_record = result.scalars().first()
-            if not key_record or not key_record.selected_model:
-                raise RuntimeError("No LLM model configured. Set one in Settings.")
-
-            model = key_record.selected_model
+            model = await resolve_model(session, resume.user_id)
 
             # Build prompt
             if resume.job_posting_id:

@@ -1,12 +1,10 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.middleware.auth import get_current_user
-from app.models.api_key import APIKey
 from app.schemas.job_postings import (
     JobPostingCreate,
     JobPostingDraft,
@@ -17,6 +15,7 @@ from app.schemas.job_postings import (
 )
 from app.services import job_posting_service
 from app.services.job_posting_extractor import extract_from_text, extract_from_url
+from app.services.llm_service import NoModelConfigured, resolve_model
 
 router = APIRouter(prefix="/api/job-postings", tags=["job-postings"])
 
@@ -36,20 +35,11 @@ def _to_response(posting) -> JobPostingResponse:
 
 
 async def _get_selected_model(db: AsyncSession, user_id: uuid.UUID) -> str:
-    """Get the user's selected LLM model. Raises 400 if none configured."""
-    result = await db.execute(
-        select(APIKey).where(
-            APIKey.user_id == user_id,
-            APIKey.selected_model.isnot(None),
-        )
-    )
-    key_record = result.scalars().first()
-    if key_record is None or key_record.selected_model is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No LLM model configured. Set a model in Settings first.",
-        )
-    return key_record.selected_model
+    """The user's chosen model in LiteLLM form. Raises 400 if none is set up."""
+    try:
+        return await resolve_model(db, user_id)
+    except NoModelConfigured as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("", response_model=JobPostingResponse, status_code=status.HTTP_201_CREATED)

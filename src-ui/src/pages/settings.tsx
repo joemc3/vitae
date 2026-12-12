@@ -78,7 +78,15 @@ function UsernameSection() {
           </Alert>
         )}
         <div className="flex gap-2">
+          {/* Not a sign-in field: without these, a password manager pairs this box with
+              the API key boxes below as a login form and fills in the account's email. */}
           <Input
+            name="vitae-username"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            data-1p-ignore
+            data-lpignore="true"
             placeholder="your-username"
             value={username}
             onChange={(e) => setUsername(e.target.value.toLowerCase())}
@@ -104,13 +112,14 @@ function ProviderCard({
   placeholder: string;
 }) {
   const { data: statuses } = useApiKeyStatuses();
-  const { data: modelList } = useModels(providerId);
+  const status = statuses?.find((s) => s.provider === providerId);
+  // Ask for a provider's models only once it has a key; without one the API answers 404.
+  const { data: modelList } = useModels(providerId, !!status?.is_set);
   const saveKey = useSaveApiKey();
   const deleteKey = useDeleteApiKey();
   const selectModel = useSelectModel();
   const testConn = useTestConnection();
 
-  const status = statuses?.find((s) => s.provider === providerId);
   const [keyInput, setKeyInput] = useState('');
   const [error, setError] = useState('');
 
@@ -202,6 +211,11 @@ function ProviderCard({
         <div className="flex gap-2">
           <Input
             type="password"
+            // An API key, not this site's password: "new-password" keeps saved
+            // sign-in credentials from being filled into it (or into the Username box).
+            autoComplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
             placeholder={placeholder}
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}

@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
 
 
 class APIKeySaveRequest(BaseModel):
@@ -28,7 +30,8 @@ class ModelListResponse(BaseModel):
 
 
 class ModelSelectRequest(BaseModel):
-    model: str
+    # The provider's own model id, as its model list gives it (api_keys.selected_model is 200 wide).
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class TestConnectionRequest(BaseModel):
