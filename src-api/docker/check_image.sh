@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Part of `make check`: build the production image and start the API and the worker
-# from docker-compose.prod.yml with no network. Fails if either does not come up, or
-# tries to fetch anything while starting or taking a job, or sends a current model
-# less than its full output limit.
+# `make check-image`, and a step of the deploy workflow: build the production image
+# and start the API and the worker from docker-compose.prod.yml with no network.
+# Fails if either does not come up, or tries to fetch anything while starting or
+# taking a job, or sends a current model less than its full output limit.
+#
+# PREBUILT_IMAGE=<local tag> checks that image and builds none (the deploy checks
+# the very image it then pushes).
 #
 # Not covered: a program that ignores the proxy variables and carries on when its
 # fetch fails (it still cannot get out, so it fails here only if it matters to the
@@ -11,14 +14,14 @@
 # (web fonts); and the build itself, which needs the network.
 #
 # The build needs the network. Everything it starts is removed again, and the tag of
-# the image it built (the layer cache stays).
+# an image it built itself (the layer cache stays).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 export CHECK_DIR="$root/src-api/docker/check"
 project="vitae-imagecheck-$$"
 # A tag of its own, so that another checkout's check cannot swap the image under this one.
-export CHECK_IMAGE="vitae-api:imagecheck-$$"
+export CHECK_IMAGE="${PREBUILT_IMAGE:-vitae-api:imagecheck-$$}"
 work="$(mktemp -d)"
 
 # Throwaway values; the repository's .env is not read.
@@ -42,17 +45,22 @@ cleanup() {
         compose logs --no-color --tail=40 vitae-api vitae-worker sink 2>/dev/null || true
     fi
     compose down -v --remove-orphans >/dev/null 2>&1 || true
-    docker image rm "$CHECK_IMAGE" >/dev/null 2>&1 || true
+    [ -n "${PREBUILT_IMAGE:-}" ] || docker image rm "$CHECK_IMAGE" >/dev/null 2>&1 || true
     rm -rf "$work"
     exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-echo "image check: building"
-if ! docker build --load -f "$root/src-api/Dockerfile" -t "$CHECK_IMAGE" "$root" > "$work/build.log" 2>&1; then
-    tail -n 40 "$work/build.log"
-    exit 1
+if [ -n "${PREBUILT_IMAGE:-}" ]; then
+    # Compose would pull a missing tag from the registry and check some other image.
+    docker image inspect "$CHECK_IMAGE" >/dev/null || { echo "no local image $CHECK_IMAGE"; exit 1; }
+else
+    echo "image check: building"
+    if ! docker build --load -f "$root/src-api/Dockerfile" -t "$CHECK_IMAGE" "$root" > "$work/build.log" 2>&1; then
+        tail -n 40 "$work/build.log"
+        exit 1
+    fi
 fi
 
 echo "image check: starting with no network"

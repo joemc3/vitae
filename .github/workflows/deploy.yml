@@ -47,17 +47,30 @@ jobs:
       - id: meta
         run: echo "sha=$(echo ${GITHUB_SHA} | cut -c1-7)" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push vitae-api
+      # The API image is loaded here, started with no network, and pushed only if that
+      # passes, so a failing image reaches neither the registry nor the server.
+      - name: Build vitae-api
         uses: docker/build-push-action@v5
         with:
           context: .
           file: src-api/Dockerfile
-          push: true
+          load: true
+          provenance: false
           tags: |
             ghcr.io/joemc3/vitae-api:sha-${{ steps.meta.outputs.sha }}
             ghcr.io/joemc3/vitae-api:latest
           cache-from: type=gha,scope=vitae-api
           cache-to: type=gha,mode=max,scope=vitae-api
+
+      - name: Check vitae-api starts with no network
+        run: src-api/docker/check_image.sh
+        env:
+          PREBUILT_IMAGE: ghcr.io/joemc3/vitae-api:sha-${{ steps.meta.outputs.sha }}
+
+      - name: Push vitae-api
+        run: |
+          docker push ghcr.io/joemc3/vitae-api:sha-${{ steps.meta.outputs.sha }}
+          docker push ghcr.io/joemc3/vitae-api:latest
 
       - name: Build and push vitae-ui
         uses: docker/build-push-action@v5

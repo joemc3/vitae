@@ -105,13 +105,16 @@ npm run lint                              # Lint
 npm test                                  # UI tests (vitest)
 
 # Whole repo
-make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests, and the production image started with no network (Docker must be running)
+make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests (Docker must be running)
+make check-image                          # Build the API image and start it with no network (needs the network to build)
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
 
 ## The API/worker image fetches nothing at start
 
-`vitae-api` and `vitae-worker` run what the image holds. `UV_NO_SYNC=1` stops `uv run` installing anything, and LiteLLM's model table (output limits among it) is downloaded by the build, not at start: it replaces the copy in the installed package and `/app/model-table.json` records where and when it was taken. A Claude model newer than that table gets LiteLLM's 4096-token default until the image is rebuilt. `src-api/docker/check_image.sh` (part of `make check`) fails if the production commands cannot start with no network, or ask a proxy for anything while starting. Python packages come from the standard index.
+`vitae-api` and `vitae-worker` run what the image holds. `UV_NO_SYNC=1` stops `uv run` installing anything, and LiteLLM's model table (output limits among it) is downloaded by the build, not at start: it replaces the copy in the installed package and `/app/model-table.json` records where and when it was taken. A Claude model newer than that table gets LiteLLM's 4096-token default until the image is rebuilt. Python packages come from the standard index.
+
+**Run `make check-image` by hand after changing a Dockerfile, a compose file or the dependencies** (`pyproject.toml`, `uv.lock`, the generator's packages). It builds the image and fails if the production commands cannot start with no network, or ask a proxy for anything while starting. The deploy workflow runs the same check before it pushes the image. `make check` only reads the files (`tests/unit/test_image_start.py`), so it stays quick and offline.
 
 ## REST API Endpoints
 
