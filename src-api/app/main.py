@@ -2,14 +2,13 @@ import logging
 import subprocess
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
 
 from app.config import settings
 from app.logging_setup import configure_app_logging
-from app.database import async_session_factory
 from app.routers import auth, config as config_router, documents, job_postings, preview, profile, resumes, settings as settings_router, sites, themes
+from app.services.database_health import database_reachable
 
 configure_app_logging()
 logger = logging.getLogger(__name__)
@@ -79,10 +78,9 @@ app.include_router(preview.router)
 
 @app.get("/api/health")
 @app.get("/health")
-async def health_check():
-    try:
-        async with async_session_factory() as session:
-            await session.execute(text("SELECT 1"))
+async def health_check(response: Response):
+    # 503 is what the deploy's smoke check and the container health check act on.
+    if await database_reachable():
         return {"status": "ok", "database": "connected"}
-    except Exception:
-        return {"status": "degraded", "database": "disconnected"}
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "degraded", "database": "disconnected"}
