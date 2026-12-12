@@ -36,14 +36,17 @@ export function typeList(extensions: string[]): string {
 export function checkFile(file: File, rules: UploadRules): string | null {
   const ext = extensionOf(file.name);
   if (!rules.extensions.includes(ext)) {
-    return ext === '.doc'
-      ? '.doc files are not supported yet; save it as .docx or PDF'
-      : `this file type is not accepted (accepted: ${typeList(rules.extensions)})`;
+    return `this file type is not accepted (accepted: ${typeList(rules.extensions)})`;
   }
   if (file.size > rules.maxMb * 1024 * 1024) {
     return `larger than the ${rules.maxMb} MB limit`;
   }
   return null;
+}
+
+/** "name: reason", unless the reason already starts with the name (the API names the file in some refusals). */
+export function failureText(failure: UploadFailure): string {
+  return failure.reason.startsWith(failure.name) ? failure.reason : `${failure.name}: ${failure.reason}`;
 }
 
 /** A readable reason from a failed upload request (axios error or other). */

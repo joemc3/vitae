@@ -119,7 +119,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `POST /api/auth/login` — Login (returns JWT)
 - `POST /api/auth/logout` — Logout (JWT required)
 - `GET /api/auth/me` — Get current user info (JWT required)
-- `POST /api/documents` — Upload documents (multipart, returns processing status; PDF, DOCX, MD, TXT, XLSX, PPTX, 10 MB each; the admin app sends one file per request)
+- `POST /api/documents` — Upload documents (multipart, returns processing status; PDF, DOCX, DOC, MD, TXT, XLSX, PPTX, 10 MB each; the admin app sends one file per request; a `.doc` that is not a Word file gets 422 with the reason, a `.docx` renamed `.doc` is stored as `.docx`; `.doc` text is read by `services/word97.py` in a limited child process)
 - `GET /api/documents` — List all documents (optional status filter)
 - `GET /api/documents/:id` — Get document details and parsed text
 - `DELETE /api/documents/:id` — Remove document and file

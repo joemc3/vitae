@@ -78,7 +78,8 @@ async def parse_document_job(ctx, doc_id: str):
         except Exception as e:
             logger.error(f"Failed to parse document {doc_id}: {e}")
             document.status = "failed"
-            document.error_message = str(e)
+            # Named, so a list of failures says which file each reason belongs to.
+            document.error_message = f"{document.filename}: {e}"
 
         try:
             await session.commit()

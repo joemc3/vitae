@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useDocuments, useUploadDocuments, useDeleteDocument } from '@/hooks/use-documents';
 import { usePublicConfig, useUploadRules } from '@/hooks/use-public-config';
-import { typeList } from '@/lib/uploads';
+import { failureText, typeList } from '@/lib/uploads';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -145,9 +145,7 @@ export default function DocumentsPage() {
             </p>
             <ul className="list-inside list-disc">
               {upload.data.failed.map((f, i) => (
-                <li key={`${f.name}-${i}`}>
-                  {f.name}: {f.reason}
-                </li>
+                <li key={`${f.name}-${i}`}>{failureText(f)}</li>
               ))}
             </ul>
           </div>

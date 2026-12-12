@@ -7,7 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.document import Document
-from app.services.document_parser import ALLOWED_CONTENT_TYPES, resolve_content_type
+from app.services.document_parser import (
+    ALLOWED_CONTENT_TYPES,
+    DOC_CONTENT_TYPE,
+    classify_doc,
+    resolve_content_type,
+)
 
 
 class UnsupportedFileType(Exception):
@@ -38,6 +43,12 @@ async def upload_document(
     if len(content) > max_bytes:
         raise FileTooLarge(f"File too large: {len(content)} bytes (max {max_bytes})")
 
+    filename = PurePosixPath(file.filename or "untitled").name or "untitled"
+    if content_type == DOC_CONTENT_TYPE:
+        # Old Word files are often something else renamed: a .docx is read as one,
+        # anything that is not Word at all is refused now, by name.
+        content_type = classify_doc(content, filename)
+
     doc_id = uuid.uuid4()
     ext = ALLOWED_CONTENT_TYPES[content_type]
     relative_path = f"{user_id}/{doc_id}{ext}"
@@ -48,7 +59,7 @@ async def upload_document(
     document = Document(
         id=doc_id,
         user_id=uuid.UUID(user_id),
-        filename=PurePosixPath(file.filename or "untitled").name or "untitled",
+        filename=filename,
         content_type=content_type,
         file_path=relative_path,
         file_size=len(content),

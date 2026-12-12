@@ -31,7 +31,9 @@ Vitae uses a **document repository model**: you upload many documents over time 
 
 The core workflow: upload documents, let the system parse and index them, then generate professional outputs.
 
-Supported formats: Markdown, Word (.docx), PDF, Excel (.xlsx), PowerPoint (.pptx).
+Supported formats: Markdown, plain text (.txt), Word (.docx, and Word 97-2003 .doc), PDF, Excel (.xlsx), PowerPoint (.pptx), up to 10 MB each.
+
+Old Word `.doc` files are read by a small pure-Python reader (`src-api/app/services/word97.py`, built on `olefile`) in a separate, limited process: no environment, no network, no new processes, no file writes, 512 MB of memory and 30 seconds. A `.doc` that is really a `.docx` is read as one. A file that is not Word at all (plain text, RTF) is refused at upload, and one that cannot be read (password-protected, saved by Word 95 or older, damaged) is marked failed with its name and the reason.
 
 Uploads return immediately with a job ID. Parsing runs in the background via ARQ + Redis — poll the document endpoint to check status.
 

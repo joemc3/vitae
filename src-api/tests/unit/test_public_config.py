@@ -39,4 +39,4 @@ class TestPublicConfig:
         body = resp.json()
         assert body["max_upload_size_mb"] == 10
         assert ".txt" in body["upload_extensions"]
-        assert ".doc" not in body["upload_extensions"]
+        assert ".doc" in body["upload_extensions"]
