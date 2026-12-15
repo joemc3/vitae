@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import get_current_user
+from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.site import Site
 from app.models.user import User
@@ -93,6 +94,13 @@ async def generate_targeted(
 ):
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
+
+    # The posting must be the user's own: its title and company go on the public page.
+    result = await db.execute(
+        select(JobPosting.id).where(JobPosting.id == request.job_posting_id, JobPosting.user_id == user_id)
+    )
+    if result.first() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found")
 
     site = await site_service.create_targeted_site(
         db=db,

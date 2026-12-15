@@ -19,13 +19,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.models.resume import Resume
 from app.models.site import Site
-from app.services.resume_service import newest_general_resume
+from app.services.resume_service import newest_general_resume, resume_pdf_path
 
 logger = logging.getLogger(__name__)
 
 # The shape of a targeted site's slug (secrets.token_urlsafe(8)).
 SLUG_SHAPE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+# What a build puts in a site's folder; a build that was killed may have left only some.
+SITE_FILES = ("index.html", "404.html", "404", "_next")
 PHOTO_FOLDER = "profile-photo"
 
 
@@ -72,7 +75,9 @@ def _slug_folders(root: Path) -> set[str]:
         if owner.name == "resumes" or owner.is_symlink() or not owner.is_dir():
             continue
         for child in owner.iterdir():
-            if SLUG_SHAPE.match(child.name) and not child.is_symlink() and (child / "index.html").is_file():
+            if not SLUG_SHAPE.match(child.name) or child.is_symlink():
+                continue
+            if any((child / name).exists() for name in SITE_FILES):
                 found.add(f"{owner.name}/{child.name}")
     return found
 
@@ -90,6 +95,66 @@ async def remove_deleted_sites(session_factory: async_sessionmaker) -> None:
     for path in sorted(folders - known):
         logger.warning(f"Removing {path}: no site has this address")
         await asyncio.to_thread(remove_site_files, path)
+
+
+def _published_resumes(root: Path) -> list[Path]:
+    """Every `<folder>/resume.pdf` a visitor can fetch."""
+    if not root.is_dir():
+        return []
+    return [p for p in sorted(root.glob("*/resume.pdf")) if p.parent.name != "resumes"]
+
+
+def _same_bytes(one: Path, other: Path) -> bool:
+    return (
+        other.is_file()
+        and one.stat().st_size == other.stat().st_size
+        and one.read_bytes() == other.read_bytes()
+    )
+
+
+async def settle_published_resumes(session_factory: async_sessionmaker) -> None:
+    """At the worker's start: every public resume is a portfolio's, and comes from a stored one.
+
+    Before December 2026 a general resume was stored beside the targeted ones, and copied
+    to `/<username>/resume.pdf` whether or not a portfolio was there. The row cannot say
+    that it is a general one, but its PDF can: only general ones were copied, byte for
+    byte. Those move to the general folder, so that they stay on the portfolio; copies
+    outside a portfolio, or of a resume deleted since, are removed.
+    """
+    copies = await asyncio.to_thread(_published_resumes, Path(settings.output_dir))
+    async with session_factory() as session:
+        rows = (
+            await session.execute(
+                select(Resume).where(
+                    Resume.status == "ready", Resume.job_posting_id.is_(None), Resume.file_path.is_not(None)
+                )
+            )
+        ).scalars().all()
+        for row in rows:
+            stored, wanted = Path(row.file_path), resume_pdf_path(row.user_id, row.id, general=True)
+            if stored == wanted:
+                continue
+            for copy in copies:
+                if await asyncio.to_thread(_same_bytes, copy, stored):
+                    wanted.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(shutil.copyfile, stored, wanted)
+                    row.file_path = str(wanted)
+                    # The row first: killed in between, it must not name a file that is gone.
+                    await session.commit()
+                    stored.unlink(missing_ok=True)
+                    logger.info(f"Resume {row.id} is a general one; moved to its folder")
+                    break
+
+        portfolios = (
+            await session.execute(select(Site.output_path, Site.user_id).where(Site.type == "portfolio"))
+        ).all()
+        folders = {path for path, _ in portfolios}
+        for copy in copies:
+            if copy.parent.name not in folders:
+                logger.warning(f"Removing {copy.parent.name}/resume.pdf: no portfolio has this address")
+                copy.unlink(missing_ok=True)
+        for _, user_id in portfolios:
+            await publish_general_resume(session, user_id)
 
 
 def photo_name(source: Path) -> str:

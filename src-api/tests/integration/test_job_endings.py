@@ -283,7 +283,7 @@ async def test_rows_nobody_will_finish_end_failed_when_they_are_read(client, ses
     fresh_resume = await new_resume(client, person)
     old_document = answer_row("document", await create_via(client, person, "document"))
     fresh_document = answer_row("document", await create_via(client, person, "document"))
-    long_ago = func.now() - timedelta(minutes=40)
+    long_ago = func.now() - timedelta(minutes=65)
 
 
     async with session_factory() as db:

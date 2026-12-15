@@ -12,8 +12,12 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import func, select
 
 from app.main import app
+from app.models.profile import Profile
+from app.models.resume import Resume
+from app.services.site_generator import build_input_json
 from app.worker import generate_resume_job, generate_site_job, startup, shutdown
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     client,
@@ -93,10 +97,14 @@ async def test_the_worker_removes_leftover_folders_at_start_and_nothing_else(
     (leftover / "_next/static").mkdir(parents=True)
     (leftover / "index.html").write_text("<html>a deleted site</html>")
     (leftover / "_next/static/app.js").write_text("// its script")
+    # A build that was killed while it copied: no page yet, but public all the same.
+    half = output / person.username / "Hh8_-Bb2cDe"
+    half.mkdir()
+    (half / "404.html").write_text("<html></html>")
     # What looks a little like a leftover and is not one.
     kept = [
         output / person.username / "notes/index.html",  # a name that is not a slug's
-        output / person.username / "Ab1_-Cd2eFg/other.html",  # a slug's shape, no index.html
+        output / person.username / "Ab1_-Cd2eFg/other.html",  # a slug's shape, nothing of a build in it
         output / "resumes" / str(person.id) / "Ab1_-Cd2eFg/index.html",  # never looked into
         output / person.username / "_next/static/app.js",  # the portfolio's own
     ]
@@ -111,10 +119,21 @@ async def test_the_worker_removes_leftover_folders_at_start_and_nothing_else(
 
     assert fetch_until(public_sites, f"/{person.username}/{LEFTOVER}/", 404).status_code == 404
     assert not leftover.exists()
+    assert not half.exists()
     assert public_sites.get(f"/{portfolio['output_path']}/").status_code == 200
     assert public_sites.get(f"/{targeted['output_path']}/").status_code == 200
     assert public_sites.get(f"/{targeted['output_path']}/_next/static/app.js").status_code == 200
     assert all(path.exists() for path in kept)
+
+
+async def test_a_targeted_site_is_made_only_for_your_own_posting(client):
+    owner, other = await new_person(client), await new_person(client)
+    posting = await new_posting(client, owner)
+    for person, wanted in ((other, 404), (owner, 201)):
+        response = await client.post(
+            "/api/sites/targeted", headers=person.headers, json={"job_posting_id": posting, "theme": "minimal"}
+        )
+        assert response.status_code == wanted
 
 
 # --- Resumes ----------------------------------------------------------------------
@@ -241,3 +260,89 @@ async def test_a_targeted_resume_whose_posting_is_deleted_first_is_not_published
     [row] = (await client.get("/api/resumes", headers=person.headers)).json()
     assert row["status"] == "failed" and "job posting" in row["error_message"]
     assert list((folders / "output").rglob("*.pdf")) == []
+
+
+# --- Resumes made before general ones had a folder of their own (December 2026) -------
+
+
+async def old_resume(session_factory, output, person, pdf: bytes, posting=None, copy_to=None) -> str:
+    """A ready resume as the old worker left it: every PDF in one folder, a general one copied too."""
+    async with session_factory() as db:
+        profile = (await db.execute(select(Profile).where(Profile.user_id == person.id))).scalar_one()
+        row = Resume(
+            user_id=person.id, profile_id=profile.id, job_posting_id=posting, theme="plain", page_target=1,
+            status="ready", generated_at=func.now(),
+        )
+        db.add(row)
+        await db.flush()
+        stored = output / "resumes" / str(person.id) / f"{row.id}.pdf"
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(pdf)
+        row.file_path = str(stored)
+        await db.commit()
+        if copy_to:
+            (output / copy_to).mkdir(exist_ok=True)
+            (output / copy_to / "resume.pdf").write_bytes(pdf)
+        return str(row.id)
+
+
+async def start_worker(db_url, monkeypatch):
+    monkeypatch.setattr("app.worker.settings.database_url", db_url)
+    ctx = {}
+    await startup(ctx)
+    await shutdown(ctx)
+
+
+async def test_a_public_resume_from_before_stays_public_until_it_is_deleted(
+    client, db_url, session_factory, folders, monkeypatch
+):
+    output = folders / "output"
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    site = await new_site(client, person)
+    await build_site(ctx, site, monkeypatch)
+    public = output / person.username / "resume.pdf"
+    general = await old_resume(session_factory, output, person, b"%PDF-general", copy_to=person.username)
+    # Its posting has been deleted: the row looks general, and it must never be published.
+    targeted = await old_resume(session_factory, output, person, b"%PDF-targeted")
+
+    for _ in range(2):  # a second start changes nothing
+        await start_worker(db_url, monkeypatch)
+        assert public.read_bytes() == b"%PDF-general"
+
+    download = await client.get(f"/api/resumes/{general}/download", headers=person.headers)
+    assert (download.status_code, download.content) == (200, b"%PDF-general")
+    assert (await client.delete(f"/api/resumes/{targeted}", headers=person.headers)).status_code == 204
+    assert public.read_bytes() == b"%PDF-general"
+    inputs = []
+    monkeypatch.setattr(
+        "app.worker.build_input_json", lambda **kw: inputs.append(kw) or build_input_json(**kw)
+    )
+    await new_site(client, person)
+    await build_site(ctx, site, monkeypatch)
+    assert inputs[0]["has_resume"] is True
+    assert public.read_bytes() == b"%PDF-general"
+
+    assert (await client.delete(f"/api/resumes/{general}", headers=person.headers)).status_code == 204
+    assert list(output.rglob("*.pdf")) == []
+
+
+async def test_old_copies_nobody_can_remove_in_the_app_are_removed_at_start(
+    client, db_url, session_factory, folders, monkeypatch
+):
+    output = folders / "output"
+    person = await new_person(client)
+    # Made before there was a portfolio: public at once, though nothing linked to it.
+    resume = await old_resume(session_factory, output, person, b"%PDF-early", copy_to=person.username)
+    # Made after a change of username, and its resume deleted since.
+    (output / "former-name").mkdir()
+    (output / "former-name/resume.pdf").write_bytes(b"%PDF-deleted")
+
+    await start_worker(db_url, monkeypatch)
+    assert not (output / person.username / "resume.pdf").exists()
+    assert not (output / "former-name/resume.pdf").exists()
+
+    # It is not lost: the portfolio gets it when there is one.
+    await build_site({"session_factory": session_factory}, await new_site(client, person), monkeypatch)
+    assert (output / person.username / "resume.pdf").read_bytes() == b"%PDF-early"
+    assert (await client.get(f"/api/resumes/{resume}/download", headers=person.headers)).status_code == 200

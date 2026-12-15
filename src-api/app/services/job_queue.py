@@ -19,6 +19,9 @@ ENQUEUE_SECONDS = 5
 # The longest a job may run is 30 minutes (the site limit in app.worker); a row still
 # unfinished 5 minutes after that is not going to be finished.
 OVERDUE_AFTER = timedelta(minutes=35)
+# A resume is counted from its request. After a worker was killed, arq waits half an hour
+# before it runs the job again, and that second run must not be called lost either.
+RESUME_OVERDUE_AFTER = timedelta(minutes=60)
 
 QUEUE_DOWN = "The work queue could not be reached, so nothing was started. {action} in a minute."
 
@@ -56,21 +59,24 @@ async def enqueue_job(app, db: AsyncSession, row, function: str, action: str, **
 
 
 # Per kind: the states a job leaves behind, the column that says when it last changed
-# (résumés have no updated_at and are never put back on the queue), and the reason.
+# (résumés have no updated_at and are never put back on the queue), how long, and the reason.
 _OVERDUE = {
     Site: (
         ("queued", "generating"),
         "updated_at",
+        OVERDUE_AFTER,
         "This site did not finish: nothing was working on it any more. Press Retry.",
     ),
     Resume: (
         ("queued", "tailoring", "rendering"),
         "created_at",
+        RESUME_OVERDUE_AFTER,
         "This resume did not finish: nothing was working on it any more. Delete it and make it again.",
     ),
     Document: (
         ("processing",),
         "updated_at",
+        OVERDUE_AFTER,
         "This document did not finish: nothing was working on it any more. Delete it and upload it again.",
     ),
 }
@@ -82,13 +88,13 @@ async def fail_overdue(db: AsyncSession, model, user_id) -> None:
     Decided with the database's clock, and written as one conditional UPDATE so that a job
     finishing at the same moment is never overwritten.
     """
-    states, clock, reason = _OVERDUE[model]
+    states, clock, after, reason = _OVERDUE[model]
     result = await db.execute(
         update(model)
         .where(
             model.user_id == user_id,
             model.status.in_(states),
-            getattr(model, clock) < func.now() - OVERDUE_AFTER,
+            getattr(model, clock) < func.now() - after,
         )
         .values(status="failed", error_message=reason)
     )

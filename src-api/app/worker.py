@@ -35,6 +35,7 @@ from app.services.public_files import (
     publish_photo,
     remove_deleted_sites,
     remove_files_of_deleted_site,
+    settle_published_resumes,
 )
 from app.services.resume_service import has_public_resume, resume_pdf_path
 from app.services.site_generator import build_input_json, cleanup_generation_dir, run_generator, write_input_file
@@ -73,11 +74,12 @@ async def startup(ctx):
     engine = create_async_engine(settings.database_url)
     ctx["engine"] = engine
     ctx["session_factory"] = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        await remove_deleted_sites(ctx["session_factory"])
-    except Exception as e:
-        # Not worth keeping the worker down: the next start tries again.
-        logger.error(f"Could not look for the folders of deleted sites: {type(e).__name__}: {e}")
+    for tidy in (remove_deleted_sites, settle_published_resumes):
+        try:
+            await tidy(ctx["session_factory"])
+        except Exception as e:
+            # Not worth keeping the worker down: the next start tries again.
+            logger.error(f"{tidy.__name__} failed: {type(e).__name__}: {e}")
     logger.info("Worker started")
 
 
@@ -166,7 +168,7 @@ async def _parse_document(ctx, doc_id: str):
 _site_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 SITE_TOO_LONG = (
-    "Building the site took more than 30 minutes and was stopped. "
+    "The site was not finished after 30 minutes, the wait for other builds included, and was stopped. "
     "Press Retry; if it happens again, the server's log has the details."
 )
 SITE_NEVER_STARTED = (
@@ -486,6 +488,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
             resume.file_path = str(pdf_path)
             resume.actual_pages = actual_pages
             resume.status = "ready"
+            resume.error_message = None
             resume.generated_at = datetime.now(timezone.utc)
             await session.commit()
             logger.info(f"Generated resume {run.resume_id}: {actual_pages} pages")
