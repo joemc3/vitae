@@ -8,7 +8,10 @@ that answers 200 proves nothing here: its stylesheets and scripts can still be 4
 Needs Docker and the generator's packages (`npm ci` in src-generator), no network.
 """
 
+import asyncio
 import io
+import json
+import os
 import re
 import uuid
 from html.parser import HTMLParser
@@ -31,6 +34,8 @@ from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.site import Site
 from app.models.user import User
+from app.services.site_generator import run_generator
+from app.services.site_service import create_portfolio_site
 from app.worker import generate_site_job
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -218,3 +223,74 @@ async def test_every_file_a_generated_site_asks_for_is_there(session_factory, fo
     for page in (folders / "output").rglob("*.html"):
         _, missing = missing_files(public_sites, "/" + page.relative_to(folders / "output").as_posix())
         assert missing == {}, page
+
+
+async def test_a_portfolio_regenerated_during_its_generation_ends_ready(session_factory, folders, monkeypatch):
+    [site_id, _] = await add_sites(session_factory, folders / "uploads")
+    built = []
+    started, go_on = asyncio.Event(), asyncio.Event()
+
+    async def build(input_path):
+        started.set()
+        await go_on.wait()
+        built.append(json.loads(Path(input_path).read_text())["portfolio_data"]["theme"]["name"])
+
+    async def status():
+        async with session_factory() as db:
+            return (await db.get(Site, site_id)).status
+
+    monkeypatch.setattr("app.worker.run_generator", build)
+    ctx = {"session_factory": session_factory}
+
+    jobs = [asyncio.create_task(generate_site_job(ctx, str(site_id)))]
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        assert await status() == "generating"
+
+        async with session_factory() as db:
+            site = await db.get(Site, site_id)
+            await create_portfolio_site(db, site.user_id, site.profile_id, USERNAME, "coral")
+        jobs.append(asyncio.create_task(generate_site_job(ctx, str(site_id))))
+        await asyncio.sleep(0.2)
+        assert await status() == "queued"
+
+        # The first job ends while the second is still to come: the row must not say it is done.
+        go_on.set()
+        await jobs[0]
+        assert await status() in ("queued", "generating")
+
+        await jobs[1]
+        assert built == ["onyx", "coral"]
+        assert await status() == "ready"
+    finally:
+        # A job left over holds a transaction, and dropping the tables would wait for it.
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def test_a_build_out_of_time_is_ended_with_everything_it_started(tmp_path, monkeypatch):
+    pid_file = tmp_path / "pid"
+    script = tmp_path / "generate.js"
+    script.write_text(
+        f"require('child_process').execSync('echo $$ > {pid_file}.new; mv {pid_file}.new {pid_file}; exec sleep 60')"
+    )
+    monkeypatch.setattr(settings, "generator_script", str(script))
+
+    build = asyncio.create_task(run_generator("unused"))
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await asyncio.sleep(0.1)
+    child = int(pid_file.read_text())
+    build.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await build
+
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(0.1)
+    pytest.fail("the build's own process is still running")

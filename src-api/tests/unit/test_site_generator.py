@@ -79,7 +79,9 @@ class TestRunGenerator:
                 await run_generator("/path/to/input.json")
 
     @pytest.mark.asyncio
-    async def test_builds_one_site_at_a_time(self):
+    async def test_builds_one_site_at_a_time(self, monkeypatch):
+        # A lock belongs to the event loop it was first waited for in; each test has its own.
+        monkeypatch.setattr("app.services.site_generator._generator_lock", asyncio.Lock())
         running = 0
         most = 0
 

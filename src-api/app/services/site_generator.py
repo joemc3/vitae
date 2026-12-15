@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import shutil
+import signal
 import uuid
 from pathlib import Path
 
@@ -51,8 +53,19 @@ async def run_generator(input_path: str) -> None:
             "node", settings.generator_script, "--input", input_path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            # The job ran out of time. End node and the build it started, or they would
+            # go on writing to the shared folders beside the next build.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await process.wait()
+            raise
 
     if process.returncode != 0:
         error_msg = stderr.decode().strip() or "Unknown error"

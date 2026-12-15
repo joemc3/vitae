@@ -22,5 +22,7 @@ def test_the_admin_app_has_the_servers_words():
 def test_the_server_writes_only_these_words():
     worker = (ROOT / "src-api/app/worker.py").read_text()
     service = (ROOT / "src-api/app/services/site_service.py").read_text()
-    written = re.findall(r'\bsite\.status = "(\w+)"', worker) + re.findall(r'\bstatus ?= ?"(\w+)"', service)
+    written = re.findall(r'\bsite\.status = "(\w+)"', worker)
+    written += re.findall(r'\b_finish_site\([^)]*?"(\w+)"', worker)
+    written += re.findall(r'\bstatus ?= ?"(\w+)"', service)
     assert set(written) == set(get_args(SiteStatus))
