@@ -350,6 +350,27 @@ async def test_old_copies_nobody_can_remove_in_the_app_are_removed_at_start(
     assert (await client.get(f"/api/resumes/{resume}/download", headers=person.headers)).status_code == 200
 
 
+async def test_every_removal_at_the_start_is_in_the_log(
+    client, db_url, session_factory, folders, monkeypatch, caplog
+):
+    """After a deploy, the log is the list of what was removed."""
+    output = folders / "output"
+    person = await new_person(client)
+    await build_site({"session_factory": session_factory}, await new_site(client, person), monkeypatch)
+    removed = [f"{person.username}/{LEFTOVER}", f"{person.username}/resume.pdf", "former-name/resume.pdf"]
+    (output / removed[0]).mkdir()
+    (output / removed[0] / "index.html").write_text("<html></html>")
+    (output / "former-name").mkdir()
+    for path in removed[1:]:
+        (output / path).write_bytes(b"%PDF-deleted")
+
+    caplog.set_level("INFO", logger="app")
+    await start_worker(db_url, monkeypatch)
+    for path in removed:
+        assert not (output / path).exists()
+        assert f"Removing {path}:" in caplog.text
+
+
 async def test_one_old_resume_that_cannot_be_moved_does_not_keep_the_others_back(
     client, db_url, session_factory, folders, monkeypatch
 ):

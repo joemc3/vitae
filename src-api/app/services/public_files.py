@@ -131,7 +131,7 @@ async def _move_if_published(
     if moved.rowcount == 0:  # deleted meanwhile
         wanted.unlink(missing_ok=True)
     stored.unlink(missing_ok=True)
-    logger.info(f"Resume {resume_id} is a general one; moved to its folder")
+    logger.info(f"Resume {resume_id} is a general one; moved from {stored} to {wanted}")
 
 
 async def settle_published_resumes(session_factory: async_sessionmaker) -> None:
@@ -219,7 +219,9 @@ def _put(source: Path | None, folder: Path | None) -> None:
         return
     target = folder / "resume.pdf"
     if source is None:
-        target.unlink(missing_ok=True)
+        if target.exists():
+            logger.warning(f"Removing {folder.name}/resume.pdf: there is no resume to publish")
+            target.unlink(missing_ok=True)
         return
     temporary = folder / f".resume-{uuid.uuid4().hex}.tmp"
     try:
@@ -227,6 +229,7 @@ def _put(source: Path | None, folder: Path | None) -> None:
         os.replace(temporary, target)
     except FileNotFoundError:
         # The PDF was deleted while it was copied: there is nothing to publish.
+        logger.warning(f"Removing {folder.name}/resume.pdf: its resume was deleted meanwhile")
         target.unlink(missing_ok=True)
     finally:
         temporary.unlink(missing_ok=True)
