@@ -10,6 +10,7 @@ from weakref import WeakValueDictionary
 from arq.connections import RedisSettings
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import settings
@@ -488,7 +489,9 @@ async def _generate_resume(ctx, run: _ResumeRun):
             resume.file_path = str(pdf_path)
             resume.actual_pages = actual_pages
             resume.status = "ready"
+            # Marked as changed: the API may have written a reason since the row was read.
             resume.error_message = None
+            flag_modified(resume, "error_message")
             resume.generated_at = datetime.now(timezone.utc)
             await session.commit()
             logger.info(f"Generated resume {run.resume_id}: {actual_pages} pages")

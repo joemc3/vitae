@@ -9,10 +9,11 @@ Needs Docker.
 import asyncio
 import itertools
 import json
+import shutil
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.main import app
 from app.models.profile import Profile
@@ -346,3 +347,49 @@ async def test_old_copies_nobody_can_remove_in_the_app_are_removed_at_start(
     await build_site({"session_factory": session_factory}, await new_site(client, person), monkeypatch)
     assert (output / person.username / "resume.pdf").read_bytes() == b"%PDF-early"
     assert (await client.get(f"/api/resumes/{resume}/download", headers=person.headers)).status_code == 200
+
+
+async def test_one_old_resume_that_cannot_be_moved_does_not_keep_the_others_back(
+    client, db_url, session_factory, folders, monkeypatch
+):
+    output = folders / "output"
+    ctx = {"session_factory": session_factory}
+    people = [await new_person(client) for _ in range(3)]
+    for person in people:
+        await build_site(ctx, await new_site(client, person), monkeypatch)
+        pdf = b"%PDF-" + person.username.encode()
+        await old_resume(session_factory, output, person, pdf, copy_to=person.username)
+
+    real_copy, broken = shutil.copyfile, []
+
+    def copy(source, target):
+        if not broken:
+            broken.append(source)
+            raise OSError("disk trouble")
+        return real_copy(source, target)
+
+    monkeypatch.setattr("app.services.public_files.shutil.copyfile", copy)
+    await start_worker(db_url, monkeypatch)
+    assert len(broken) == 1
+    assert len(list((output / "resumes").glob("*/general/*.pdf"))) == 2
+    # The next start finds the one that is left by its public copy.
+    await start_worker(db_url, monkeypatch)
+    assert len(list((output / "resumes").glob("*/general/*.pdf"))) == 3
+    for person in people:
+        assert (output / person.username / "resume.pdf").read_bytes() == b"%PDF-" + person.username.encode()
+
+
+async def test_a_resume_that_ends_ready_has_no_old_reason_left(client, session_factory, resume_stand_ins):
+    model_called, gate = resume_stand_ins
+    person = await new_person(client)
+    gate.clear()
+    resume = await new_resume(client, person)
+    job = asyncio.create_task(generate_resume_job({"session_factory": session_factory}, resume["id"]))
+    await asyncio.wait_for(model_called.wait(), 10)
+    async with session_factory() as db:
+        await db.execute(update(Resume).values(status="failed", error_message="Nothing was working on it."))
+        await db.commit()
+    gate.set()
+    await job
+    [row] = (await client.get("/api/resumes", headers=person.headers)).json()
+    assert (row["status"], row["error_message"]) == ("ready", None)

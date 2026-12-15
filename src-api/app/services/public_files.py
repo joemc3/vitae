@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
@@ -112,6 +112,29 @@ def _same_bytes(one: Path, other: Path) -> bool:
     )
 
 
+async def _move_if_published(
+    session: AsyncSession, copies: list[Path], resume_id: uuid.UUID, user_id: uuid.UUID, stored: Path
+) -> None:
+    """Move a resume's PDF to the general folder if one of the public copies was made from it."""
+    wanted = resume_pdf_path(user_id, resume_id, general=True)
+    if stored == wanted:
+        return
+    for copy in copies:
+        if await asyncio.to_thread(_same_bytes, copy, stored):
+            break
+    else:
+        return
+    wanted.parent.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(shutil.copyfile, stored, wanted)
+    # The row first: killed in between, it must not name a file that is gone.
+    moved = await session.execute(update(Resume).where(Resume.id == resume_id).values(file_path=str(wanted)))
+    await session.commit()
+    if moved.rowcount == 0:  # deleted meanwhile
+        wanted.unlink(missing_ok=True)
+    stored.unlink(missing_ok=True)
+    logger.info(f"Resume {resume_id} is a general one; moved to its folder")
+
+
 async def settle_published_resumes(session_factory: async_sessionmaker) -> None:
     """At the worker's start: every public resume is a portfolio's, and comes from a stored one.
 
@@ -125,25 +148,20 @@ async def settle_published_resumes(session_factory: async_sessionmaker) -> None:
     async with session_factory() as session:
         rows = (
             await session.execute(
-                select(Resume).where(
+                select(Resume.id, Resume.user_id, Resume.file_path).where(
                     Resume.status == "ready", Resume.job_posting_id.is_(None), Resume.file_path.is_not(None)
                 )
             )
-        ).scalars().all()
-        for row in rows:
-            stored, wanted = Path(row.file_path), resume_pdf_path(row.user_id, row.id, general=True)
-            if stored == wanted:
-                continue
-            for copy in copies:
-                if await asyncio.to_thread(_same_bytes, copy, stored):
-                    wanted.parent.mkdir(parents=True, exist_ok=True)
-                    await asyncio.to_thread(shutil.copyfile, stored, wanted)
-                    row.file_path = str(wanted)
-                    # The row first: killed in between, it must not name a file that is gone.
-                    await session.commit()
-                    stored.unlink(missing_ok=True)
-                    logger.info(f"Resume {row.id} is a general one; moved to its folder")
-                    break
+        ).all()
+        not_moved = set()
+        for resume_id, user_id, file_path in rows:
+            # One by one: what stops one must not leave the others behind.
+            try:
+                await _move_if_published(session, copies, resume_id, user_id, Path(file_path))
+            except Exception as e:
+                await session.rollback()
+                not_moved.add(user_id)
+                logger.error(f"Resume {resume_id} could not be moved: {type(e).__name__}: {e}")
 
         portfolios = (
             await session.execute(select(Site.output_path, Site.user_id).where(Site.type == "portfolio"))
@@ -154,7 +172,9 @@ async def settle_published_resumes(session_factory: async_sessionmaker) -> None:
                 logger.warning(f"Removing {copy.parent.name}/resume.pdf: no portfolio has this address")
                 copy.unlink(missing_ok=True)
         for _, user_id in portfolios:
-            await publish_general_resume(session, user_id)
+            # Where a move failed the public copy stays: the next start needs it to try again.
+            if user_id not in not_moved:
+                await publish_general_resume(session, user_id)
 
 
 def photo_name(source: Path) -> str:
