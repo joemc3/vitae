@@ -95,6 +95,15 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
 
+      # So that a failed scan below can be matched to the address it came from. Not
+      # knowing the address never stops a deploy.
+      - name: Print the runner's public address
+        run: |
+          address=$(curl -fsS -4 --max-time 10 https://api.ipify.org) \
+            || address=$(curl -fsS -4 --max-time 10 https://checkip.amazonaws.com) \
+            || address="unknown (neither address service answered)"
+          echo "Runner's public address: $address"
+
       # The server's SSH port can be slow to answer a runner, so wait longer than the
       # default 5 s and try again. Only a scan that returned a key is written.
       - name: Add VPS to known_hosts

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -25,10 +26,12 @@ class TestBuildInputJson:
             theme="onyx",
             profile_data=SAMPLE_PROFILE,
             output_dir="/data/output/joe",
+            base_path="/joe",
             job_posting=None,
         )
         assert result["site_id"] == str(site_id)
         assert result["output_dir"] == "/data/output/joe"
+        assert result["base_path"] == "/joe"
         # portfolio_data should be the transformed shape
         pd = result["portfolio_data"]
         assert pd["profile"]["fullName"] == "Jane Doe"
@@ -44,6 +47,7 @@ class TestBuildInputJson:
             theme="coral",
             profile_data=SAMPLE_PROFILE,
             output_dir="/data/output/joe/abc123",
+            base_path="/joe/abc123",
             job_posting=SAMPLE_JOB_POSTING,
         )
         pd = result["portfolio_data"]
@@ -73,3 +77,23 @@ class TestRunGenerator:
 
             with pytest.raises(RuntimeError, match="Generator failed.*theme not found"):
                 await run_generator("/path/to/input.json")
+
+    @pytest.mark.asyncio
+    async def test_builds_one_site_at_a_time(self, monkeypatch):
+        # A lock belongs to the event loop it was first waited for in; each test has its own.
+        monkeypatch.setattr("app.services.site_generator._generator_lock", asyncio.Lock())
+        running = 0
+        most = 0
+
+        async def communicate():
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return b"", b""
+
+        process = MagicMock(returncode=0, communicate=communicate)
+        with patch("app.services.site_generator.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
+            await asyncio.gather(*(run_generator(f"/input-{n}.json") for n in range(3)))
+        assert most == 1

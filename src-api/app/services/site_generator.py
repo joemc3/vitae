@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import shutil
+import signal
 import uuid
 from pathlib import Path
 
@@ -14,13 +16,15 @@ def build_input_json(
     theme: str,
     profile_data: dict,
     output_dir: str,
+    base_path: str,
     job_posting: dict | None = None,
     has_resume: bool = False,
 ) -> dict:
     """Build the input JSON for the Next.js generator.
 
     Transforms the DB profile data into the generator's PortfolioData
-    contract and wraps it with build metadata.
+    contract and wraps it with build metadata. `base_path` is the path the site
+    is served under ("/jane"): its pages ask for their files there.
     """
     portfolio_data = transform_profile_for_generator(
         profile_data=profile_data,
@@ -32,18 +36,36 @@ def build_input_json(
     return {
         "site_id": str(site_id),
         "output_dir": output_dir,
+        "base_path": base_path,
         "portfolio_data": portfolio_data,
     }
 
 
+# Every build uses the generator's own .data, .next and out folders, and the worker runs
+# several jobs at once: two builds together would mix one site's pages into the other.
+_generator_lock = asyncio.Lock()
+
+
 async def run_generator(input_path: str) -> None:
-    """Invoke the Next.js generator as a subprocess."""
-    process = await asyncio.create_subprocess_exec(
-        "node", settings.generator_script, "--input", input_path,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await process.communicate()
+    """Invoke the Next.js generator as a subprocess, one build at a time."""
+    async with _generator_lock:
+        process = await asyncio.create_subprocess_exec(
+            "node", settings.generator_script, "--input", input_path,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            # The job ran out of time. End node and the build it started, or they would
+            # go on writing to the shared folders beside the next build.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await process.wait()
+            raise
 
     if process.returncode != 0:
         error_msg = stderr.decode().strip() or "Unknown error"

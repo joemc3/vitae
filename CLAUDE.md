@@ -105,7 +105,7 @@ npm run lint                              # Lint
 npm test                                  # UI tests (vitest)
 
 # Whole repo
-make check                                # Everything a PR must pass: API tests, UI lint, type-check, UI tests (Docker must be running)
+make check                                # Everything a PR must pass: API tests (they build two real sites and fetch every file their pages ask for), UI lint, type-check, UI tests (Docker must be running; needs `npm ci` done in src-generator and src-ui)
 make check-image                          # Build the API image and start it with no network (needs the network to build)
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```

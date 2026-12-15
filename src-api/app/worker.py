@@ -5,9 +5,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+from weakref import WeakValueDictionary
 
 from arq.connections import RedisSettings
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -97,7 +98,29 @@ async def parse_document_job(ctx, doc_id: str):
             await session.commit()
 
 
+# One lock per site being generated, gone again when no job holds it.
+_site_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
 async def generate_site_job(ctx, site_id: str):
+    # A portfolio can be regenerated while it is being generated. The second job waits
+    # here before it touches the row or the site's files, and the row stays `queued`.
+    async with _site_locks.setdefault(site_id, asyncio.Lock()):
+        await _generate_site(ctx, site_id)
+
+
+async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> None:
+    """Record how a generation ended, unless the site has been requested again since.
+
+    Then the row says `queued` for the job that is waiting, and it has to stay so: the
+    admin app stops asking once it sees a site that is done.
+    """
+    await session.execute(
+        update(Site).where(Site.id == site_id, Site.status == "generating").values(status=status, **values)
+    )
+
+
+async def _generate_site(ctx, site_id: str):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
         result = await session.execute(
@@ -182,6 +205,7 @@ async def generate_site_job(ctx, site_id: str):
                 theme=site.theme,
                 profile_data=profile_data,
                 output_dir=output_dir,
+                base_path=f"/{site.output_path}",
                 job_posting=job_posting_dict,
                 has_resume=has_resume,
             )
@@ -199,14 +223,12 @@ async def generate_site_job(ctx, site_id: str):
                     shutil.copy2(str(src_photo), str(dst_photo))
 
             # Success
-            site.status = "ready"
-            site.generated_at = datetime.now(timezone.utc)
+            await _finish_site(session, site.id, "ready", generated_at=datetime.now(timezone.utc))
             logger.info(f"Generated site {site_id} at {site.output_path}")
 
         except Exception as e:
             logger.error(f"Failed to generate site {site_id}: {e}")
-            site.status = "failed"
-            site.error_message = str(e)
+            await _finish_site(session, site.id, "failed", error_message=str(e))
 
         finally:
             cleanup_generation_dir(uuid.UUID(site_id))

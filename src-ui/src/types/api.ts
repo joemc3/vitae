@@ -214,12 +214,15 @@ export interface TargetedGenerateRequest {
   theme: string;
 }
 
+// The server's words (SiteStatus in src-api/app/schemas/sites.py); an API test compares them.
+export type SiteStatus = 'queued' | 'generating' | 'ready' | 'failed';
+
 export interface SiteResponse {
   id: string;
   slug: string;
   type: string;
   theme: string;
-  status: string;
+  status: SiteStatus;
   error_message: string | null;
   output_path: string;
   public_url: string;
