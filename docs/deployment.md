@@ -173,7 +173,7 @@ When the API cannot reach its database, the health address answers 503 with `{"s
 
 Open `https://app.vitae.2524.cloud` in a browser — the admin UI loads.
 
-After a deploy, opening the app runs the new version: `src-ui/nginx.conf` tells browsers not to keep the page. A tab that was already open keeps running the old version until it is reloaded.
+After a deploy, opening the app runs the new version: `src-ui/nginx.conf` tells browsers not to keep the page. Two exceptions, both cured by a reload: a tab that was already open keeps running the old version, and a browser that last opened an address of the app before that rule was deployed (December 2026) can still open its old copy of that address.
 
 The bare root `https://vitae.2524.cloud/` answers 403 (an earlier version of this document said 404), and that is expected, also after sites exist: the public-sites nginx has no index file at `/` and directory listing is off. Sites are served under `/{username}` (the portfolio's output path is the username), so once a portfolio site has been generated, check `https://vitae.2524.cloud/<username>`.
 
