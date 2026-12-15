@@ -11,11 +11,16 @@ from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.models.job_posting import JobPosting
 from app.models.profile import Profile
+from app.models.resume import Resume
 from app.models.user import User
 from app.schemas.resume import GeneralResumeRequest, ResumeResponse, TargetedResumeRequest
 from app.services import resume_service
+from app.services.job_queue import enqueue_job, fail_overdue
+from app.services.public_files import publish_general_resume
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
+
+ENQUEUE_ACTION = "Delete it and make it again"
 
 
 def _to_response(resume, job_posting_title: str | None = None) -> ResumeResponse:
@@ -70,8 +75,7 @@ async def generate_general(
         page_target=request.page_target,
     )
 
-    pool = req.app.state.arq_pool
-    await pool.enqueue_job("generate_resume_job", str(resume.id))
+    await enqueue_job(req.app, db, resume, "generate_resume_job", ENQUEUE_ACTION, general=True)
 
     return _to_response(resume)
 
@@ -107,8 +111,7 @@ async def generate_targeted(
         page_target=request.page_target,
     )
 
-    pool = req.app.state.arq_pool
-    await pool.enqueue_job("generate_resume_job", str(resume.id))
+    await enqueue_job(req.app, db, resume, "generate_resume_job", ENQUEUE_ACTION, general=False)
 
     return _to_response(resume, job_posting_title=job_posting.title)
 
@@ -119,6 +122,7 @@ async def list_resumes(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Resume, user_id)
     resumes = await resume_service.list_resumes(db, user_id)
 
     # Batch-load job posting titles
@@ -143,6 +147,7 @@ async def get_resume(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Resume, user_id)
     resume = await resume_service.get_resume(db, resume_id, user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
@@ -202,10 +207,10 @@ async def delete_resume(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
         )
 
-    # Clean up PDF file
+    # The row is gone (committed above); now its PDF, then the portfolio's copy. A job
+    # still making this resume settles up the same way after its last write.
     if file_path:
-        path = Path(file_path)
-        if path.exists():
-            path.unlink()
+        Path(file_path).unlink(missing_ok=True)
+    await publish_general_resume(db, user_id)
 
     return None

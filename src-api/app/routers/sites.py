@@ -1,20 +1,24 @@
-import shutil
+import asyncio
 import uuid
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.models.profile import Profile
+from app.models.site import Site
 from app.models.user import User
 from app.schemas.sites import PortfolioGenerateRequest, SiteResponse, TargetedGenerateRequest
 from app.services import site_service
+from app.services.job_queue import enqueue_job, fail_overdue
+from app.services.public_files import remove_site_files
 
 router = APIRouter(prefix="/api/sites", tags=["sites"])
+
+RETRY_ACTION = "Press Retry"
 
 
 def _to_response(site, stale: bool = False) -> SiteResponse:
@@ -75,9 +79,7 @@ async def generate_portfolio(
         theme=request.theme,
     )
 
-    # Enqueue generation job
-    pool = req.app.state.arq_pool
-    await pool.enqueue_job("generate_site_job", str(site.id))
+    await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 
     return _to_response(site)
 
@@ -101,8 +103,7 @@ async def generate_targeted(
         theme=request.theme,
     )
 
-    pool = req.app.state.arq_pool
-    await pool.enqueue_job("generate_site_job", str(site.id))
+    await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 
     return _to_response(site)
 
@@ -113,6 +114,7 @@ async def list_sites(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Site, user_id)
     sites = await site_service.list_sites(db, user_id)
 
     # Check staleness for portfolio
@@ -128,6 +130,14 @@ async def list_sites(
     return responses
 
 
+async def _is_stale(db: AsyncSession, site, user_id: uuid.UUID) -> bool:
+    if site.type != "portfolio":
+        return False
+    result = await db.execute(select(Profile).where(Profile.user_id == user_id))
+    profile = result.scalar_one_or_none()
+    return profile is not None and site_service.is_portfolio_stale(profile.updated_at, site.generated_at)
+
+
 @router.get("/{site_id}", response_model=SiteResponse)
 async def get_site(
     site_id: uuid.UUID,
@@ -135,18 +145,38 @@ async def get_site(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Site, user_id)
     site = await site_service.get_site(db, site_id, user_id)
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
 
-    stale = False
-    if site.type == "portfolio":
-        result = await db.execute(select(Profile).where(Profile.user_id == user_id))
-        profile = result.scalar_one_or_none()
-        if profile:
-            stale = site_service.is_portfolio_stale(profile.updated_at, site.generated_at)
+    return _to_response(site, stale=await _is_stale(db, site, user_id))
 
-    return _to_response(site, stale=stale)
+
+@router.post("/{site_id}/retry", response_model=SiteResponse)
+async def retry_site(
+    site_id: uuid.UUID,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Run a failed site again, portfolio or targeted."""
+    user_id = uuid.UUID(current_user["id"])
+    # One conditional UPDATE, so that two quick clicks queue one job.
+    moved = await db.execute(
+        update(Site)
+        .where(Site.id == site_id, Site.user_id == user_id, Site.status == "failed")
+        .values(status="queued", error_message=None)
+    )
+    await db.commit()
+    site = await site_service.get_site(db, site_id, user_id)
+    if site is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    if moved.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only a site that failed can be retried.")
+
+    await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
+    return _to_response(site, stale=await _is_stale(db, site, user_id))
 
 
 @router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -163,9 +193,8 @@ async def delete_site(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
         )
 
-    # Clean up output files
-    full_path = Path(settings.output_dir) / output_path
-    if full_path.exists():
-        shutil.rmtree(full_path)
+    # The row went first (committed above), then the files. A build still running checks
+    # for its row after its last write, so whichever of the two comes second removes them.
+    await asyncio.to_thread(remove_site_files, output_path)
 
     return None

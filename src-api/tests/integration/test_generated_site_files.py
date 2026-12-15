@@ -34,6 +34,7 @@ from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.site import Site
 from app.models.user import User
+from app.services.resume_service import resume_pdf_path
 from app.services.site_generator import run_generator
 from app.services.site_service import create_portfolio_site
 from app.worker import generate_site_job
@@ -175,7 +176,13 @@ async def add_sites(session_factory, uploads: Path) -> list[uuid.UUID]:
         db.add_all([profile, job])
         await db.flush()
         # A current general résumé puts the download link on the portfolio.
-        db.add(Resume(user_id=user.id, profile_id=profile.id, theme="plain", page_target=1, status="ready"))
+        resume = Resume(user_id=user.id, profile_id=profile.id, theme="plain", page_target=1, status="ready")
+        resume.id = uuid.uuid4()
+        resume_pdf = resume_pdf_path(user.id, resume.id, general=True)
+        resume_pdf.parent.mkdir(parents=True)
+        resume_pdf.write_bytes(b"%PDF-")
+        resume.file_path = str(resume_pdf)
+        db.add(resume)
         portfolio = Site(
             user_id=user.id, profile_id=profile.id, slug=USERNAME, type="portfolio",
             theme="onyx", output_path=USERNAME,
@@ -193,8 +200,6 @@ async def test_every_file_a_generated_site_asks_for_is_there(session_factory, fo
     site_ids = await add_sites(session_factory, folders / "uploads")
     for site_id in site_ids:
         await generate_site_job({"session_factory": session_factory}, str(site_id))
-    # The résumé job puts this file there.
-    (folders / "output" / USERNAME / "resume.pdf").write_bytes(b"%PDF-")
 
     async with session_factory() as db:
         sites = (await db.execute(select(Site))).scalars().all()

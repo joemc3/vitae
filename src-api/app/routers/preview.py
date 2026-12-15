@@ -11,8 +11,8 @@ from app.database import get_db
 from app.middleware.auth import get_current_user
 from app.models.job_posting import JobPosting
 from app.models.profile import Profile
-from app.models.resume import Resume
 from app.schemas.preview import PreviewRequest, PreviewResponse
+from app.services.resume_service import has_public_resume
 from app.services.preview_service import (
     cleanup_preview,
     ensure_generator_running,
@@ -58,16 +58,7 @@ async def create_preview(
             "requirements": jp.requirements,
         }
 
-    # Check for non-stale general resume
-    result = await db.execute(
-        select(Resume).where(
-            Resume.user_id == user_id,
-            Resume.job_posting_id.is_(None),
-            Resume.status == "ready",
-            Resume.stale == False,
-        )
-    )
-    has_resume = result.scalar_one_or_none() is not None
+    has_resume = await has_public_resume(db, user_id)
 
     # Photo URL
     photo_url = None

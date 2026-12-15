@@ -132,6 +132,12 @@ jobs:
           set -euo pipefail
           sudo docker compose -f /opt/vitae/docker-compose.prod.yml pull
           sudo docker compose -f /opt/vitae/docker-compose.prod.yml up -d --remove-orphans
+          # `up -d` leaves an unchanged container running, so it never reads a new
+          # public-sites.conf. Check the file first: a bad one must stop the deploy before
+          # the restart, not take the public sites down. </dev/null: this script is read
+          # from stdin, and exec would swallow the rest of it.
+          sudo docker compose -f /opt/vitae/docker-compose.prod.yml exec -T vitae-public-sites nginx -t </dev/null
+          sudo docker compose -f /opt/vitae/docker-compose.prod.yml restart vitae-public-sites
           sudo docker image prune -f
           EOF
 

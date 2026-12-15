@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 
 from app.config import settings
+from app.services.job_errors import JobError
 from app.services.profile_transform import transform_profile_for_generator
 
 
@@ -45,6 +46,14 @@ def build_input_json(
 # several jobs at once: two builds together would mix one site's pages into the other.
 _generator_lock = asyncio.Lock()
 
+# One `next build`. It runs inside the lock, so a build that hangs would hold up every
+# other site: past this the build is killed and the lock is free for the next one.
+BUILD_SECONDS = 5 * 60
+BUILD_TOO_LONG = (
+    "Building the site took more than 5 minutes and was stopped. "
+    "Press Retry; if it happens again, the server's log has the details."
+)
+
 
 async def run_generator(input_path: str) -> None:
     """Invoke the Next.js generator as a subprocess, one build at a time."""
@@ -56,15 +65,18 @@ async def run_generator(input_path: str) -> None:
             start_new_session=True,
         )
         try:
-            stdout, stderr = await process.communicate()
-        except asyncio.CancelledError:
-            # The job ran out of time. End node and the build it started, or they would
-            # go on writing to the shared folders beside the next build.
+            async with asyncio.timeout(BUILD_SECONDS):
+                stdout, stderr = await process.communicate()
+        except (asyncio.CancelledError, TimeoutError) as stopped:
+            # The build or the job ran out of time. End node and the build it started, or
+            # they would go on writing to the shared folders beside the next build.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await process.wait()
+            if isinstance(stopped, TimeoutError):
+                raise JobError(BUILD_TOO_LONG) from None
             raise
 
     if process.returncode != 0:

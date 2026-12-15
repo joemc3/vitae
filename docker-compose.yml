@@ -58,6 +58,9 @@ services:
       - ./src-api/app:/app/app
       - ./src-api/migrations:/app/migrations
       - uploads-data:/data/uploads
+      # Deleting a site removes its files, so the API needs the folders the worker writes.
+      - generation-data:/data/generation
+      - output-data:/data/output
     ports:
       - "8000:8000"
     healthcheck:
@@ -76,6 +79,8 @@ services:
       dockerfile: src-api/Dockerfile
     profiles: ["dev"]
     command: ["uv", "run", "arq", "app.worker.WorkerSettings"]
+    # The worker exits when Redis goes away; production starts it again as well.
+    restart: on-failure
     depends_on:
       postgres-dev:
         condition: service_healthy

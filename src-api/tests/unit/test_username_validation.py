@@ -24,7 +24,7 @@ class TestUsernameValidation:
         assert validate_username("joe doe") == "Username may only contain lowercase letters, numbers, and hyphens"
 
     def test_reserved_words(self):
-        for word in ["admin", "api", "static", "health", "login", "register", "settings"]:
+        for word in ["admin", "api", "static", "health", "login", "register", "settings", "resumes"]:
             assert validate_username(word) == "Username is reserved"
 
     def test_no_trailing_hyphen(self):

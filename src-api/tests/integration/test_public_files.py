@@ -1,0 +1,243 @@
+"""What is public is what should be: a deleted site and a deleted resume are not served.
+
+The real API and the real worker jobs run against a real database; only the generator and
+the AI are stand-ins (the generator writes its files when the test lets it, as a slow build
+does). Every address is fetched from nginx with the configuration production uses.
+Needs Docker.
+"""
+
+import asyncio
+import itertools
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.main import app
+from app.worker import generate_resume_job, generate_site_job, startup, shutdown
+from tests.integration.site_stack import (  # noqa: F401  (fixtures)
+    client,
+    db_url,
+    fetch_until,
+    folders,
+    new_person,
+    new_posting,
+    new_site,
+    public_sites,
+    session_factory,
+    stand_in_build,
+)
+
+LEFTOVER = "Zz9_-Aa1bCd"  # a targeted site's slug: 11 characters of A-Za-z0-9_-
+
+
+async def build_site(ctx, site, monkeypatch, **kwargs):
+    monkeypatch.setattr("app.worker.run_generator", stand_in_build(**kwargs))
+    await generate_site_job(ctx, site["id"])
+
+
+async def test_a_targeted_site_deleted_while_it_is_built_is_not_served(
+    client, session_factory, folders, public_sites, monkeypatch
+):
+    person = await new_person(client)
+    site = await new_site(client, person, targeted=True)
+    started, gate = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr("app.worker.run_generator", stand_in_build(started, gate))
+
+    job = asyncio.create_task(generate_site_job({"session_factory": session_factory}, site["id"]))
+    await asyncio.wait_for(started.wait(), 10)
+    assert (await client.delete(f"/api/sites/{site['id']}", headers=person.headers)).status_code == 204
+    gate.set()  # the build writes its files after the deletion
+    await job
+
+    for address in ("", "/", "/_next/static/app.js"):
+        assert fetch_until(public_sites, f"/{site['output_path']}{address}", 404).status_code == 404, address
+    assert not (folders / "output" / site["output_path"]).exists()
+
+
+async def test_a_targeted_site_deleted_while_it_waits_is_never_built(
+    client, session_factory, folders, public_sites, monkeypatch
+):
+    person = await new_person(client)
+    site = await new_site(client, person, targeted=True)
+    started, gate, built = asyncio.Event(), asyncio.Event(), []
+    monkeypatch.setattr("app.worker.run_generator", stand_in_build(started, gate, built))
+
+    ctx = {"session_factory": session_factory}
+    first = asyncio.create_task(generate_site_job(ctx, site["id"]))
+    await asyncio.wait_for(started.wait(), 10)
+    # Requested again: the second job waits for the first, on the same site.
+    second = asyncio.create_task(generate_site_job(ctx, site["id"]))
+    await asyncio.sleep(0.2)
+    assert (await client.delete(f"/api/sites/{site['id']}", headers=person.headers)).status_code == 204
+    gate.set()
+    await asyncio.gather(first, second)
+
+    assert len(built) == 1
+    assert fetch_until(public_sites, f"/{site['output_path']}/", 404).status_code == 404
+    assert not (folders / "output" / site["output_path"]).exists()
+
+
+async def test_the_worker_removes_leftover_folders_at_start_and_nothing_else(
+    client, db_url, session_factory, folders, public_sites, monkeypatch
+):
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    portfolio = await new_site(client, person)
+    targeted = await new_site(client, person, targeted=True)
+    for site in (portfolio, targeted):
+        await build_site(ctx, site, monkeypatch)
+
+    output = folders / "output"
+    leftover = output / person.username / LEFTOVER
+    (leftover / "_next/static").mkdir(parents=True)
+    (leftover / "index.html").write_text("<html>a deleted site</html>")
+    (leftover / "_next/static/app.js").write_text("// its script")
+    # What looks a little like a leftover and is not one.
+    kept = [
+        output / person.username / "notes/index.html",  # a name that is not a slug's
+        output / person.username / "Ab1_-Cd2eFg/other.html",  # a slug's shape, no index.html
+        output / "resumes" / str(person.id) / "Ab1_-Cd2eFg/index.html",  # never looked into
+        output / person.username / "_next/static/app.js",  # the portfolio's own
+    ]
+    for path in kept:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("kept")
+
+    monkeypatch.setattr("app.worker.settings.database_url", db_url)
+    worker_ctx = {}
+    await startup(worker_ctx)
+    await shutdown(worker_ctx)
+
+    assert fetch_until(public_sites, f"/{person.username}/{LEFTOVER}/", 404).status_code == 404
+    assert not leftover.exists()
+    assert public_sites.get(f"/{portfolio['output_path']}/").status_code == 200
+    assert public_sites.get(f"/{targeted['output_path']}/").status_code == 200
+    assert public_sites.get(f"/{targeted['output_path']}/_next/static/app.js").status_code == 200
+    assert all(path.exists() for path in kept)
+
+
+# --- Resumes ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def resume_stand_ins(monkeypatch):
+    """The AI and the PDF renderer: each PDF is `%PDF-<n>` for the n-th one made."""
+    numbers = itertools.count(1)
+    model_called, gate = asyncio.Event(), asyncio.Event()
+    gate.set()
+
+    async def complete(*args, **kwargs):
+        model_called.set()
+        await gate.wait()
+        return json.dumps({"summary": "A summary.", "experience": [], "skills": []})
+
+    monkeypatch.setattr("app.worker.resolve_model", AsyncMock(return_value="stand-in-model"))
+    monkeypatch.setattr("app.services.llm_service.complete", complete)
+    monkeypatch.setattr("app.worker.render_resume_html", lambda *args: "<html></html>")
+    monkeypatch.setattr("app.worker.render_pdf", lambda html: b"%%PDF-%d" % next(numbers))
+    monkeypatch.setattr("app.worker.count_pdf_pages", lambda pdf: 1)
+    return model_called, gate
+
+
+async def new_resume(client, person, job_posting_id=None):
+    if job_posting_id:
+        body = {"job_posting_id": job_posting_id, "theme": "plain", "page_target": 1}
+        response = await client.post("/api/resumes/targeted", headers=person.headers, json=body)
+    else:
+        response = await client.post(
+            "/api/resumes/general", headers=person.headers, json={"theme": "plain", "page_target": 1}
+        )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_a_deleted_general_resume_is_no_longer_public(
+    client, session_factory, folders, public_sites, resume_stand_ins, monkeypatch
+):
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    await build_site(ctx, await new_site(client, person), monkeypatch)
+    address = f"/{person.username}/resume.pdf"
+    assert fetch_until(public_sites, address, 404).status_code == 404
+
+    older = await new_resume(client, person)
+    await generate_resume_job(ctx, older["id"])
+    assert fetch_until(public_sites, address, 200, b"%PDF-1").content == b"%PDF-1"
+    newer = await new_resume(client, person)
+    await generate_resume_job(ctx, newer["id"])
+    assert fetch_until(public_sites, address, 200, b"%PDF-2").content == b"%PDF-2"
+
+    # The newest one goes: the visitor gets the one before it, not the deleted one.
+    assert (await client.delete(f"/api/resumes/{newer['id']}", headers=person.headers)).status_code == 204
+    assert fetch_until(public_sites, address, 200, b"%PDF-1").content == b"%PDF-1"
+    assert (await client.delete(f"/api/resumes/{older['id']}", headers=person.headers)).status_code == 204
+    assert fetch_until(public_sites, address, 404).status_code == 404
+    assert not (folders / "output" / person.username / "resume.pdf").exists()
+
+
+async def test_a_resume_deleted_while_it_is_made_is_not_published(
+    client, session_factory, folders, public_sites, resume_stand_ins, monkeypatch
+):
+    model_called, gate = resume_stand_ins
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    await build_site(ctx, await new_site(client, person), monkeypatch)
+    kept = await new_resume(client, person)
+    await generate_resume_job(ctx, kept["id"])
+    model_called.clear()
+
+    gate.clear()
+    doomed = await new_resume(client, person)
+    job = asyncio.create_task(generate_resume_job(ctx, doomed["id"]))
+    await asyncio.wait_for(model_called.wait(), 10)
+    assert (await client.delete(f"/api/resumes/{doomed['id']}", headers=person.headers)).status_code == 204
+    gate.set()
+    await job
+
+    assert fetch_until(public_sites, f"/{person.username}/resume.pdf", 200, b"%PDF-1").content == b"%PDF-1"
+    # Nothing is left of it anywhere, public or not.
+    pdfs = sorted(path.name for path in (folders / "output").rglob("*.pdf"))
+    assert pdfs == sorted([f"{kept['id']}.pdf", "resume.pdf"])
+
+
+async def test_the_resume_pdfs_are_not_served_from_their_folder(
+    client, session_factory, folders, public_sites, resume_stand_ins, monkeypatch
+):
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    await build_site(ctx, await new_site(client, person), monkeypatch)
+    general = await new_resume(client, person)
+    targeted = await new_resume(client, person, await new_posting(client, person))
+    for resume in (general, targeted):
+        await generate_resume_job(ctx, resume["id"])
+
+    stored = sorted((folders / "output" / "resumes").rglob("*.pdf"))
+    assert len(stored) == 2
+    for path in stored:
+        address = "/" + path.relative_to(folders / "output").as_posix()
+        assert fetch_until(public_sites, address, 404).status_code == 404, address
+    assert fetch_until(public_sites, "/resumes/", 404).status_code == 404
+    assert fetch_until(public_sites, "/resumes", 404).status_code == 404
+    # A targeted resume is never the portfolio's download.
+    assert fetch_until(public_sites, f"/{person.username}/resume.pdf", 200, b"%PDF-1").content == b"%PDF-1"
+
+
+async def test_a_targeted_resume_whose_posting_is_deleted_first_is_not_published_as_a_general_one(
+    client, session_factory, folders, resume_stand_ins, monkeypatch
+):
+    person = await new_person(client)
+    ctx = {"session_factory": session_factory}
+    await build_site(ctx, await new_site(client, person), monkeypatch)
+    posting = await new_posting(client, person)
+    await new_resume(client, person, posting)
+    queued = app.state.arq_pool.enqueue_job.await_args
+    assert (await client.delete(f"/api/job-postings/{posting}", headers=person.headers)).status_code == 204
+
+    # The job runs as it was queued.
+    assert queued.args[0] == "generate_resume_job"
+    await generate_resume_job(ctx, *queued.args[1:], **queued.kwargs)
+
+    [row] = (await client.get("/api/resumes", headers=person.headers)).json()
+    assert row["status"] == "failed" and "job posting" in row["error_message"]
+    assert list((folders / "output").rglob("*.pdf")) == []
