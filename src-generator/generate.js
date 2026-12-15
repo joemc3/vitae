@@ -23,10 +23,16 @@ try {
   process.exit(1);
 }
 
-const { site_id, output_dir, portfolio_data } = input;
+const { site_id, output_dir, base_path, portfolio_data } = input;
+
+// A site built without the folder it is served from loads none of its files.
+if (!/^(\/[^/]+)+$/.test(base_path || '')) {
+  console.error('Input needs base_path, the path the site is served under, like "/jane"');
+  process.exit(1);
+}
 
 console.log(`Generating ${portfolio_data.siteType} site with theme "${portfolio_data.theme.name}" for site ${site_id}`);
-console.log(`Output: ${output_dir}`);
+console.log(`Output: ${output_dir}, served under ${base_path}`);
 
 // Write portfolio data for Next.js to consume
 const dataDir = path.join(__dirname, '.data');
@@ -41,6 +47,7 @@ try {
   execSync('npx next build', {
     cwd: __dirname,
     stdio: 'inherit',
+    env: { ...process.env, SITE_BASE_PATH: base_path },
   });
 
   // Copy the static output to the target directory

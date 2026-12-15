@@ -182,6 +182,7 @@ async def generate_site_job(ctx, site_id: str):
                 theme=site.theme,
                 profile_data=profile_data,
                 output_dir=output_dir,
+                base_path=f"/{site.output_path}",
                 job_posting=job_posting_dict,
                 has_resume=has_resume,
             )

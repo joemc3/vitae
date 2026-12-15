@@ -1,6 +1,11 @@
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel
+
+# Every state a site can be in. The admin app has the same list (SiteStatus in
+# src-ui/src/types/api.ts) and shows a badge, the polling and the Visit link by it.
+SiteStatus = Literal["queued", "generating", "ready", "failed"]
 
 
 class PortfolioGenerateRequest(BaseModel):
@@ -17,7 +22,7 @@ class SiteResponse(BaseModel):
     slug: str
     type: str
     theme: str
-    status: str
+    status: SiteStatus
     error_message: str | None
     output_path: str
     public_url: str

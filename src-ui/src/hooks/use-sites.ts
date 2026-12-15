@@ -12,7 +12,7 @@ export function useSites() {
 export function useSitesPolling() {
   const query = useSites();
   const hasActiveJobs = query.data?.some(
-    (s) => s.status === 'queued' || s.status === 'processing'
+    (s) => s.status === 'queued' || s.status === 'generating'
   );
 
   return useQuery({

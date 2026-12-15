@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactElement } from 'react';
 import {
   useSitesPolling,
   useGeneratePortfolio,
@@ -48,15 +48,16 @@ import {
   Eye,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { SiteResponse } from '@/types/api';
+import type { SiteResponse, SiteStatus } from '@/types/api';
 
-function statusBadge(status: string) {
+// No default: a status without a badge is a type error.
+function statusBadge(status: SiteStatus): ReactElement {
   switch (status) {
-    case 'completed':
+    case 'ready':
       return <Badge>Ready</Badge>;
     case 'queued':
       return <Badge variant="secondary">Queued</Badge>;
-    case 'processing':
+    case 'generating':
       return (
         <Badge variant="secondary">
           <Loader2 className="mr-1 h-3 w-3 animate-spin" />
@@ -65,8 +66,6 @@ function statusBadge(status: string) {
       );
     case 'failed':
       return <Badge variant="destructive">Failed</Badge>;
-    default:
-      return <Badge variant="outline">{status}</Badge>;
   }
 }
 
@@ -244,7 +243,7 @@ export default function SitesPage() {
                     <TableCell>{statusBadge(site.status)}</TableCell>
                     <TableCell>{formatDate(site.generated_at)}</TableCell>
                     <TableCell>
-                      {site.status === 'completed' && site.public_url ? (
+                      {site.status === 'ready' && site.public_url ? (
                         <a
                           href={site.public_url}
                           target="_blank"

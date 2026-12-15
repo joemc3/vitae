@@ -16,7 +16,11 @@ The worker (`src-api/app/services/site_generator.py`) spawns this generator as:
 node /app/generator/generate.js --input <input.json>
 ```
 
-`input.json` contains `{ site_id, output_dir, portfolio_data }`. The generator writes `portfolio_data` to `.data/portfolio-data.json`, runs `next build` (which exports to `out/`), then copies `out/` into `output_dir` for Nginx to serve.
+`input.json` contains `{ site_id, output_dir, base_path, portfolio_data }`. The generator writes `portfolio_data` to `.data/portfolio-data.json`, runs `next build` (which exports to `out/`), then copies `out/` into `output_dir` for Nginx to serve.
+
+`base_path` is the path the site is served under: `/<username>` for a portfolio, `/<username>/<slug>` for a targeted site. It becomes Next.js's `basePath`, so the pages ask for their stylesheets, scripts and fonts in that folder. A built site therefore works only at that path, and the generator refuses an input without one. The builds share `.data`, `.next` and `out`, so only one may run at a time; the worker sees to that.
+
+`src-api/tests/integration/test_generated_site_files.py` (part of `make check`) builds both kinds of site, serves them with `nginx/sites.conf` and fetches every file their pages ask for.
 
 ## Tech Stack
 
@@ -62,7 +66,8 @@ node generate.js --input /path/to/input.json
 ```jsonc
 {
   "site_id": "abc123",
-  "output_dir": "/data/output/abc123",
+  "output_dir": "/data/output/jane",
+  "base_path": "/jane",              // where the site is served
   "portfolio_data": {
     "siteType": "portfolio" | "targeted",
     "theme": { "name": "onyx" },
