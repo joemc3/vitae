@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from app.main import app
 from app.models.profile import Profile
 from app.models.resume import Resume
+from app.services import public_files
 from app.services.site_generator import build_input_json
 from app.worker import generate_resume_job, generate_site_job, startup, shutdown
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
@@ -377,6 +378,35 @@ async def test_one_old_resume_that_cannot_be_moved_does_not_keep_the_others_back
     assert len(list((output / "resumes").glob("*/general/*.pdf"))) == 3
     for person in people:
         assert (output / person.username / "resume.pdf").read_bytes() == b"%PDF-" + person.username.encode()
+
+
+async def test_a_resume_deleted_while_old_ones_are_moved_does_not_keep_the_others_back(
+    client, db_url, session_factory, folders, monkeypatch
+):
+    output = folders / "output"
+    people = [await new_person(client) for _ in range(3)]
+    for person in people:
+        await build_site({"session_factory": session_factory}, await new_site(client, person), monkeypatch)
+        pdf = b"%PDF-" + person.username.encode()
+        await old_resume(session_factory, output, person, pdf, copy_to=person.username)
+
+    real_move, deleted = public_files._move_if_published, []
+
+    async def move(session, copies, resume_id, user_id, stored):
+        if not deleted:
+            # The first one compared is gone, with its public copy, before the others are looked at.
+            [person] = [p for p in people if p.id == user_id]
+            deleted.append(person)
+            answer = await client.delete(f"/api/resumes/{resume_id}", headers=person.headers)
+            assert answer.status_code == 204
+        await real_move(session, copies, resume_id, user_id, stored)
+
+    monkeypatch.setattr(public_files, "_move_if_published", move)
+    await start_worker(db_url, monkeypatch)
+    for person in people:
+        public = output / person.username / "resume.pdf"
+        assert public.exists() == (person not in deleted)
+    assert len(list((output / "resumes").glob("*/general/*.pdf"))) == 2
 
 
 async def test_a_resume_that_ends_ready_has_no_old_reason_left(client, session_factory, resume_stand_ins):

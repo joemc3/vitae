@@ -105,11 +105,10 @@ def _published_resumes(root: Path) -> list[Path]:
 
 
 def _same_bytes(one: Path, other: Path) -> bool:
-    return (
-        other.is_file()
-        and one.stat().st_size == other.stat().st_size
-        and one.read_bytes() == other.read_bytes()
-    )
+    try:
+        return one.stat().st_size == other.stat().st_size and one.read_bytes() == other.read_bytes()
+    except FileNotFoundError:  # the API deletes resumes while the worker starts
+        return False
 
 
 async def _move_if_published(
