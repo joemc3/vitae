@@ -71,7 +71,8 @@ describe('Profile page shows what goes public', () => {
     );
     expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
     expect(screen.getByText('ftp://files.example/b')).toBeInTheDocument();
-    expect(screen.getAllByRole('link')).toHaveLength(1);
+    // The page also links to Settings (no model is set up here, and the text box says where).
+    expect(screen.getAllByRole('link').filter((l) => l.textContent !== 'Settings')).toHaveLength(1);
   });
 
   it('leaves no stray separators where values are missing', async () => {

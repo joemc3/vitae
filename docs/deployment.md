@@ -271,6 +271,25 @@ Migrations run on API startup, but you can re-run idempotently:
 make migrate
 ```
 
+To see, read only, that a migration was applied (the health check does not show it):
+
+```bash
+sudo docker logs vitae-api 2>&1 | grep -i "migrations applied\|Migration failed"
+sudo docker exec vitae-postgres psql -U vitae vitae -c "SELECT version_num FROM alembic_version;"
+```
+
+The log line `Database migrations applied successfully` is written at each API start; `Migration failed:` followed by the reason means it was not, and the API keeps running on the old schema. `alembic_version` holds the revision the database is at (`012` once `profile_versions` exists).
+
+**Take a backup of the database before a deploy that migrates.** A merge to `main` that adds a file under `src-api/migrations/versions/` migrates the production database as the new API starts. Make just the database dump, and copy the file off the VPS:
+
+```bash
+sudo docker compose -f /opt/vitae/docker-compose.prod.yml exec -T vitae-postgres pg_dump -U vitae vitae | gzip > ~/vitae-before-deploy-$(date +%Y%m%d-%H%M%S).sql.gz
+ls -l ~/vitae-before-deploy-*.sql.gz     # the newest must be more than a few kilobytes, not 0 or 20 bytes
+gunzip -c <that file> | head -5          # should start with "-- PostgreSQL database dump"
+```
+
+The uploads half of `make backup` does not work at the moment (it runs `docker compose run ... alpine`, and the production compose file has no service of that name), and it still ends with "Done."; only its database dump is made.
+
 ### Create a new user
 
 ```bash

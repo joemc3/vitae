@@ -9,6 +9,7 @@ import { FULL } from '@/test/profile-fixture';
 import { fake, synthesizeProfile } from '@/test/fake-api';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
+import { RefineProvider } from '@/contexts/refine-context';
 import { AppLayout } from '@/layouts/app-layout';
 import ProfilePage from '@/pages/profile';
 import type { Education, Experience } from '@/types/api';
@@ -181,7 +182,9 @@ describe('Typed text is not lost', () => {
     const tree = (page: boolean) => (
       <QueryClientProvider client={client}>
         <SynthesisProvider>
-          <ProfileFormsProvider personId="person-1">{page ? <ProfilePage /> : <p>another page</p>}</ProfileFormsProvider>
+          <ProfileFormsProvider personId="person-1">
+            <RefineProvider>{page ? <ProfilePage /> : <p>another page</p>}</RefineProvider>
+          </ProfileFormsProvider>
         </SynthesisProvider>
       </QueryClientProvider>
     );
@@ -281,13 +284,15 @@ describe('Log out', () => {
       <QueryClientProvider client={new QueryClient()}>
         <SynthesisProvider>
           <ProfileFormsProvider personId="person-1">
-            <MemoryRouter initialEntries={['/app/profile']}>
-              <Routes>
-                <Route path="/app" element={<AppLayout />}>
-                  <Route path="profile" element={<ProfilePage />} />
-                </Route>
-              </Routes>
-            </MemoryRouter>
+            <RefineProvider>
+              <MemoryRouter initialEntries={['/app/profile']}>
+                <Routes>
+                  <Route path="/app" element={<AppLayout />}>
+                    <Route path="profile" element={<ProfilePage />} />
+                  </Route>
+                </Routes>
+              </MemoryRouter>
+            </RefineProvider>
           </ProfileFormsProvider>
         </SynthesisProvider>
       </QueryClientProvider>

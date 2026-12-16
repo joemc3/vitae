@@ -149,7 +149,7 @@ class TestComplete:
             patch("app.services.llm_service.litellm") as mock_litellm,
         ):
             mock_litellm.acompletion = AsyncMock(return_value=mock_response)
-            with pytest.raises(LLMError, match="Model returned empty content"):
+            with pytest.raises(LLMError, match=r"nothing in it \(empty content\)"):
                 await complete("anthropic/claude-sonnet-4-20250514", messages, user_id, mock_db)
 
 

@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/auth-context';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
+import { RefineProvider } from '@/contexts/refine-context';
 import { AppLayout } from '@/layouts/app-layout';
 import LoginPage from '@/pages/login';
 import RegisterPage from '@/pages/register';
@@ -15,10 +16,15 @@ import SitesPage from '@/pages/sites';
 import ResumesPage from '@/pages/resumes';
 import SettingsPage from '@/pages/settings';
 
-// Open Profile forms are kept for the person who is signed in.
+// Open Profile forms are kept for the person who is signed in; a proposal for a change to the
+// profile lives in memory under the same person, and starts empty for the next one.
 function WithForms({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  return <ProfileFormsProvider personId={user!.id}>{children}</ProfileFormsProvider>;
+  return (
+    <ProfileFormsProvider personId={user!.id}>
+      <RefineProvider key={user!.id}>{children}</RefineProvider>
+    </ProfileFormsProvider>
+  );
 }
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {

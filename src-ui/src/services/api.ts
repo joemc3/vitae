@@ -11,6 +11,10 @@ import type {
   DocumentResponse,
   ProfileResponse,
   SynthesizeRequest,
+  RefineRequest,
+  RefineAcceptRequest,
+  ProfileVersion,
+  ProfileVersionDetail,
   JobPostingCreate,
   JobPostingUpdate,
   JobPostingResponse,
@@ -265,14 +269,28 @@ export async function deletePhoto(): Promise<ProfileResponse> {
   return res.data;
 }
 
-export function synthesizeProfile(
-  data: SynthesizeRequest,
+interface StreamWords {
+  /** The sentence for a request the server refused without a usable `detail`. */
+  refused: (status: number) => string;
+  /** The stream ended without its last event. */
+  closed: string;
+  /** The request could not be made or was dropped; without it the error's own text is used. */
+  lost?: string;
+}
+
+// POSTs and reads an event stream: `event:` and `data:` lines, each data a JSON object. Every
+// stream ends with one of `last`; one that just stops was cut off. Returns what stops it.
+function streamEvents(
+  path: string,
+  body: unknown,
+  last: string[],
+  words: StreamWords,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   onError: (error: string) => void
 ): () => void {
   const token = tokenOfThisPage();
   const baseUrl = import.meta.env.VITE_API_URL || '';
-  const url = `${baseUrl}/api/profile/synthesize`;
+  const url = `${baseUrl}${path}`;
 
   const controller = new AbortController();
 
@@ -282,13 +300,13 @@ export function synthesizeProfile(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(data),
+    body: JSON.stringify(body),
     signal: controller.signal,
   })
     .then(async (response) => {
       if (!response.ok) {
         const text = await response.text();
-        let message = `Synthesis request failed (HTTP ${response.status})`;
+        let message = words.refused(response.status);
         try {
           const detail = (JSON.parse(text) as { detail?: unknown }).detail;
           if (typeof detail === 'string') message = detail;
@@ -303,7 +321,6 @@ export function synthesizeProfile(
         onError('The server sent no response.');
         return;
       }
-      // Every stream ends with `complete` or `error`; one that just stops was cut off.
       let finished = false;
 
       const decoder = new TextDecoder();
@@ -325,7 +342,7 @@ export function synthesizeProfile(
           } else if (line.startsWith('data: ') && currentEvent) {
             try {
               const payload = JSON.parse(line.slice(6));
-              if (currentEvent === 'complete' || currentEvent === 'error') finished = true;
+              if (last.includes(currentEvent)) finished = true;
               onEvent(currentEvent, payload);
             } catch {
               // skip malformed data
@@ -335,16 +352,83 @@ export function synthesizeProfile(
         }
       }
       if (!finished) {
-        onError('The connection closed before synthesis finished. Try again.');
+        onError(words.closed);
       }
     })
     .catch((err) => {
       if (err.name !== 'AbortError') {
-        onError(err.message);
+        onError(words.lost ?? err.message);
       }
     });
 
   return () => controller.abort();
+}
+
+export function synthesizeProfile(
+  data: SynthesizeRequest,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+  onError: (error: string) => void
+): () => void {
+  return streamEvents(
+    '/api/profile/synthesize',
+    data,
+    ['complete', 'error'],
+    {
+      refused: (status) => `Synthesis request failed (HTTP ${status})`,
+      closed: 'The connection closed before synthesis finished. Try again.',
+    },
+    onEvent,
+    onError
+  );
+}
+
+// Asks for a proposal. Nothing is saved by it; the stream ends with `proposal` or `error`.
+export function refineProfile(
+  data: RefineRequest,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+  onError: (error: string) => void
+): () => void {
+  return streamEvents(
+    '/api/profile/refine',
+    data,
+    ['proposal', 'error'],
+    {
+      refused: (status) => `The request failed (HTTP ${status}). Nothing was changed.`,
+      closed: 'The connection closed before the proposal came. Nothing was changed.',
+      lost: 'The connection to the server was lost. Nothing was changed.',
+    },
+    onEvent,
+    onError
+  );
+}
+
+// Stores a proposal. `base` and `sections` are what the proposal came with, as received.
+export async function acceptRefinement(data: RefineAcceptRequest): Promise<ProfileResponse> {
+  // 30 s: an answer that does not come by then is treated as lost (accepting again is safe).
+  const res = await api.post<ProfileResponse>('/api/profile/refine/accept', data, { timeout: 30_000 });
+  return res.data;
+}
+
+// Earlier versions
+export async function getProfileVersions(): Promise<ProfileVersion[]> {
+  const res = await api.get<ProfileVersion[]>('/api/profile/versions', { timeout: 10_000 });
+  return res.data;
+}
+
+export async function getProfileVersion(id: string): Promise<ProfileVersionDetail> {
+  const res = await api.get<ProfileVersionDetail>(`/api/profile/versions/${encodeURIComponent(id)}`, {
+    timeout: 10_000,
+  });
+  return res.data;
+}
+
+export async function putBackVersion(id: string): Promise<ProfileResponse> {
+  const res = await api.post<ProfileResponse>(
+    `/api/profile/versions/${encodeURIComponent(id)}/put-back`,
+    undefined,
+    { timeout: 30_000 }
+  );
+  return res.data;
 }
 
 // Job Postings

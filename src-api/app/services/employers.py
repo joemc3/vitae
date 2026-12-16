@@ -285,3 +285,72 @@ def with_groups_from(returned: object, original: object) -> object:
                     break
         result.append(entry)
     return result
+
+
+def stored_groups_from(returned: object, original: object) -> object:
+    """Entries a model returned, given back only the grouping that was stored on the original.
+
+    Matched like `with_groups_from` (company, then title and start date), each original used
+    once. An entry that matches nothing takes the group of the original at its own place when
+    both lists have the same length and that original was matched by nothing either (a company
+    renamed). A value is only ever copied from the original: never made up here, never taken
+    from the model. An original with no group gives none, unlike `with_groups_from`, which
+    writes one on every entry for a page or a file. Returns a copy; input that is not a list
+    of entries is returned as it is.
+    """
+    if not isinstance(returned, list) or not isinstance(original, list):
+        return returned
+
+    index: dict[tuple, list[int]] = {}
+    for i, entry in enumerate(original):
+        if isinstance(entry, dict) and normalise_company(entry.get("company")):
+            for key in _match_keys(entry):
+                if key[1]:
+                    index.setdefault(key, []).append(i)
+
+    entries = [
+        {k: v for k, v in entry.items() if k != GROUP_FIELD} if isinstance(entry, dict) else entry
+        for entry in returned
+    ]
+    matched: dict[int, int] = {}
+    used: set[int] = set()
+    # In passes over all entries, the strictest key first: a new position put first at a
+    # company must not take the original that an exact match further down needs.
+    for level in range(4):
+        for position, entry in enumerate(entries):
+            if position in matched or not isinstance(entry, dict) or not normalise_company(entry.get("company")):
+                continue
+            keys = _match_keys(entry)
+            if level >= len(keys):
+                continue
+            chosen = next((c for c in index.get(keys[level], ()) if c not in used), None)
+            if chosen is not None:
+                used.add(chosen)
+                matched[position] = chosen
+    if len(entries) == len(original):
+        for position, entry in enumerate(entries):
+            if position not in matched and position not in used and isinstance(entry, dict):
+                matched[position] = position
+                used.add(position)
+
+    for position, source in matched.items():
+        stored = original[source]
+        if isinstance(stored, dict) and GROUP_FIELD in stored:
+            entries[position][GROUP_FIELD] = copy.deepcopy(stored[GROUP_FIELD])
+
+    # A position at a company whose stored positions all carry one and the same group joins
+    # that group, as "Add a position" on a company does in the app.
+    for position, entry in enumerate(entries):
+        if position in matched or not isinstance(entry, dict):
+            continue
+        company = normalise_company(entry.get("company"))
+        if not company or company in PLACEHOLDERS:
+            continue
+        groups = {
+            o.get(GROUP_FIELD) if isinstance(o.get(GROUP_FIELD), str) else None
+            for o in original
+            if isinstance(o, dict) and normalise_company(o.get("company")) == company
+        }
+        if len(groups) == 1 and None not in groups and "" not in groups:
+            entry[GROUP_FIELD] = next(iter(groups))
+    return entries

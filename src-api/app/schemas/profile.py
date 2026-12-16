@@ -125,3 +125,27 @@ class SectionUpdate(BaseModel):
     # Both are required: a missing `value` must not empty a section. An explicit null is empty.
     base: Any
     value: Any
+
+
+class RefineRequest(BaseModel):
+    provider: str | None = None
+    # A blank or missing instruction is answered with a sentence by the endpoint.
+    instruction: str = ""
+
+
+class RefineAcceptRequest(BaseModel):
+    """The profile a proposal was made from and the sections it proposes, as received."""
+
+    # Missing is answered with a sentence by the service, not with a list of fields.
+    base: Any = None
+    sections: Any = None
+
+
+class ProfileVersionSummary(BaseModel):
+    id: str
+    reason: str  # what replaced this version: refine, synthesize or put_back
+    created_at: str
+
+
+class ProfileVersionDetail(ProfileVersionSummary):
+    data: ProfileData
