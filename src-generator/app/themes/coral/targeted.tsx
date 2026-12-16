@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { CoralFooter } from './components/CoralFooter';
 import './styles/theme.css';
@@ -32,7 +32,7 @@ export default function CoralTargeted({ data }: CoralTargetedProps) {
                   for {data.jobPosting.title} at {data.jobPosting.company}
                 </p>
               )}
-              <p className="mt-2 opacity-80">{data.profile.title}</p>
+              {data.profile.title && <p className="mt-2 opacity-80">{data.profile.title}</p>}
             </div>
           </div>
           {data.profile.summary && (
@@ -105,7 +105,7 @@ export default function CoralTargeted({ data }: CoralTargetedProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 endDate={edu.endDate}
                 className="card"
                 titleClassName="text-lg font-heading font-bold text-[var(--coral-text)] mb-1"

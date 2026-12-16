@@ -39,6 +39,7 @@ function resume(over: Partial<ResumeResponse>): ResumeResponse {
     error_message: null,
     stale: false,
     on_portfolio: false,
+    newest_general: false,
     job_posting_id: null,
     job_posting_title: null,
     generated_at: '2026-12-01T12:00:00Z',
@@ -125,30 +126,30 @@ describe('Sites page', () => {
   };
 
   it('says in the Regenerate dialog when the general resume is older than the profile', async () => {
-    await regenerate([resume({ stale: true, on_portfolio: true })]);
+    await regenerate([resume({ stale: true, on_portfolio: true, newest_general: true })]);
     expect(screen.getByText(OLD_LINE)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Resumes' })).toHaveAttribute('href', '/app/resumes');
   });
 
   it('says it although the present page has no link to it', async () => {
-    await regenerate([resume({ stale: true, on_portfolio: false })]);
+    await regenerate([resume({ stale: true, on_portfolio: false, newest_general: true })]);
     expect(screen.getByText(OLD_LINE)).toBeInTheDocument();
   });
 
   it('says it in the dialog of a first portfolio too', async () => {
-    await regenerate([resume({ stale: true })], []);
+    await regenerate([resume({ stale: true, newest_general: true })], []);
     expect(screen.getByText(OLD_LINE)).toBeInTheDocument();
   });
 
   it('says nothing when the general resume is current', async () => {
-    await regenerate([resume({ on_portfolio: true })]);
+    await regenerate([resume({ on_portfolio: true, newest_general: true })]);
     expect(screen.queryByText(OLD_LINE)).toBeNull();
   });
 
   it('judges by the newest ready general resume: a newer fresh one beside an older stale one says nothing', async () => {
     await regenerate([
       resume({ id: 'old', stale: true, generated_at: '2026-11-01T12:00:00Z' }),
-      resume({ id: 'new', stale: false, generated_at: '2026-12-02T12:00:00Z' }),
+      resume({ id: 'new', stale: false, newest_general: true, generated_at: '2026-12-02T12:00:00Z' }),
     ]);
     expect(screen.queryByText(OLD_LINE)).toBeNull();
   });

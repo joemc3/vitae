@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { OnyxSkillGrid } from './components/OnyxSkillGrid';
 import { OnyxFooter } from './components/OnyxFooter';
@@ -33,7 +33,7 @@ export default function OnyxTargeted({ data }: OnyxTargetedProps) {
                   for {data.jobPosting.title} at {data.jobPosting.company}
                 </p>
               )}
-              <p className="text-gray-400 mt-2">{data.profile.title}</p>
+              {data.profile.title && <p className="text-gray-400 mt-2">{data.profile.title}</p>}
             </div>
           </div>
           {data.profile.summary && (
@@ -96,7 +96,7 @@ export default function OnyxTargeted({ data }: OnyxTargetedProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 endDate={edu.endDate}
                 className="card"
                 titleClassName="text-lg font-bold text-white mb-1"

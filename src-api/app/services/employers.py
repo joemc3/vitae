@@ -121,7 +121,9 @@ def parse_date(text: object) -> tuple[int, int | None] | None:
         return None
     year_first = re.fullmatch(r"(\d{4})(?:[-/.](\d{1,2})(?:[-/.]\d{1,2})?)?", value)
     month_first = re.fullmatch(r"(\d{1,2})[-/.](\d{4})", value)
-    named = re.fullmatch(r"([a-z]+)\.?\s+(?:\d{1,2},?\s+)?(\d{4})", value)
+    named = re.fullmatch(r"([a-z]+)\.?(?:\s+(?:\d{1,2},?\s+)?|-)(\d{4})", value) or re.fullmatch(
+        r"\d{1,2}\.?\s+([a-z]+)\.?\s+(\d{4})", value
+    )
     if year_first:
         year, month = int(year_first.group(1)), year_first.group(2)
         month = int(month) if month else None

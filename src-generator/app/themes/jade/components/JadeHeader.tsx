@@ -24,7 +24,7 @@ export function JadeHeader({ profile, subtitle, hasResume }: JadeHeaderProps) {
             <h1 className="text-4xl md:text-5xl font-heading font-bold">
               {profile.fullName}
             </h1>
-            <p className="text-xl text-[var(--jade-secondary)] mt-2">{profile.title}</p>
+            {profile.title && <p className="text-xl text-[var(--jade-secondary)] mt-2">{profile.title}</p>}
             {subtitle && (
               <p className="text-white/80 mt-1 text-sm">{subtitle}</p>
             )}

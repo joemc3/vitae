@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import logging
 import uuid
 from dataclasses import dataclass
@@ -251,14 +252,21 @@ async def _generate_site(ctx, run: _SiteRun):
         try:
             # The site shows the profile as it is now. A change made while it is built is newer
             # than the site, so this moment, not the end of the build, is its date. By the
-            # database's clock, which also dates the profile's changes.
-            read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
-            # Load profile
+            # database's clock, which also dates the profile's changes. The read and the
+            # clock go together under a short share lock: an edit being saved holds the row
+            # until it commits, so this reads that edit, and its date is before ours. The
+            # lock is let go at once: never held over the AI call or the build.
             result = await session.execute(
-                select(Profile).where(Profile.id == site.profile_id)
+                select(Profile)
+                .where(Profile.id == site.profile_id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
             )
             profile = result.scalar_one()
-            profile_data = profile.data
+            read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+            profile_data = copy.deepcopy(profile.data)
+            photo_path = profile.photo_path
+            await session.commit()
 
             job_posting_dict = None
 
@@ -302,14 +310,14 @@ async def _generate_site(ctx, run: _SiteRun):
             # site root), so a replaced photo never shows an old copy a browser kept.
             photo_source = None
             published_name = None
-            if profile.photo_path:
-                candidate = Path(settings.upload_dir) / profile.photo_path
+            # Only an uploaded photo is published; an address typed into the profile is not.
+            photo_address = None
+            if photo_path:
+                candidate = Path(settings.upload_dir) / photo_path
                 if candidate.is_file():
                     photo_source = candidate
                     published_name = await asyncio.to_thread(photo_name, candidate)
-                    if "basics" not in profile_data:
-                        profile_data["basics"] = {}
-                    profile_data["basics"]["photo"] = f"profile-photo/{published_name}"
+                    photo_address = f"profile-photo/{published_name}"
 
             # Build and write input
             output_dir = str(Path(settings.output_dir) / site.output_path)
@@ -322,6 +330,7 @@ async def _generate_site(ctx, run: _SiteRun):
                 base_path=f"/{site.output_path}",
                 job_posting=job_posting_dict,
                 has_resume=has_resume,
+                photo=photo_address,
             )
             input_path = write_input_file(site.id, input_data)
 

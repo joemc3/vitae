@@ -20,12 +20,14 @@ def build_input_json(
     base_path: str,
     job_posting: dict | None = None,
     has_resume: bool = False,
+    photo: str | None = None,
 ) -> dict:
     """Build the input JSON for the Next.js generator.
 
     Transforms the DB profile data into the generator's PortfolioData
     contract and wraps it with build metadata. `base_path` is the path the site
-    is served under ("/jane"): its pages ask for their files there.
+    is served under ("/jane"): its pages ask for their files there. `photo` is the address
+    of the uploaded photo's published copy; a photo address in the profile is never used.
     """
     portfolio_data = transform_profile_for_generator(
         profile_data=profile_data,
@@ -33,6 +35,7 @@ def build_input_json(
         site_type=site_type,
         job_posting=job_posting,
         has_resume=has_resume,
+        photo=photo,
     )
     return {
         "site_id": str(site_id),

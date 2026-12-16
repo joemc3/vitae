@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { SereneFooter } from './components/SereneFooter';
 import './styles/theme.css';
@@ -26,7 +26,7 @@ export default function SereneTargeted({ data }: SereneTargetedProps) {
               <h1 className="text-3xl font-heading font-semibold text-[var(--serene-text)] tracking-tight">
                 {data.profile.fullName}
               </h1>
-              <p className="text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>
+              {data.profile.title && <p className="text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>}
               {data.jobPosting && (
                 <p className="text-sm text-[var(--serene-accent)] mt-1">
                   Prepared for {data.jobPosting.company} &mdash; {data.jobPosting.title}
@@ -112,7 +112,7 @@ export default function SereneTargeted({ data }: SereneTargetedProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 endDate={edu.endDate}
                 titleClassName="text-lg font-heading font-semibold text-[var(--serene-text)] mb-1"
                 subtitleClassName="text-[var(--serene-text-muted)]"

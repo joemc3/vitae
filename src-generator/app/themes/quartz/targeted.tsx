@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { QuartzHeader } from './components/QuartzHeader';
 import { QuartzFooter } from './components/QuartzFooter';
 import './styles/theme.css';
@@ -77,7 +77,7 @@ export default function QuartzTargeted({ data }: QuartzTargetedProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 endDate={edu.endDate}
                 className="card"
                 titleClassName="text-lg font-bold text-[var(--quartz-text)] mb-1"

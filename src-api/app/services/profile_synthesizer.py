@@ -140,6 +140,10 @@ async def synthesize_profile(
     guidance: str | None,
 ) -> tuple[ProfileData, object]:
     """Synthesize a profile from the user's documents via LLM."""
+    # What is committed now. The result replaces the whole profile, so it is stored only if
+    # the profile still is this when the AI call is done (profile_service.write_profile).
+    started_from = await profile_service.read_data(db, user_id)
+
     # Load completed documents
     result = await db.execute(
         select(Document).where(
@@ -175,7 +179,7 @@ async def synthesize_profile(
     # A new profile starts without hand-made grouping, whatever the model put in.
     profile_dict = employers.strip_groups(profile_data.model_dump(exclude_none=True))
     profile = await profile_service.replace_generated(
-        db, user_id, profile_dict, guidance, datetime.now(timezone.utc)
+        db, user_id, profile_dict, guidance, datetime.now(timezone.utc), expected=started_from
     )
 
     return profile_data, profile

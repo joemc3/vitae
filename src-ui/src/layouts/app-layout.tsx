@@ -1,7 +1,17 @@
 import { NavLink, Outlet } from 'react-router-dom';
+import { useState } from 'react';
 import { useAuth } from '@/contexts/auth-context';
+import { useProfileForms } from '@/contexts/profile-forms-context';
 import { useTheme } from '@/hooks/use-theme';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Sheet,
   SheetContent,
@@ -44,6 +54,8 @@ function ThemeToggle() {
 
 function SidebarNav() {
   const { user, logout } = useAuth();
+  const { hasUnsaved } = useProfileForms();
+  const [asking, setAsking] = useState(false);
 
   return (
     <div className="flex h-full w-64 flex-col border-r bg-card">
@@ -77,12 +89,37 @@ function SidebarNav() {
           </span>
           <div className="flex items-center gap-1">
             <ThemeToggle />
-            <Button variant="ghost" size="icon" onClick={logout} title="Log out">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => (hasUnsaved ? setAsking(true) : logout())}
+              title="Log out"
+              aria-label="Log out"
+            >
               <LogOut className="h-4 w-4" />
             </Button>
           </div>
         </div>
       </div>
+
+      <Dialog open={asking} onOpenChange={setAsking}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Log out with unsaved changes?</DialogTitle>
+            <DialogDescription>
+              You have text in a Profile form that is not saved. Logging out throws it away.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAsking(false)}>
+              Stay signed in
+            </Button>
+            <Button variant="destructive" onClick={logout}>
+              Log out and discard
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

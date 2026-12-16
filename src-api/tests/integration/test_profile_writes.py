@@ -401,7 +401,7 @@ async def test_a_section_changed_elsewhere_is_a_conflict_and_nothing_is_written(
 
 async def test_missing_null_and_empty_are_equal_when_compared(client, folders, session_factory):
     person = await new_person(client, PROFILE)  # no certifications stored at all
-    for base in (None, [], [{"name": None}]):
+    for base in (None, []):
         saved = await client.put(
             "/api/profile/sections/certifications",
             headers=person.headers,
@@ -415,6 +415,13 @@ async def test_missing_null_and_empty_are_equal_when_compared(client, folders, s
             json={"base": [{"name": "Cloud Practitioner"}], "value": None},
         )
     assert (await stored_profile(session_factory, person)).data.get("certifications") in (None, [])
+    # An entry with nothing in it is an entry (it can be removed), so it is not "no entries".
+    other = await client.put(
+        "/api/profile/sections/certifications",
+        headers=person.headers,
+        json={"base": [{"name": None}], "value": [{"name": "Cloud Practitioner"}]},
+    )
+    assert other.status_code == 409
 
 
 async def test_empty_fields_inside_entries_compare_equal_to_missing_ones(client, folders):

@@ -88,7 +88,8 @@ class TestTransformProfile:
         assert result["profile"]["fullName"] == "Jane Doe"
         assert result["profile"]["title"] == "Senior Engineer"
         assert result["profile"]["summary"] == "Experienced engineer."
-        assert result["profile"]["photo"] == "/uploads/photo.jpg"
+        # FULL_PROFILE_DATA has an address in basics.photo: never published
+        assert result["profile"]["photo"] is None
         assert result["profile"]["location"] == "San Francisco, CA"
 
     def test_contact_section(self):
@@ -244,11 +245,11 @@ class TestTransformBasicFields:
         assert result["theme"] == {"name": "onyx"}
         assert result["siteType"] == "portfolio"
 
-    def test_includes_photo_from_basics(self):
-        profile = {**SAMPLE_PROFILE, "basics": {**SAMPLE_PROFILE["basics"], "photo": "/photos/123/profile.jpg"}}
-        result = transform_profile_for_generator(
-            profile_data=profile,
-            theme="onyx",
-            site_type="portfolio",
+    def test_an_address_in_basics_is_never_published_only_the_one_given_is(self):
+        profile = {**SAMPLE_PROFILE, "basics": {**SAMPLE_PROFILE["basics"], "photo": "https://tracker.example/pixel.gif"}}
+        typed = transform_profile_for_generator(profile_data=profile, theme="onyx", site_type="portfolio")
+        assert typed["profile"]["photo"] is None
+        given = transform_profile_for_generator(
+            profile_data=profile, theme="onyx", site_type="portfolio", photo="profile-photo/abc.jpg"
         )
-        assert result["profile"]["photo"] == "/photos/123/profile.jpg"
+        assert given["profile"]["photo"] == "profile-photo/abc.jpg"

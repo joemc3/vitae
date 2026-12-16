@@ -24,7 +24,7 @@ export function QuartzHeader({ profile, jobPosting, hasResume }: QuartzHeaderPro
             <h1 className="text-3xl md:text-4xl font-heading font-bold">
               {profile.fullName}
             </h1>
-            <p className="text-lg text-blue-300 mt-1">{profile.title}</p>
+            {profile.title && <p className="text-lg text-blue-300 mt-1">{profile.title}</p>}
             {jobPosting && (
               <p className="text-sm text-blue-200/80 mt-1">
                 {jobPosting.title} at {jobPosting.company}

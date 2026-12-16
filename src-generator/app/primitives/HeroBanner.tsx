@@ -34,7 +34,7 @@ export function HeroBanner({
         size={photoSize}
       />
       <h1 className={nameClassName}>{profile.fullName}</h1>
-      <p className={titleClassName}>{profile.title}</p>
+      {profile.title && <p className={titleClassName}>{profile.title}</p>}
       {profile.summary && (
         <p className={summaryClassName}>{profile.summary}</p>
       )}

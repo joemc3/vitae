@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
+import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
 import ProfilePage from '@/pages/profile';
 import * as api from '@/services/api';
 
@@ -10,7 +11,6 @@ vi.mock('@/components/PhotoUpload', () => ({ PhotoUpload: () => null }));
 vi.mock('@/hooks/use-profile', () => ({
   // No profile yet: the first-use screen with the Synthesize Profile button.
   useProfile: () => ({ data: undefined, isLoading: false, error: { response: { status: 404 } } }),
-  usePatchProfile: () => ({ mutate: vi.fn() }),
 }));
 vi.mock('@/hooks/use-settings', () => ({
   useApiKeyStatuses: () => ({
@@ -40,7 +40,9 @@ function renderPage() {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SynthesisProvider>
-        <ProfilePage />
+        <ProfileFormsProvider personId="person-1">
+          <ProfilePage />
+        </ProfileFormsProvider>
       </SynthesisProvider>
     </QueryClientProvider>
   );
@@ -109,7 +111,11 @@ describe('Profile page synthesis', () => {
     const client = new QueryClient();
     const view = (page: boolean) => (
       <QueryClientProvider client={client}>
-        <SynthesisProvider>{page ? <ProfilePage /> : <p>another page</p>}</SynthesisProvider>
+        <SynthesisProvider>
+          <ProfileFormsProvider personId="person-1">
+            {page ? <ProfilePage /> : <p>another page</p>}
+          </ProfileFormsProvider>
+        </SynthesisProvider>
       </QueryClientProvider>
     );
     const { rerender } = render(view(true));

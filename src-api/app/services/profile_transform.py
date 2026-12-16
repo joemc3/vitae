@@ -9,8 +9,13 @@ def transform_profile_for_generator(
     site_type: str,
     job_posting: dict | None = None,
     has_resume: bool = False,
+    photo: str | None = None,
 ) -> dict:
-    """Convert the DB profile schema to the generator's PortfolioData shape."""
+    """Convert the DB profile schema to the generator's PortfolioData shape.
+
+    `photo` is the address of the person's uploaded photo as the page will find it. A
+    photo address stored in basics.photo is never published: anyone can type one there.
+    """
     basics = profile_data.get("basics") or {}
     raw_experience = profile_data.get("experience")
     # Entries from a model may be anything: what is not a work entry is left out.
@@ -21,7 +26,7 @@ def transform_profile_for_generator(
             "fullName": basics.get("name") or "",
             "title": basics.get("title") or "",
             "summary": basics.get("summary"),
-            "photo": basics.get("photo"),
+            "photo": photo,
             "location": basics.get("location"),
         },
         "contact": {

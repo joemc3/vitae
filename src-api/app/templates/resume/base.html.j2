@@ -42,8 +42,8 @@
         <div class="entry">
             <div class="entry-header">
                 <div>
-                    <span class="entry-title">{{ exp.title }}</span>
-                    {% if exp.company %}<span class="entry-subtitle"> — {{ exp.company }}</span>{% endif %}
+                    <span class="entry-title">{{ exp.title or exp.company or "" }}</span>
+                    {% if exp.company and exp.title %}<span class="entry-subtitle"> — {{ exp.company }}</span>{% endif %}
                 </div>
                 {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ exp.start_date or "" }}{% if exp.start_date %} – {% endif %}{{ exp.end_date or "Present" }}</span>{% endif %}
             </div>
@@ -57,13 +57,13 @@
         </div>
         {% else %}
         <div class="employer">
-            <div class="employer-name">{{ group.company }}</div>
+            {% if group.company %}<div class="employer-name">{{ group.company }}</div>{% endif %}
             {% for exp in group.positions %}
             <div class="position">
                 <div class="entry-header">
                     <div>
-                        <span class="entry-title">{{ exp.title }}</span>
-                        {% if exp.show_company %}<span class="entry-subtitle"> — {{ exp.company }}</span>{% endif %}
+                        {% if exp.title %}<span class="entry-title">{{ exp.title }}</span>{% endif %}
+                        {% if exp.show_company and exp.company %}<span class="entry-subtitle">{% if exp.title %} — {% endif %}{{ exp.company }}</span>{% endif %}
                     </div>
                     {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ exp.start_date or "" }}{% if exp.start_date %} – {% endif %}{{ exp.end_date or "Present" }}</span>{% endif %}
                 </div>
@@ -89,8 +89,8 @@
         <div class="skills-grid">
             {% for cat in content.skills %}
             <div class="skill-category">
-                <span class="label">{{ cat.category }}:</span>
-                {{ cat['items'] | join(", ") }}
+                {% if cat.category %}<span class="label">{{ cat.category }}:</span>{% endif %}
+                {{ (cat['items'] or []) | join(", ") }}
             </div>
             {% endfor %}
         </div>
@@ -106,8 +106,8 @@
         <div class="entry">
             <div class="entry-header">
                 <div>
-                    <span class="entry-title">{{ edu.degree }}</span>
-                    {% if edu.institution %}<span class="entry-subtitle"> — {{ edu.institution }}</span>{% endif %}
+                    <span class="entry-title">{{ edu.degree or edu.institution or "" }}</span>
+                    {% if edu.institution and edu.degree %}<span class="entry-subtitle"> — {{ edu.institution }}</span>{% endif %}
                 </div>
                 {% if edu.end_date %}<span class="entry-date">{{ edu.end_date }}</span>{% endif %}
             </div>
@@ -124,7 +124,7 @@
         <div class="compact-list">
             {% for cert in content.certifications %}
             <div class="item">
-                <span class="item-title">{{ cert.name }}</span>
+                <span class="item-title">{{ cert.name or "" }}</span>
                 {% if cert.issuer %}<span class="item-detail"> — {{ cert.issuer }}</span>{% endif %}
                 {% if cert.date %}<span class="entry-date"> ({{ cert.date }})</span>{% endif %}
             </div>
@@ -140,7 +140,7 @@
         <div class="section-title">Projects</div>
         {% for proj in content.projects %}
         <div class="entry">
-            <span class="entry-title">{{ proj.name }}</span>
+            <span class="entry-title">{{ proj.name or "" }}</span>
             {% if proj.description %}<p style="font-size: 9pt; margin-top: 1pt;">{{ proj.description }}</p>{% endif %}
             {% if proj.technologies %}<p style="font-size: 8pt; color: var(--color-subtitle, #555); margin-top: 1pt;">{{ proj.technologies | join(", ") }}</p>{% endif %}
         </div>
@@ -156,7 +156,7 @@
         <div class="compact-list">
             {% for pub in content.publications %}
             <div class="item">
-                <span class="item-title">{{ pub.title }}</span>
+                <span class="item-title">{{ pub.title or "" }}</span>
                 {% if pub.venue %}<span class="item-detail"> — {{ pub.venue }}</span>{% endif %}
                 {% if pub.date %}<span class="entry-date"> ({{ pub.date }})</span>{% endif %}
             </div>
@@ -173,7 +173,7 @@
         <div class="compact-list">
             {% for award in content.awards %}
             <div class="item">
-                <span class="item-title">{{ award.title }}</span>
+                <span class="item-title">{{ award.title or "" }}</span>
                 {% if award.issuer %}<span class="item-detail"> — {{ award.issuer }}</span>{% endif %}
                 {% if award.date %}<span class="entry-date"> ({{ award.date }})</span>{% endif %}
             </div>
@@ -190,7 +190,7 @@
         <div class="compact-list">
             {% for lang in content.languages %}
             <div class="item">
-                <span class="item-title">{{ lang.language }}</span>
+                <span class="item-title">{{ lang.language or "" }}</span>
                 {% if lang.proficiency %}<span class="item-detail"> — {{ lang.proficiency }}</span>{% endif %}
             </div>
             {% endfor %}

@@ -3,6 +3,7 @@ import type { UserResponse } from '@/types/api';
 import { useLocation } from 'react-router-dom';
 import * as api from '@/services/api';
 import { isLeft } from '@/lib/sign-in-address';
+import { clearStoredForms } from '@/lib/profile-forms-storage';
 
 interface AuthContextValue {
   user: UserResponse | null;
@@ -79,7 +80,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // The server keeps nothing about a sign-in: without the token the person is signed out, and
   // there is no answer to wait for.
-  const logout = () => api.changePerson(null);
+  // An explicit log out takes the kept Profile forms with it.
+  const logout = () => {
+    clearStoredForms();
+    api.changePerson(null);
+  };
 
   return (
     <AuthContext.Provider

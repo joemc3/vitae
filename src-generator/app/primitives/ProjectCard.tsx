@@ -15,7 +15,7 @@ export function ProjectCard({ project, className, nameClassName, techClassName, 
     <div className={className}>
       <h3 className={nameClassName}>{project.name}</h3>
       {project.role && <p>{project.role}</p>}
-      <p>{project.description}</p>
+      {project.description && <p>{project.description}</p>}
       {project.technologies && project.technologies.length > 0 && (
         <div>
           {project.technologies.map((tech, idx) => (

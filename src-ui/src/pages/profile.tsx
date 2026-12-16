@@ -1,17 +1,22 @@
-import { useState, useCallback } from 'react';
-import { useProfile, usePatchProfile } from '@/hooks/use-profile';
+import { useState } from 'react';
+import { useProfile } from '@/hooks/use-profile';
 import { PhotoUpload } from '@/components/PhotoUpload';
 import { useApiKeyStatuses } from '@/hooks/use-settings';
 import { useSynthesis } from '@/contexts/synthesis-context';
+import { useProfileForms } from '@/contexts/profile-forms-context';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
+import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Separator } from '@/components/ui/separator';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Select,
   SelectContent,
@@ -19,87 +24,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Pencil, Check, X, Sparkles, FileText, Loader2 } from 'lucide-react';
-import { ExperienceSection } from '@/components/profile/experience-section';
-import { dateRange, joinParts } from '@/components/profile/format';
-import type { Basics } from '@/types/api';
-
-// An address read from documents by AI: only web addresses become links.
-function ProfileLink({ url }: { url: string }) {
-  if (!/^https?:\/\//i.test(url)) return <>{url}</>;
-  return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-      {url}
-    </a>
-  );
-}
-
-function EditableField({
-  label,
-  value,
-  onSave,
-  multiline = false,
-}: {
-  label: string;
-  value: string;
-  onSave: (value: string) => void;
-  multiline?: boolean;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-
-  const save = () => {
-    onSave(draft);
-    setEditing(false);
-  };
-
-  const cancel = () => {
-    setDraft(value);
-    setEditing(false);
-  };
-
-  if (!editing) {
-    return (
-      <div className="group flex items-start gap-2">
-        <div className="flex-1">
-          <p className="text-xs font-medium text-muted-foreground">{label}</p>
-          <p className="text-sm">{value || <span className="italic text-muted-foreground">Not set</span>}</p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 opacity-0 group-hover:opacity-100"
-          onClick={() => setEditing(true)}
-        >
-          <Pencil className="h-3 w-3" />
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-1">
-      <Label className="text-xs">{label}</Label>
-      {multiline ? (
-        <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} autoFocus />
-      ) : (
-        <Input value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
-      )}
-      <div className="flex gap-1">
-        <Button size="sm" variant="ghost" onClick={save}>
-          <Check className="mr-1 h-3 w-3" /> Save
-        </Button>
-        <Button size="sm" variant="ghost" onClick={cancel}>
-          <X className="mr-1 h-3 w-3" /> Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
+import { Sparkles, FileText, Loader2 } from 'lucide-react';
+import { ProfileSection } from '@/components/profile/profile-section';
+import { SECTIONS } from '@/components/profile/section-defs';
 
 export default function ProfilePage() {
   const { data: profile, isLoading, error } = useProfile();
-  const patchProfile = usePatchProfile();
+  const { hasOpen } = useProfileForms();
   const { data: apiKeyStatuses } = useApiKeyStatuses();
   const { synthesizing, status: synthStatus, error: synthError, start } = useSynthesis();
   // The provider whose chosen model (Settings) to synthesize with.
@@ -107,15 +38,7 @@ export default function ProfilePage() {
 
   const configuredProviders = apiKeyStatuses?.filter((s) => s.is_set && s.selected_model) || [];
 
-  const updateBasics = useCallback(
-    (field: keyof Basics, value: string) => {
-      patchProfile.mutate({
-        basics: { ...profile?.data?.basics, [field]: value },
-      });
-    },
-    [patchProfile, profile]
-  );
-
+  const [confirming, setConfirming] = useState(false);
   const handleSynthesize = () => {
     if (selectedProvider) start(selectedProvider);
   };
@@ -130,7 +53,7 @@ export default function ProfilePage() {
     );
   }
 
-  if (error && (error as { response?: { status: number } })?.response?.status === 404) {
+  if (!profile && error && (error as { response?: { status: number } })?.response?.status === 404) {
     return (
       <div className="space-y-6">
         <h2 className="text-2xl font-bold tracking-tight">Profile</h2>
@@ -186,7 +109,7 @@ export default function ProfilePage() {
     );
   }
 
-  if (error) {
+  if (error && !profile) {
     return (
       <div className="space-y-6">
         <h2 className="text-2xl font-bold tracking-tight">Profile</h2>
@@ -201,9 +124,9 @@ export default function ProfilePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold tracking-tight">Profile</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {synthesizing && (
             <Badge variant="secondary">
               <Loader2 className="mr-1 h-3 w-3 animate-spin" />
@@ -226,12 +149,28 @@ export default function ProfilePage() {
               ))}
             </SelectContent>
           </Select>
-          <Button onClick={handleSynthesize} disabled={!selectedProvider || synthesizing}>
+          <Button
+            onClick={() => setConfirming(true)}
+            disabled={!selectedProvider || synthesizing || hasOpen}
+            aria-describedby={hasOpen ? 'resynth-why' : undefined}
+          >
             <Sparkles className="mr-2 h-4 w-4" />
             Re-synthesize
           </Button>
         </div>
       </div>
+
+      {hasOpen && (
+        <p id="resynth-why" className="text-sm text-muted-foreground">
+          Re-synthesize is off while a form is open. Save or cancel it first: it replaces the whole profile.
+        </p>
+      )}
+
+      {synthesizing && (
+        <p role="status" className="text-sm text-muted-foreground">
+          A new profile is being made. Editing is off until it is done.
+        </p>
+      )}
 
       {synthError && (
         <Alert variant="destructive">
@@ -241,210 +180,38 @@ export default function ProfilePage() {
 
       <PhotoUpload photoPath={profile?.photo_path ?? null} />
 
-      {/* Basics */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Basics</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <EditableField label="Name" value={data?.basics?.name || ''} onSave={(v) => updateBasics('name', v)} />
-          <EditableField label="Title" value={data?.basics?.title || ''} onSave={(v) => updateBasics('title', v)} />
-          <EditableField label="Email" value={data?.basics?.email || ''} onSave={(v) => updateBasics('email', v)} />
-          <EditableField label="Phone" value={data?.basics?.phone || ''} onSave={(v) => updateBasics('phone', v)} />
-          <EditableField label="Location" value={data?.basics?.location || ''} onSave={(v) => updateBasics('location', v)} />
-          <EditableField label="LinkedIn" value={data?.basics?.linkedin || ''} onSave={(v) => updateBasics('linkedin', v)} />
-          <EditableField label="Website" value={data?.basics?.website || ''} onSave={(v) => updateBasics('website', v)} />
-          <EditableField label="Summary" value={data?.basics?.summary || ''} onSave={(v) => updateBasics('summary', v)} multiline />
-        </CardContent>
-      </Card>
+      {SECTIONS.map((def) => (
+        <ProfileSection
+          key={def.key}
+          section={def.key}
+          data={(data as Record<string, unknown> | undefined)?.[def.key]}
+          groups={def.key === 'experience' ? profile?.experience_groups : undefined}
+        />
+      ))}
 
-      {/* Skills */}
-      {data?.skills && data.skills.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Skills</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.skills.map((skill, i) => (
-              <div key={i}>
-                <p className="text-xs font-medium text-muted-foreground">{skill.category}</p>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {skill.items?.map((item, j) => (
-                    <Badge key={j} variant="secondary">{item}</Badge>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Experience */}
-      {data?.experience && data.experience.length > 0 && (
-        <ExperienceSection experience={data.experience} groups={profile?.experience_groups} />
-      )}
-
-      {/* Education */}
-      {data?.education && data.education.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Education</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {data.education.map((edu, i) => (
-              <div key={i}>
-                {i > 0 && <Separator className="mb-4" />}
-                <p className="font-medium">{edu.degree}{edu.field ? ` in ${edu.field}` : ''}</p>
-                <p className="text-sm text-muted-foreground">
-                  {joinParts([edu.institution, dateRange(edu.start_date, edu.end_date)])}
-                </p>
-                {edu.notes && <p className="mt-1 text-sm">{edu.notes}</p>}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Projects */}
-      {data?.projects && data.projects.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Projects</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {data.projects.map((proj, i) => (
-              <div key={i}>
-                {i > 0 && <Separator className="mb-4" />}
-                <p className="font-medium">{proj.name}</p>
-                {proj.role && <p className="text-sm text-muted-foreground">{proj.role}</p>}
-                {proj.description && <p className="mt-1 text-sm">{proj.description}</p>}
-                {proj.technologies && proj.technologies.length > 0 && (
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {proj.technologies.map((t, j) => (
-                      <Badge key={j} variant="outline" className="text-xs">{t}</Badge>
-                    ))}
-                  </div>
-                )}
-                {proj.outcomes && proj.outcomes.length > 0 && (
-                  <ul className="mt-1 list-inside list-disc text-sm">
-                    {proj.outcomes.map((o, j) => (
-                      <li key={j}>{o}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Certifications */}
-      {data?.certifications && data.certifications.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Certifications</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.certifications.map((cert, i) => (
-              <div key={i}>
-                <p className="font-medium">{cert.name}</p>
-                <p className="text-sm text-muted-foreground">
-                  {joinParts([
-                    cert.issuer,
-                    cert.date_obtained,
-                    cert.expiration && `Expires ${cert.expiration}`,
-                  ])}
-                </p>
-                {cert.credential_id && (
-                  <p className="text-sm text-muted-foreground">Credential ID: {cert.credential_id}</p>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Publications */}
-      {data?.publications && data.publications.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Publications</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.publications.map((pub, i) => (
-              <div key={i}>
-                <p className="font-medium">{pub.title}</p>
-                <p className="text-sm text-muted-foreground">{joinParts([pub.venue, pub.date])}</p>
-                {pub.url && (
-                  <p className="break-all text-sm">
-                    <ProfileLink url={pub.url} />
-                  </p>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Awards */}
-      {data?.awards && data.awards.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Awards</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.awards.map((award, i) => (
-              <div key={i}>
-                <p className="font-medium">{award.title}</p>
-                <p className="text-sm text-muted-foreground">
-                  {joinParts([award.issuer, award.date])}
-                </p>
-                {award.description && <p className="mt-1 text-sm">{award.description}</p>}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Volunteer */}
-      {data?.volunteer && data.volunteer.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Volunteer Experience</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {data.volunteer.map((vol, i) => (
-              <div key={i}>
-                {i > 0 && <Separator className="mb-4" />}
-                <p className="font-medium">{vol.role}</p>
-                <p className="text-sm text-muted-foreground">
-                  {joinParts([vol.organization, dateRange(vol.start_date, vol.end_date)])}
-                </p>
-                {vol.description && <p className="mt-1 text-sm">{vol.description}</p>}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Languages */}
-      {data?.languages && data.languages.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Languages</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.languages.map((lang, i) => (
-              <div key={i}>
-                <p className="font-medium">{lang.language}</p>
-                {lang.proficiency && (
-                  <p className="text-sm text-muted-foreground">{lang.proficiency}</p>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
+      <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Re-synthesize your profile?</DialogTitle>
+            <DialogDescription>
+              This replaces your whole profile, including what you changed by hand.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                setConfirming(false);
+                handleSynthesize();
+              }}
+            >
+              Replace my profile
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

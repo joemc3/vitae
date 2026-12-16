@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { OnyxNav } from './components/OnyxNav';
 import { OnyxHero } from './components/OnyxHero';
 import { OnyxSkillGrid } from './components/OnyxSkillGrid';
@@ -72,7 +72,7 @@ export default function OnyxPortfolio({ data }: OnyxPortfolioProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 startDate={edu.startDate}
                 endDate={edu.endDate}
                 notes={edu.notes}

@@ -31,6 +31,11 @@ export function SynthesisProvider({ children }: { children: React.ReactNode }) {
         setStatus('');
         setError(message);
       };
+      // The profile may have been changed elsewhere, or stored after all.
+      const fail = (message: string) => {
+        end(message);
+        profileChanged(queryClient);
+      };
 
       synthesizeProfile(
         { provider },
@@ -43,10 +48,10 @@ export function SynthesisProvider({ children }: { children: React.ReactNode }) {
             end('');
             profileChanged(queryClient);
           } else if (event === 'error') {
-            end((payload as { message?: string }).message || 'Synthesis failed.');
+            fail((payload as { message?: string }).message || 'Synthesis failed.');
           }
         },
-        end
+        fail
       );
     },
     [queryClient]
