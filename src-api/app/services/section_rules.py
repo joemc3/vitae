@@ -7,6 +7,7 @@ logs or echoes a person's text: a problem names a place and a sentence.
 """
 import copy
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -65,6 +66,12 @@ DATE_FIELDS = {
     "publications": ("date",),
     "awards": ("date",),
 }
+# Words that stand in for a date in a field that is only ever printed.
+_NO_EXPIRY = frozenset({"never", "none", "no expiration", "no expiry", "does not expire", "n/a"})
+_NOT_YET_PUBLISHED = frozenset(
+    {"forthcoming", "in press", "in preparation", "submitted", "accepted", "under review"}
+)
+DATE_WORDS = {("certifications", "expiration"): _NO_EXPIRY, ("publications", "date"): _NOT_YET_PUBLISHED}
 URL_FIELDS = {"basics": ("linkedin", "website"), "publications": ("url",)}
 # Sections whose entries have a start and an end to compare.
 PERIOD_SECTIONS = ("experience", "education", "volunteer")
@@ -74,10 +81,11 @@ MSG_ORDER = "The end is before the start."
 MSG_URL = "This is not a web address. It should look like https://example.com."
 MSG_EMAIL = "This is not an email address. It should look like name@example.com."
 MSG_NAME = "Enter a name. It cannot be left empty."
+MSG_CHARACTER = "This contains a character that cannot be saved. Remove it and write it again."
 
 _SEASON = re.compile(r"(?:spring|summer|fall|autumn|winter)\s+(\d{4})")
 _EXPECTED = re.compile(r"expected\s+(.+)")
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL = 254
 # "javascript:x", "mailto:a@b.c" have a scheme; "example.com:8080" has a port.
 _SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*:(?!\d+(?:[/?#]|$))", re.IGNORECASE)
 
@@ -136,8 +144,21 @@ def _validated(section: str, raw: object, prefix: tuple = ()) -> tuple[object, l
 # --- Cleaning ------------------------------------------------------------------------------
 
 
+_NOT_TEXT = re.compile("[\x00\ud800-\udfff]")  # NUL, and half an emoji (a lone surrogate)
+
+
 def clean_text(text: str) -> str:
-    return text.replace("\x00", "").strip()
+    return _NOT_TEXT.sub("", text).strip()
+
+
+def _has_lone_surrogate(value: object) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= c <= "\udfff" for c in value)
+    if isinstance(value, list):
+        return any(_has_lone_surrogate(v) for v in value)
+    if isinstance(value, dict):
+        return any(_has_lone_surrogate(v) for v in value.values())
+    return False
 
 
 def complete_url(text: str) -> str:
@@ -147,10 +168,17 @@ def complete_url(text: str) -> str:
     return f"https://{text}"
 
 
-def clean_entry(section: str, entry: dict) -> dict:
-    """Text trimmed, NUL removed, blank text and blank list lines dropped, addresses completed."""
+def clean_entry(section: str, entry: dict, counterpart: dict | None = None) -> dict:
+    """Text trimmed, NUL removed, blank text and blank list lines dropped, addresses completed.
+
+    A field that equals the one in `counterpart` (the stored entry this one replaces) is left
+    exactly as it is: saving one field does not rewrite another.
+    """
     out: dict = {}
     for key, value in entry.items():
+        if counterpart is not None and not _is_empty(value) and counterpart.get(key) == value:
+            out[key] = value
+            continue
         if isinstance(value, str):
             value = clean_text(value)
             if key in URL_FIELDS.get(section, ()):
@@ -178,17 +206,36 @@ def _is_web_address(text: str) -> bool:
         return False
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         return False
+    if "@" in parts.netloc:  # "jane@example.com" is an email, and opens example.com
+        return False
     labels = parts.hostname.split(".")
-    return len(labels) >= 2 and all(
-        label and all(c.isalnum() or c == "-" for c in label) and not label.startswith("-") and not label.endswith("-")
-        for label in labels
+    if len(labels) < 2 or labels[-1].isdigit():
+        # A DOI ("10.1000/xyz") is not an address; a full IPv4 address is.
+        return len(labels) == 4 and all(l.isascii() and l.isdigit() and int(l) <= 255 for l in labels)
+    return all(
+        label
+        and all(c.isalnum() or c == "-" or unicodedata.category(c).startswith("M") or (c == "_" and i < len(labels) - 2)
+                for c in label)
+        and not label.startswith("-")
+        and not label.endswith("-")
+        for i, label in enumerate(labels)
     )
 
 
-def _is_date(text: str, *, work: bool, end: bool) -> bool:
+def _is_email(text: str) -> bool:
+    """name@host.tld: one "@", a dot inside the host, no spaces. Linear, and not over 254."""
+    if len(text) > MAX_EMAIL or any(c.isspace() for c in text) or text.count("@") != 1:
+        return False
+    local, host = text.split("@")
+    return bool(local) and "." in host[1:-1]
+
+
+def _is_date(text: str, *, work: bool, end: bool, words: frozenset = frozenset()) -> bool:
     if parse_date(text) is not None:
         return True
     value = text.strip().casefold()
+    if value.rstrip(".") in words:
+        return True
     if end and value.rstrip(".") in _PRESENT_WORDS:
         return True
     if work:
@@ -221,7 +268,7 @@ def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods
     if section == "basics":
         if not entry.get("name") and known.get("name"):
             problem("name", msg=MSG_NAME)
-        if new("email") and not _EMAIL.fullmatch(entry["email"]):
+        if new("email") and not _is_email(entry["email"]):
             problem("email", msg=MSG_EMAIL)
     else:
         fields, message = NEEDED[section]
@@ -234,7 +281,8 @@ def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods
 
     work = section == "experience"
     for field in DATE_FIELDS.get(section, ()):
-        if new(field) and not _is_date(entry[field], work=work, end=field in ("end_date",)):
+        words = DATE_WORDS.get((section, field), frozenset())
+        if new(field) and not _is_date(entry[field], work=work, end=field == "end_date", words=words):
             problem(field, msg=MSG_DATE)
 
     if section in PERIOD_SECTIONS:
@@ -295,42 +343,57 @@ def prepare(section: str, raw_base: object, raw_value: object) -> Prepared:
         raise SectionRefused(base_problems + problems)
 
     if section in DICT_SECTIONS:
-        cleaned = clean_entry(section, value)
+        cleaned = clean_entry(section, value, base)
         unchanged = reduce_entry(section, value, group=True) == reduce_entry(section, base, group=True)
         if not unchanged:
-            stored_values = _known_values(section, [base])
-            _check(section, cleaned, (), stored_values, set(), problems)
+            _check(section, cleaned, (), _known_values(section, [base]), set(), problems)
+            problems += _surrogates(cleaned, ())
         if problems:
             raise SectionRefused(problems)
         return Prepared(section, base, value, cleaned, unchanged)
 
     base_reduced = [reduce_entry(section, e, group=False) for e in base]
+    value_reduced = [reduce_entry(section, e, group=False) for e in value]
+    in_place = len(value) == len(base)
     known = _known_values(section, base)
     periods = {
         (e["start_date"], e["end_date"])
-        for e in (clean_entry(section, b) for b in base)
+        for b in base
+        for e in (clean_entry(section, b), b)
         if e.get("start_date") and e.get("end_date")
     }
     cleaned, unchanged = [], []
     for index, entry in enumerate(value):
-        same = reduce_entry(section, entry, group=False) in base_reduced
-        entry = clean_entry(section, entry)
+        same = value_reduced[index] in base_reduced
+        # The entry this one replaces, if it is that: its untouched fields stay as stored.
+        replaced = base[index] if in_place and not same and base_reduced[index] not in value_reduced else None
+        entry = clean_entry(section, entry, replaced)
         cleaned.append(entry)
         unchanged.append(same)
         if not same:
             _check(section, entry, (index,), known, periods, problems)
+            problems += _surrogates(entry, (index,))
+        elif _has_lone_surrogate(value[index]):
+            # Never stored, so it cannot match what is stored: saying so beats a 409 or a 500.
+            problems.append({"loc": [index], "msg": MSG_CHARACTER})
     if problems:
         raise SectionRefused(problems)
     return Prepared(section, base, value, cleaned, unchanged)
 
 
+def _surrogates(entry: dict, loc: tuple) -> list[dict]:
+    """A half emoji left in a field kept as it was (cleaning drops it from the rest)."""
+    return [{"loc": [*loc, k], "msg": MSG_CHARACTER} for k, v in entry.items() if _has_lone_surrogate(v)]
+
+
 def _known_values(section: str, entries: list) -> dict[str, set]:
-    """For each field, the cleaned values the stored section has in it, in any entry."""
+    """For each field, the values the stored section has in it, in any entry: as stored and cleaned."""
     known: dict[str, set] = {}
     for entry in entries:
-        for field, value in clean_entry(section, entry).items():
-            if isinstance(value, str):
-                known.setdefault(field, set()).add(value)
+        for source in (entry, clean_entry(section, entry)):
+            for field, value in source.items():
+                if isinstance(value, str):
+                    known.setdefault(field, set()).add(value)
     return known
 
 
@@ -360,7 +423,18 @@ def compose(prep: Prepared, stored: object) -> object:
     value_reduced = [reduce_entry(section, e, group=False) for e in prep.value]
     base_reduced = [reduce_entry(section, e, group=False) for e in prep.base]
     in_place = len(prep.value) == len(prep.base) == len(stored_list)
-    taken: set[int] = set()
+    # Every unchanged entry first takes the stored one at its own place, if that matches; the
+    # rest take the first match not taken: of twins, each keeps its own.
+    chosen: dict[int, int] = {}
+    for index in range(len(prep.cleaned)):
+        if prep.unchanged[index] and index < len(stored_reduced) and stored_reduced[index] == value_reduced[index]:
+            chosen[index] = index
+    taken = set(chosen.values())
+    for index in range(len(prep.cleaned)):
+        if prep.unchanged[index] and index not in chosen:
+            matches = [i for i, r in enumerate(stored_reduced) if r == value_reduced[index]]
+            chosen[index] = next((i for i in matches if i not in taken), matches[0] if matches else -1)
+            taken.add(chosen[index])
     out = []
     for index, entry in enumerate(prep.cleaned):
         if not prep.unchanged[index]:
@@ -369,13 +443,10 @@ def compose(prep: Prepared, stored: object) -> object:
                 item = {**_unknown_fields(section, stored_list[index]), **item}
             out.append(item)
             continue
-        matches = [i for i, r in enumerate(stored_reduced) if r == value_reduced[index]]
-        if not matches:
+        if chosen[index] < 0:
             out.append(entry)  # cannot be: the stored section is the base when this is saved
             continue
-        chosen = next((i for i in matches if i not in taken), matches[0])
-        taken.add(chosen)
-        item = copy.deepcopy(stored_list[chosen])
+        item = copy.deepcopy(stored_list[chosen[index]])
         if section == "experience" and isinstance(item, dict):
             wanted = entry.get(GROUP_FIELD)
             has = item.get(GROUP_FIELD)

@@ -76,6 +76,10 @@ export interface FormState {
   notes: Record<string, string>;
   /** The save whose answer was lost: sent again, exactly, before the next. */
   unanswered: Request | null;
+  /** A conflict whose reload failed: the page may not show what is stored. */
+  notLoaded: boolean;
+  /** The end date that ticking "I work here now" took away. */
+  endWas: string;
 }
 
 export function textOf(spec: FieldSpec, v: unknown): string | boolean {
@@ -169,6 +173,8 @@ export function newForm(def: AnySection, base: unknown, init: Partial<FormState>
     notice: '',
     notes: {},
     unanswered: null,
+    notLoaded: false,
+    endWas: '',
     ...init,
   };
 }
@@ -196,7 +202,7 @@ export function problemsOf(def: AnySection, detail: unknown, entryIndex: number 
 // Our own save, whose answer was lost, turned out to have been written: the entry is now one of
 // the stored list, so what is typed on top is an edit of it.
 export function afterOwnSave(def: AnySection, f: FormState, saved: unknown): FormState {
-  const done = { unanswered: null, problems: [], notice: '', notes: {} };
+  const done = { unanswered: null, problems: [], notice: '', notes: {}, notLoaded: false };
   // The saved entry is also the new seed: text typed back to what it was before the lost save
   // is then a change from what is stored, not "untouched".
   if (def.kind === 'object') {
@@ -218,23 +224,21 @@ const CONFLICT_GONE =
 
 // Somebody else changed the section: the form takes what is stored as its base and keeps the text.
 export function afterConflict(def: AnySection, f: FormState, stored: unknown, detail: string): FormState {
-  const done = { unanswered: null, problems: [] as Problem[] };
+  const done = { unanswered: null, problems: [] as Problem[], notLoaded: false };
   if (def.kind === 'object') {
     const now = (stored ?? {}) as Entry;
     const touched = new Set(touchedFields(def, f));
-    const seed = { ...f.seed };
     const draft = { ...f.draft };
     const notes: Record<string, string> = {};
     for (const [name, spec] of shownFields(def)) {
       const text = textOf(spec, now[name]);
       if (!touched.has(name)) {
-        seed[name] = now[name];
         draft[name] = text;
-      } else if (text !== draft[name] && text !== textOf(spec, f.seed[name])) {
+      } else if (text !== draft[name] && (text !== textOf(spec, f.seed[name]) || name in f.notes)) {
         notes[name] = String(text);
       }
     }
-    return { ...f, ...done, base: now, target: now, seed, draft, notes, notice: `${detail} ${CONFLICT_BASICS}` };
+    return { ...f, ...done, base: now, target: now, seed: now, draft, notes, notice: `${detail} ${CONFLICT_BASICS}` };
   }
   const list = listOf(stored);
   if (f.mode === 'edit') {

@@ -156,7 +156,7 @@ describe('The work form', () => {
   it('says what the public page shows, and clears the end date when "I work here now" is ticked', async () => {
     click('Edit Staff Engineer at Northwind Traders');
     const f = form('Edit Staff Engineer at Northwind Traders');
-    expect(within(f).getByText('The public page shows the highlights. The description is used for resumes only.')).toBeInTheDocument();
+    expect(within(f).getByText('The public page shows the highlights. The description is used for resumes, and the AI reads it when it writes for a job.')).toBeInTheDocument();
     expect(within(f).getByLabelText('End date')).toHaveValue('Dec 2018');
     fireEvent.click(within(f).getByLabelText('I work here now'));
     expect(within(f).getByLabelText('End date')).toHaveValue('');
@@ -538,5 +538,195 @@ describe('Fixes after review', () => {
       expect(screen.getByText(/not confirmed|not known/)).toBeInTheDocument();
       expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
     });
+  });
+});
+
+describe('Fixes after the second review', () => {
+  const rerender = async (data = FULL) => {
+    cleanup();
+    sessionStorage.clear();
+    const view = renderProfile(data);
+    await screen.findByText('Basics');
+    return view;
+  };
+
+  it('Cancel after a lost answer loads the profile again and refreshes what hangs on it', async () => {
+    const { queryClient } = await rerender();
+    const invalidated = vi.spyOn(queryClient, 'invalidateQueries');
+    fake.plans.push({ kind: 'lost-applied' });
+    click('Add award');
+    const f = form('Add award');
+    type(f, 'Title', 'Silver Anchor');
+    save(f);
+    await settle();
+    const loads = fake.loads;
+    click('Cancel', f);
+    await settle();
+    expect(fake.loads).toBeGreaterThan(loads);
+    expect(screen.getByText(/Silver Anchor/)).toBeInTheDocument();
+    const keys = invalidated.mock.calls.map((c) => (c[0] as { queryKey: string[] }).queryKey[0]);
+    expect(keys).toEqual(expect.arrayContaining(['sites', 'resumes']));
+  });
+
+  it('Cancel says so when the profile cannot be loaded, and any other cancel asks nothing', async () => {
+    await rerender();
+    fake.plans.push({ kind: 'lost' });
+    click('Add award');
+    let f = form('Add award');
+    type(f, 'Title', 'Silver Anchor');
+    save(f);
+    await settle();
+    fake.reloadFails = true;
+    click('Cancel', f);
+    await settle();
+    expect(screen.getByText('It is not known whether your last save was written. Reload this page when the server answers.')).toBeInTheDocument();
+    fake.reloadFails = false;
+    const loads = fake.loads;
+    click('Add award');
+    f = form('Add award');
+    type(f, 'Title', 'Other');
+    click('Cancel', f);
+    await settle();
+    expect(fake.loads).toBe(loads);
+  });
+
+  it('Cancel after a conflict that could not be followed by a reload tries again, and says so if it fails', async () => {
+    await rerender();
+    click('Edit BSc at Fabrikam University');
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'Mine');
+    fake.setSection('education', []);
+    fake.reloadFails = true;
+    save(f);
+    await settle();
+    click('Cancel', f);
+    await settle();
+    expect(screen.getByText(/This section was changed somewhere else, and the page may not show it\./)).toBeInTheDocument();
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
+  it('in basics, text typed back to what it was before a conflict is saved', async () => {
+    await rerender();
+    click('Edit basics');
+    const f = form('Edit basics');
+    type(f, 'Title', 'Mine');
+    fake.setSection('basics', { ...FULL.basics, title: 'Theirs' });
+    save(f);
+    await settle();
+    type(screen.getByRole('form'), 'Title', FULL.basics.title);
+    save(screen.getByRole('form'));
+    await settle();
+    expect((fake.section('basics') as { title: string }).title).toBe(FULL.basics.title);
+  });
+
+  it('in basics, what is stored stays beside the field when another conflict follows', async () => {
+    await rerender();
+    click('Edit basics');
+    type(form('Edit basics'), 'Title', 'Mine');
+    fake.setSection('basics', { ...FULL.basics, title: 'Theirs' });
+    save(form('Edit basics'));
+    await settle();
+    fake.setSection('basics', { ...FULL.basics, title: 'Theirs', location: 'Elsewhere' });
+    save(screen.getByRole('form'));
+    await settle();
+    expect(within(screen.getByRole('form')).getByText('Stored now: Theirs')).toBeInTheDocument();
+  });
+
+  it('unticking "I work here now" brings back the end date, unless one was typed since', async () => {
+    await rerender();
+    click('Edit Staff Engineer at Northwind Traders');
+    const f = form('Edit Staff Engineer at Northwind Traders');
+    fireEvent.click(within(f).getByLabelText('I work here now'));
+    expect(within(f).getByLabelText('End date')).toHaveValue('');
+    fireEvent.click(within(f).getByLabelText('I work here now'));
+    expect(within(f).getByLabelText('End date')).toHaveValue('Dec 2018');
+    fireEvent.click(within(f).getByLabelText('I work here now'));
+    type(f, 'End date', 'Mar 2020');
+    fireEvent.click(within(f).getByLabelText('I work here now'));
+    expect(within(f).getByLabelText('End date')).toHaveValue('Mar 2020');
+  });
+
+  it('what ticking took away survives a reload of the page', async () => {
+    await rerender();
+    click('Edit Staff Engineer at Northwind Traders');
+    fireEvent.click(within(form('Edit Staff Engineer at Northwind Traders')).getByLabelText('I work here now'));
+    cleanup();
+    renderProfile(undefined, 'person-1');
+    await screen.findByText('Basics');
+    const g = form('Edit Staff Engineer at Northwind Traders');
+    fireEvent.click(within(g).getByLabelText('I work here now'));
+    expect(within(g).getByLabelText('End date')).toHaveValue('Dec 2018');
+  });
+
+  it('a kept form of another shape is completed: no "undefined", no blank page', async () => {
+    await rerender();
+    sessionStorage.setItem(
+      'vitae.profile-forms.person-1',
+      JSON.stringify({
+        awards: { mode: 'new', draft: { title: 'Kept', old_field: 'x', issuer: 5 }, seed: {}, target: {} },
+        education: { mode: 'edit', index: 9, base: [], draft: {}, seed: {}, target: {} },
+      })
+    );
+    cleanup();
+    renderProfile(undefined, 'person-1');
+    await screen.findByText('Basics');
+    const g = form('Add award');
+    expect(within(g).getByLabelText('Title')).toHaveValue('Kept');
+    expect(g.textContent).not.toContain('undefined');
+    expect(screen.queryByRole('form', { name: /Edit BSc/ })).toBeNull();
+  });
+
+  it('a refusal that says nothing about the earlier save keeps it and sends nothing more', async () => {
+    await rerender();
+    fake.plans.push({ kind: 'lost-applied' }, { kind: 'status', status: 401, detail: 'Signed out.' });
+    click('Add award');
+    const f = form('Add award');
+    type(f, 'Title', 'Silver Anchor');
+    save(f);
+    await settle();
+    save(f);
+    await settle();
+    expect(fake.calls).toHaveLength(2);
+    expect(within(f).getByText('Signed out.')).toBeInTheDocument();
+    save(f);
+    await settle();
+    expect((fake.section('awards') as unknown[]).length).toBe(2);
+  });
+
+  it('after a conflict an edit goes to the equal entry nearest to where it was', async () => {
+    cleanup();
+    renderProfile({ ...FULL, education: [edu[0], edu[0]] });
+    await screen.findByText('Basics');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit BSc at Fabrikam University' })[1]);
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'Second one');
+    fake.setSection('education', [edu[0], edu[0], { ...edu[0], institution: 'Elsewhere' }]);
+    save(f);
+    await settle();
+    save(screen.getByRole('form'));
+    await settle();
+    const list = fake.section('education') as Education[];
+    expect(list[0].notes).toBe(edu[0].notes);
+    expect(list[1].notes).toBe('Second one');
+  });
+
+  it.each(['error event', 'lost connection'])('a synthesis that ends in an %s loads the profile again', async (how) => {
+    await rerender();
+    let onEvent: (event: string, payload: Record<string, unknown>) => void = () => {};
+    let lost: (message: string) => void = () => {};
+    synthesizeProfile.mockImplementationOnce(((_: unknown, f: typeof onEvent, g: typeof lost) => {
+      onEvent = f;
+      lost = g;
+      return () => {};
+    }) as never);
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Model' }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('option', { name: /claude-sonnet-5-5/ }), { key: 'Enter' });
+    click('Re-synthesize');
+    click('Replace my profile', screen.getByRole('dialog'));
+    const loads = fake.loads;
+    await act(async () => (how === 'error event' ? onEvent('error', { message: 'It failed.' }) : lost('The connection was lost.')));
+    await settle();
+    expect(fake.loads).toBeGreaterThan(loads);
+    expect(screen.getByText(/It failed\.|The connection was lost\./)).toBeInTheDocument();
   });
 });

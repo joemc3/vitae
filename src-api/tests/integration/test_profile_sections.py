@@ -259,6 +259,36 @@ async def test_basics_keeps_the_fields_the_app_does_not_know(client, folders, se
     }
 
 
+async def test_a_field_nobody_changed_is_stored_as_it_was_and_the_request_twice_is_a_success(
+    client, folders, session_factory
+):
+    person = await new_person(client, {"basics": {"name": "Jane Doe", "linkedin": "janedoe", "title": "Engineer"}})
+    base = {"name": "Jane Doe", "linkedin": "janedoe", "title": "Engineer"}
+    value = {**base, "title": " Lead "}
+    first = await put(client, person, "basics", base, value)
+    second = await put(client, person, "basics", base, value)
+    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert (await stored_profile(session_factory, person)).data["basics"] == {**base, "title": "Lead"}
+
+
+async def test_half_an_emoji_beside_a_save_is_a_422_never_a_500(client, folders, session_factory):
+    person = await new_person(client, {"basics": {"name": "Jane Doe"}, "projects": [{"name": "Tidepool"}]})
+    # the raw body, as a client that sends an escaped half of a pair would send it
+    body = '{"base": [{"name": "Tidepool"}], "value": [{"name": "Tidepool"}, {"name": "A\\ud83d"}, {"name": "B"}]}'
+    sent = await client.put(
+        "/api/profile/sections/projects", headers={**person.headers, "Content-Type": "application/json"}, content=body
+    )
+    assert sent.status_code == 200  # the half is dropped from what is new
+    base = [{"name": "Tidepool"}, {"name": "A"}, {"name": "B"}]
+    kept = '{"base": [{"name": "X\\ud83d"}], "value": [{"name": "X\\ud83d"}, {"name": "C"}]}'
+    sent = await client.put(
+        "/api/profile/sections/projects", headers={**person.headers, "Content-Type": "application/json"}, content=kept
+    )
+    assert sent.status_code == 422, sent.text
+    assert sent.json()["detail"][0]["loc"] == [0]
+    assert (await stored_profile(session_factory, person)).data["projects"] == base
+
+
 # --- A profile with odd entries ----------------------------------------------------------------------
 
 ODD = [

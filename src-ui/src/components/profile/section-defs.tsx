@@ -99,14 +99,14 @@ const experience = defineSection<Experience>({
   noun: 'position',
   empty: 'No work experience yet. Add a position.',
   addAt: 'first',
-  formNote: 'The public page shows the highlights. The description is used for resumes only.',
+  formNote: 'The public page shows the highlights. The description is used for resumes, and the AI reads it when it writes for a job.',
   fields: {
     company: text('Company'),
     title: text('Title'),
     start_date: text('Start date', DATE),
     end_date: text('End date', DATE),
     current: { label: 'I work here now', kind: 'bool' },
-    description: multiline('Description', 'Used for resumes only. The public page does not show it.'),
+    description: multiline('Description', 'Used for resumes, and read by the AI when it writes for a job. The public page does not show it.'),
     highlights: lines('Highlights', 'One per line. The public page shows these.'),
     // Which entries are one company is set with "Group with"; it is never shown or typed.
     employer_group: null,

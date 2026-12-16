@@ -15,6 +15,7 @@ import {
 } from '@/components/profile/form-model';
 import { useSaveSection, type SaveResult } from '@/hooks/use-profile-sections';
 import { isLeaving } from '@/services/api';
+import { profileChanged } from '@/lib/profile-changed';
 import { loadForms, storeForms, type Forms } from '@/lib/profile-forms-storage';
 import type { ProfileResponse } from '@/types/api';
 
@@ -22,6 +23,10 @@ const UNKNOWN =
   'The server did not answer, or failed: it is not known whether this was saved. Saving again is safe.';
 const LOADED = 'The profile was loaded again, so what you see is what is stored.';
 const NOT_LOADED = 'Reload this page to see what is stored now.';
+const CANCEL_UNKNOWN =
+  'It is not known whether your last save was written. Reload this page when the server answers.';
+const CANCEL_CONFLICT =
+  'This section was changed somewhere else, and the page may not show it. Reload this page when the server answers.';
 
 interface FormsValue {
   forms: Forms;
@@ -35,7 +40,7 @@ interface FormsValue {
   openEdit: (section: SectionKey, index: number | null) => void;
   openAdd: (section: SectionKey, seed?: Entry, place?: 'first' | 'last' | number) => void;
   change: (section: SectionKey, field: string, value: string | boolean) => void;
-  cancel: (section: SectionKey) => void;
+  cancel: (section: SectionKey) => Promise<void>;
   submit: (section: SectionKey) => Promise<void>;
   /** Saves the whole section: `base` is the list the buttons were drawn from, `value` what it becomes. */
   act: (section: SectionKey, base: Entry[], value: Entry[]) => Promise<void>;
@@ -125,14 +130,41 @@ export function ProfileFormsProvider({ personId, children }: { personId: string;
       const f = formsRef.current[section];
       if (!f) return;
       const draft = { ...f.draft, [field]: value };
-      // A job one still has has no end.
-      if (field === 'current' && value === true && 'end_date' in draft) draft.end_date = '';
-      commit(section, { ...f, draft });
+      let endWas = f.endWas;
+      // A job one still has has no end; unticking brings back what ticking took away.
+      if (field === 'current' && 'end_date' in draft) {
+        if (value === true) {
+          if (draft.end_date !== '') endWas = String(draft.end_date);
+          draft.end_date = '';
+        } else if (draft.end_date === '') {
+          draft.end_date = endWas;
+          endWas = '';
+        }
+      }
+      commit(section, { ...f, draft, endWas });
     },
     [commit]
   );
 
-  const cancel = useCallback((section: SectionKey) => commit(section, undefined), [commit]);
+  // A form that may have written something, or whose page may be out of date, ends with a
+  // look at what is stored; any other cancel sends nothing.
+  const cancel = useCallback(
+    async (section: SectionKey) => {
+      const f = formsRef.current[section];
+      commit(section, undefined);
+      if (!f || (!f.unanswered && !f.notLoaded) || savingRef.current[section]) return;
+      setBusy(section, true);
+      setActionError((e) => ({ ...e, [section]: '' }));
+      try {
+        const now = await reload();
+        if (now) profileChanged(queryClient);
+        else setActionError((e) => ({ ...e, [section]: f.unanswered ? CANCEL_UNKNOWN : CANCEL_CONFLICT }));
+      } finally {
+        setBusy(section, false);
+      }
+    },
+    [commit, reload, setBusy, queryClient]
+  );
 
   const submit = useCallback(
     async (section: SectionKey) => {
@@ -154,6 +186,10 @@ export function ProfileFormsProvider({ personId, children }: { personId: string;
           } else if (result.kind === 'unknown') {
             patch(section, { notice: UNKNOWN });
             return;
+          } else if (result.kind === 'other') {
+            // Only a conflict or a refusal of the typed text says anything about the earlier save.
+            patch(section, { notice: result.message });
+            return;
           } else {
             f = { ...f, unanswered: null };
             commit(section, f);
@@ -174,7 +210,7 @@ export function ProfileFormsProvider({ personId, children }: { personId: string;
           const current = formsRef.current[section];
           if (!current) return;
           if (now) commit(section, afterConflict(def, { ...current, unanswered: null }, stored(now, section), result.detail));
-          else patch(section, { unanswered: null, notice: `${result.detail} ${NOT_LOADED}` });
+          else patch(section, { unanswered: null, notLoaded: true, notice: `${result.detail} ${NOT_LOADED}` });
         } else {
           patch(section, { unanswered: null, notice: result.message });
         }

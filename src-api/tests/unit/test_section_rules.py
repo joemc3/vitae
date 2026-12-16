@@ -310,3 +310,158 @@ def test_removing_an_entry_with_nothing_in_it_is_a_change():
     prepared = prepare("projects", stored, [{"name": "A"}])
     result = compose(prepared, stored)
     assert result == [{"name": "A"}] and not same_section("projects", stored, result)
+
+
+# --- Review fixes: a field nobody changed stays as it was --------------------------------------
+
+
+def test_basics_fields_nobody_changed_are_not_cleaned_or_completed():
+    base = {"name": " Jane ", "title": "Engineer", "linkedin": "janedoe", "email": " jane@example.com "}
+    prepared = prepare("basics", base, {**base, "title": " Lead "})
+    assert prepared.cleaned == {**base, "title": "Lead"}
+    assert compose(prepared, base) == {**base, "title": "Lead"}
+    # a blank that stays blank needs no care
+    assert prepare("basics", {"name": "J", "title": " "}, {"name": "J", "title": " ", "website": "x.org"}).cleaned == {
+        "name": "J",
+        "website": "https://x.org",
+    }
+
+
+def test_a_changed_entry_keeps_the_fields_nobody_changed_and_a_new_entry_is_cleaned_whole():
+    stored = [{"title": "Small queues", "url": "10.1000/xyz", "venue": " Journal "}]
+    value = [{**stored[0], "title": " Smaller queues "}, {"title": "New", "url": "example.org/a"}]
+    # one entry replaced in a list of the same length: it has a counterpart
+    prepared = prepare("publications", stored, [{**stored[0], "title": " Smaller queues "}])
+    assert prepared.cleaned == [{"title": "Smaller queues", "url": "10.1000/xyz", "venue": " Journal "}]
+    longer = prepare("publications", stored, value)
+    assert longer.cleaned[1] == {"title": "New", "url": "https://example.org/a"}
+
+
+def test_the_uncompleted_stored_form_is_never_refused_and_sending_twice_gives_the_same_result():
+    base = {"name": "J", "website": "janedoe", "linkedin": "in/jane"}
+    value = {**base, "title": "T"}
+    first = compose(prepare("basics", base, value), base)
+    again = compose(prepare("basics", base, value), first)
+    assert first == again == {**base, "title": "T"}
+
+
+# --- Dates and words ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "date, parsed",
+    [
+        ("15 March 2015", (2015, 3)),
+        ("15. March 2015", (2015, 3)),
+        ("1 Sept 2015", (2015, 9)),
+        ("Mar-2015", (2015, 3)),
+        ("march-2015", (2015, 3)),
+        ("March 15, 2015", (2015, 3)),
+        ("March 2015", (2015, 3)),
+    ],
+)
+def test_a_day_before_the_month_and_a_hyphen_after_it_are_read(date, parsed):
+    from app.services.employers import parse_date
+
+    assert parse_date(date) == parsed
+
+
+@pytest.mark.parametrize("date", ["03/15/2015", "15.03.2015", "03/04/2015", "15 Smarch 2015", "99 2015"])
+def test_dates_in_numbers_with_a_day_and_the_year_last_stay_refused(date):
+    from app.services.employers import parse_date
+
+    assert parse_date(date) is None
+
+
+@pytest.mark.parametrize(
+    "word", ["Never", "none", "No expiration", "NO EXPIRY", "Does not expire", "N/A", "n/a.", "Never."]
+)
+def test_a_certification_may_say_it_does_not_expire_but_the_date_obtained_may_not(word):
+    assert prepare("certifications", [], [{"name": "N", "expiration": word}]).cleaned
+    assert places(refused("certifications", [], [{"name": "N", "date_obtained": word}])) == [[0, "date_obtained"]]
+
+
+@pytest.mark.parametrize(
+    "word", ["Forthcoming", "in press", "In preparation", "Submitted", "ACCEPTED.", "Under review"]
+)
+def test_a_publication_may_say_it_is_not_out_yet(word):
+    assert prepare("publications", [], [{"title": "T", "date": word}]).cleaned
+    assert places(refused("awards", [], [{"title": "T", "date": word}])) == [[0, "date"]]
+
+
+# --- Addresses -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://jane@example.com",
+        "jane@example.com",
+        "https://user:pw@example.com/x",
+        "10.1000/xyz123",
+        "https://10.1000/xyz123",
+        "https://example.123",
+        "http://256.1.1.1",
+        "http://1.2.3",
+    ],
+)
+def test_an_email_a_doi_and_a_number_host_are_not_web_addresses(typed):
+    assert refused("basics", {}, {"website": typed}) == [{"loc": ["website"], "msg": rules.MSG_URL}]
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "example.com/@jane",
+        "https://medium.com/@jane",
+        "http://192.168.1.1",
+        "http://255.255.255.255/x",
+        "my_host.example.com",
+        "https://a_b.c_d.example.org/x",
+        "https://\u092e\u0947\u0930\u093e.\u092d\u093e\u0930\u0924",
+        "https://example.com/a@b",
+    ],
+)
+def test_ordinary_addresses_are_accepted(typed):
+    assert prepare("basics", {}, {"website": typed}).cleaned
+
+
+def test_an_underscore_in_the_last_two_labels_is_refused():
+    assert places(refused("basics", {}, {"website": "https://example.c_m"})) == [["website"]]
+    assert places(refused("basics", {}, {"website": "https://my_site.com"})) == [["website"]]
+
+
+# --- Twins, long email, half an emoji -----------------------------------------------------------
+
+
+def test_of_two_equal_entries_an_unchanged_one_takes_the_stored_entry_at_its_own_place():
+    stored = [{"name": "Same", "future": 1}, {"name": "Same", "future": 2}]
+    # the first is edited, the second stays: it is the second stored one, not the first match
+    assert compose(prepare("projects", stored, [{"name": "Other"}, stored[1]]), stored)[1] == stored[1]
+    assert compose(prepare("projects", stored, [stored[0], {"name": "Other"}]), stored)[0] == stored[0]
+    # unchanged entries in the same order, and one added
+    assert compose(prepare("projects", stored, [stored[0], stored[1], {"name": "C"}]), stored)[:2] == stored
+
+
+def test_an_email_over_254_characters_is_refused_before_any_pattern_runs():
+    long_local = "a" * 250 + "@example.com"
+    assert refused("basics", {}, {"email": long_local}) == [{"loc": ["email"], "msg": rules.MSG_EMAIL}]
+    assert prepare("basics", {}, {"email": "a" * 64 + "@" + "b" * 60 + ".com"}).cleaned
+    import time
+
+    started = time.perf_counter()
+    refused("basics", {}, {"email": "a@" + "." * 40_000})
+    assert time.perf_counter() - started < 0.5
+
+
+def test_half_an_emoji_is_dropped_like_a_nul():
+    assert prepare("projects", [], [{"name": "Tide\ud83d pool", "outcomes": ["a\ude00b"]}]).cleaned == [
+        {"name": "Tide pool", "outcomes": ["ab"]}
+    ]
+
+
+def test_half_an_emoji_in_what_is_kept_is_refused_not_a_500():
+    base = {"name": "J", "title": "Eng\ud83d"}
+    assert refused("basics", base, {**base, "website": "x.org"}) == [{"loc": ["title"], "msg": rules.MSG_CHARACTER}]
+    entry = {"name": "A\ud83d"}
+    assert refused("projects", [entry], [entry, {"name": "B"}]) == [{"loc": [0], "msg": rules.MSG_CHARACTER}]
