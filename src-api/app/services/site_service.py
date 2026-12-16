@@ -16,9 +16,12 @@ def generate_slug() -> str:
 def is_portfolio_stale(
     profile_updated_at: datetime, site_generated_at: datetime | None
 ) -> bool:
-    """Check if a portfolio site is out of date relative to the profile."""
+    """Check if a portfolio site is out of date relative to the profile.
+
+    A site never generated is not out of date: it does not exist yet.
+    """
     if site_generated_at is None:
-        return True
+        return False
     return profile_updated_at > site_generated_at
 
 

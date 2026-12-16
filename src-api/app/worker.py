@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from weakref import WeakValueDictionary
 
 from arq.connections import RedisSettings
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.exc import StaleDataError
@@ -249,6 +249,10 @@ async def _generate_site(ctx, run: _SiteRun):
         run.output_path = site.output_path
 
         try:
+            # The site shows the profile as it is now. A change made while it is built is newer
+            # than the site, so this moment, not the end of the build, is its date. By the
+            # database's clock, which also dates the profile's changes.
+            read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
             # Load profile
             result = await session.execute(
                 select(Profile).where(Profile.id == site.profile_id)
@@ -329,7 +333,7 @@ async def _generate_site(ctx, run: _SiteRun):
                 await publish_general_resume(session, site.user_id)
 
             # Success
-            await _finish_site(session, site.id, "ready", generated_at=datetime.now(timezone.utc))
+            await _finish_site(session, site.id, "ready", generated_at=read_at)
             await session.commit()
             logger.info(f"Generated site {run.site_id} at {site.output_path}")
 

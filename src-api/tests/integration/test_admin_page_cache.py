@@ -50,3 +50,9 @@ def test_a_script_may_be_kept(admin_app):
     answer = admin_app.get("/assets/index-abc123.js")
     assert answer.status_code == 200
     assert "no-store" not in answer.headers.get("cache-control", "")
+
+
+def test_a_script_that_is_gone_is_not_found_and_not_the_page(admin_app):
+    answer = admin_app.get("/assets/index-old999.js")
+    assert answer.status_code == 404
+    assert PAGE not in answer.text

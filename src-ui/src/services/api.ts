@@ -7,6 +7,7 @@ import type {
   UserResponse,
   UsernameRequest,
   UsernameResponse,
+  SavedUsernameResponse,
   DocumentResponse,
   ProfileResponse,
   ProfileData,
@@ -41,8 +42,63 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+// A page speaks for one person: the one whose token was there at its first request. Signing in
+// or out loads a new page, so nothing the old one still does (a batch of uploads, a late
+// answer, its cached data) can reach the next person.
+let pageToken: string | null | undefined;
+let leaving = false;
+
+function personOf(token: string): string {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload)).sub ?? token;
+  } catch {
+    return token;
+  }
+}
+
+// The same person has another token after signing in again on another tab.
+function isThisPagesPerson(stored: string | null): boolean {
+  if (stored === pageToken) return true;
+  return !!stored && !!pageToken && personOf(stored) === personOf(pageToken);
+}
+
+// Asked in nobody's name, so a page left on the sign-in form serves whoever fills it in.
+const FOR_ANYONE = ['/api/config', '/api/auth/login', '/api/auth/register'];
+
+export function changePerson(token: string | null) {
+  leaving = true;
+  if (token) {
+    localStorage.setItem('authToken', token);
+  } else if (pageToken === undefined || isThisPagesPerson(localStorage.getItem('authToken'))) {
+    // Only this page's own person is signed out, not one who signed in on another tab since.
+    localStorage.removeItem('authToken');
+  }
+  window.location.replace(token ? '/app' : '/login');
+}
+
+function tokenOfThisPage(): string | null {
+  const stored = localStorage.getItem('authToken');
+  if (pageToken === undefined) pageToken = stored;
+  if (leaving || !isThisPagesPerson(stored)) {
+    // Another tab signed in or out: start again as whoever is signed in now.
+    if (!leaving) window.location.reload();
+    leaving = true;
+    throw new axios.CanceledError('Someone else signed in or out');
+  }
+  return stored;
+}
+
+// Back can bring a whole old page out of the browser's memory, with what it showed.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && (leaving || !isThisPagesPerson(localStorage.getItem('authToken')))) {
+    window.location.reload();
+  }
+});
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('authToken');
+  if (FOR_ANYONE.includes(config.url ?? '')) return config;
+  const token = tokenOfThisPage();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -52,9 +108,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('authToken');
-      window.location.href = '/login';
+    // A wrong password is a 401 too, and its message belongs on the page that is open.
+    if (error.response?.status === 401 && error.config?.url !== '/api/auth/login') {
+      changePerson(null);
     }
     return Promise.reject(error);
   }
@@ -77,12 +133,13 @@ export async function login(data: LoginRequest): Promise<TokenResponse> {
   return res.data;
 }
 
-export async function logout(): Promise<void> {
-  await api.post('/api/auth/logout');
+export async function getMe(): Promise<UserResponse> {
+  const res = await api.get<UserResponse>('/api/auth/me', { timeout: 10_000 });
+  return res.data;
 }
 
-export async function getMe(): Promise<UserResponse> {
-  const res = await api.get<UserResponse>('/api/auth/me');
+export async function getUsername(): Promise<SavedUsernameResponse> {
+  const res = await api.get<SavedUsernameResponse>('/api/auth/username');
   return res.data;
 }
 
@@ -94,7 +151,8 @@ export async function setUsername(data: UsernameRequest): Promise<UsernameRespon
 // Documents
 export async function getDocuments(statusFilter?: string): Promise<DocumentResponse[]> {
   const params = statusFilter ? { status_filter: statusFilter } : {};
-  const res = await api.get<DocumentResponse[]>('/api/documents', { params });
+  // A request that hangs would hold the page's polling up.
+  const res = await api.get<DocumentResponse[]>('/api/documents', { params, timeout: 10_000 });
   return res.data;
 }
 
@@ -151,7 +209,7 @@ export function synthesizeProfile(
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   onError: (error: string) => void
 ): () => void {
-  const token = localStorage.getItem('authToken');
+  const token = tokenOfThisPage();
   const baseUrl = import.meta.env.VITE_API_URL || '';
   const url = `${baseUrl}/api/profile/synthesize`;
 

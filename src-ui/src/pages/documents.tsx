@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Upload, Trash2, FileText, ChevronDown, ChevronRight } from 'lucide-react';
+import { Upload, Trash2, FileText, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
 import type { DocumentResponse } from '@/types/api';
 
 function statusColor(status: string) {
@@ -44,6 +44,16 @@ function formatDate(iso: string): string {
     day: 'numeric',
     year: 'numeric',
   });
+}
+
+// What the row says without being opened: a failed document's reason, or that a finished one
+// gave no text. Null for the rest.
+function rowNote(doc: DocumentResponse): string | null {
+  if (doc.status === 'failed') return doc.error_message || null;
+  if (doc.status === 'completed' && !doc.parsed_text?.trim()) {
+    return 'No text could be read from this file, so nothing from it can reach your profile.';
+  }
+  return null;
 }
 
 export default function DocumentsPage() {
@@ -157,6 +167,12 @@ export default function DocumentsPage() {
         )}
       </div>
 
+      {deleteMut.isError && (
+        <Alert variant="destructive">
+          <AlertDescription>The document could not be deleted. Try again.</AlertDescription>
+        </Alert>
+      )}
+
       {/* Error state */}
       {error && (
         <Alert variant="destructive">
@@ -205,7 +221,7 @@ export default function DocumentsPage() {
                     <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                   )}
                   <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span className="flex-1 truncate text-sm font-medium">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium" title={doc.filename}>
                     {doc.filename}
                   </span>
                   <span className="text-xs text-muted-foreground">
@@ -227,9 +243,20 @@ export default function DocumentsPage() {
                   </Button>
                 </div>
 
+                {rowNote(doc) && (
+                  <p
+                    className={`mt-2 flex items-start gap-2 break-words pl-10 text-sm ${
+                      doc.status === 'failed' ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{rowNote(doc)}</span>
+                  </p>
+                )}
+
                 {expandedId === doc.id && (
                   <div className="mt-4 border-t pt-4">
-                    {doc.error_message && (
+                    {doc.error_message && doc.status !== 'failed' && (
                       <p className="mb-2 text-sm text-destructive">{doc.error_message}</p>
                     )}
                     {doc.parsed_text ? (

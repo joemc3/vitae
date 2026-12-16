@@ -198,6 +198,14 @@ async def add_sites(session_factory, uploads: Path) -> list[uuid.UUID]:
 
 async def test_every_file_a_generated_site_asks_for_is_there(session_factory, folders, public_sites):
     site_ids = await add_sites(session_factory, folders / "uploads")
+    # What an earlier version published, and a neighbour that must stay.
+    output_root = folders / "output"
+    for old in (output_root / USERNAME / "preview/_placeholder", output_root / USERNAME / SLUG / "preview/_placeholder"):
+        old.mkdir(parents=True)
+        (old / "index.html").write_text("<title>Sample Portfolio</title>")
+    neighbour = output_root / USERNAME / "Zz9_-Aa1bCd"
+    neighbour.mkdir()
+    (neighbour / "index.html").write_text("a targeted site")
     for site_id in site_ids:
         await generate_site_job({"session_factory": session_factory}, str(site_id))
 
@@ -207,6 +215,14 @@ async def test_every_file_a_generated_site_asks_for_is_there(session_factory, fo
         "portfolio": ("ready", None),
         "targeted": ("ready", None),
     }
+
+    # The page's title is the person's name; the preview page is not published.
+    for site in sites:
+        site_folder = output_root / site.output_path
+        assert "<title>Jane Doe</title>" in (site_folder / "index.html").read_text(), site.type
+        assert not (site_folder / "preview").exists(), site.type
+    assert (neighbour / "index.html").read_text() == "a targeted site"
+    assert not list(output_root.rglob("_placeholder"))
 
     for site in sites:
         # As the Sites page links to it, without a slash at the end.

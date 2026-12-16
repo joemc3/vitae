@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -128,6 +130,31 @@ class TestProtectedEndpoints:
             headers={"Authorization": "Bearer invalid.token.here"},
         )
         assert response.status_code == 401
+
+    async def test_username_is_null_until_set_then_the_name(self, client):
+        reg = await client.post(
+            "/api/auth/register",
+            json={"email": "named@example.com", "password": "SecurePass123!"},
+        )
+        headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        before = await client.get("/api/auth/username", headers=headers)
+        assert (before.status_code, before.json()) == (200, {"username": None})
+
+        await client.put("/api/auth/username", headers=headers, json={"username": "jane"})
+        after = await client.get("/api/auth/username", headers=headers)
+        assert (after.status_code, after.json()) == (200, {"username": "jane"})
+
+    async def test_username_without_token(self, client):
+        response = await client.get("/api/auth/username")
+        assert response.status_code == 401
+
+    async def test_username_of_a_user_who_no_longer_exists(self, client):
+        from app.middleware.auth import auth_service
+
+        token = auth_service.create_access_token(user_id=str(uuid.uuid4()), email="gone@example.com")
+        response = await client.get("/api/auth/username", headers={"Authorization": f"Bearer {token}"})
+        assert (response.status_code, response.json()["detail"]) == (401, "Invalid or expired token")
 
     async def test_logout(self, client):
         reg = await client.post(

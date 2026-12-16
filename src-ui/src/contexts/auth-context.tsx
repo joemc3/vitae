@@ -6,64 +6,73 @@ interface AuthContextValue {
   user: UserResponse | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  /** The server does not answer, so it is not known yet who is signed in. */
+  unreachable: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: () => void;
 }
+
+// After signing in the browser loads a new page; what waits for it never goes on.
+const newPage = () => new Promise<never>(() => {});
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [unreachable, setUnreachable] = useState(false);
 
   const checkAuth = useCallback(async () => {
     const token = localStorage.getItem('authToken');
     if (!token) {
+      setUnreachable(false);
       setIsLoading(false);
       return;
     }
     try {
       const me = await api.getMe();
       setUser(me);
-    } catch {
-      localStorage.removeItem('authToken');
-      setUser(null);
-    } finally {
+      setUnreachable(false);
       setIsLoading(false);
+    } catch (err) {
+      // A refused token (401) opens the sign-in page, see services/api.ts. Anything else, a
+      // deploy for one, says nothing about the person: they stay signed in, and we ask again.
+      if ((err as { response?: { status?: number } })?.response?.status !== 401) {
+        setUnreachable(true);
+      }
     }
   }, []);
 
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
+
+  useEffect(() => {
+    if (!unreachable) return;
+    const timer = setInterval(() => void checkAuth(), 3000);
+    return () => clearInterval(timer);
+  }, [unreachable, checkAuth]);
 
   const login = async (email: string, password: string) => {
     const res = await api.login({ email, password });
-    localStorage.setItem('authToken', res.access_token);
-    const me = await api.getMe();
-    setUser(me);
+    api.changePerson(res.access_token);
+    await newPage();
   };
 
   const register = async (email: string, password: string) => {
     const res = await api.register({ email, password });
-    localStorage.setItem('authToken', res.access_token);
-    const me = await api.getMe();
-    setUser(me);
+    api.changePerson(res.access_token);
+    await newPage();
   };
 
-  const logout = async () => {
-    try {
-      await api.logout();
-    } finally {
-      localStorage.removeItem('authToken');
-      setUser(null);
-    }
-  };
+  // The server keeps nothing about a sign-in: without the token the person is signed out, and
+  // there is no answer to wait for.
+  const logout = () => api.changePerson(null);
 
   return (
     <AuthContext.Provider
-      value={{ user, isAuthenticated: !!user, isLoading, login, register, logout }}
+      value={{ user, isAuthenticated: !!user, isLoading, unreachable, login, register, logout }}
     >
       {children}
     </AuthContext.Provider>

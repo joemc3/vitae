@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
+import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { AppLayout } from '@/layouts/app-layout';
 import LoginPage from '@/pages/login';
 import RegisterPage from '@/pages/register';
@@ -13,12 +14,17 @@ import ResumesPage from '@/pages/resumes';
 import SettingsPage from '@/pages/settings';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, unreachable } = useAuth();
 
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center">
+      <div className="flex h-screen flex-col items-center justify-center gap-4">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        {unreachable && (
+          <p role="status" className="text-sm text-muted-foreground">
+            The server is not answering. You are still signed in; trying again every few seconds.
+          </p>
+        )}
       </div>
     );
   }
@@ -39,7 +45,9 @@ export default function App() {
         path="/app"
         element={
           <ProtectedRoute>
-            <AppLayout />
+            <SynthesisProvider>
+              <AppLayout />
+            </SynthesisProvider>
           </ProtectedRoute>
         }
       >

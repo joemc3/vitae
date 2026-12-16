@@ -57,8 +57,14 @@ try {
     process.exit(1);
   }
 
+  // The preview page is for the admin app's live preview; it is not part of a site.
+  fs.rmSync(path.join(nextOutputDir, 'preview'), { recursive: true, force: true });
+
   // Ensure output directory exists
   fs.mkdirSync(output_dir, { recursive: true });
+
+  // An earlier version published it; remove that copy. Nothing else is removed.
+  fs.rmSync(path.join(output_dir, 'preview'), { recursive: true, force: true });
 
   // Copy files recursively
   copyRecursive(nextOutputDir, output_dir);

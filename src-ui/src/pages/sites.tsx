@@ -88,6 +88,10 @@ function errorText(err: unknown): string {
   return detail || 'Generation failed';
 }
 
+// The theme preview does not work yet: its window never shows a page. The buttons come back
+// when it does (docs/future-work.md).
+const PREVIEW_WORKS: boolean = false;
+
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
@@ -319,15 +323,17 @@ export default function SitesPage() {
             </DialogHeader>
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
             <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setPreviewSiteType('portfolio');
-                  setShowPreview(true);
-                }}
-              >
-                <Eye className="mr-2 h-4 w-4" /> Preview
-              </Button>
+              {PREVIEW_WORKS && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setPreviewSiteType('portfolio');
+                    setShowPreview(true);
+                  }}
+                >
+                  <Eye className="mr-2 h-4 w-4" /> Preview
+                </Button>
+              )}
               <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending}>
                 {genPortfolio.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate
@@ -373,15 +379,17 @@ export default function SitesPage() {
               <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="targeted" />
             </div>
             <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setPreviewSiteType('targeted');
-                  setShowPreview(true);
-                }}
-              >
-                <Eye className="mr-2 h-4 w-4" /> Preview
-              </Button>
+              {PREVIEW_WORKS && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setPreviewSiteType('targeted');
+                    setShowPreview(true);
+                  }}
+                >
+                  <Eye className="mr-2 h-4 w-4" /> Preview
+                </Button>
+              )}
               <Button
                 onClick={handleGenerateTargeted}
                 disabled={!selectedJobId || genTargeted.isPending}

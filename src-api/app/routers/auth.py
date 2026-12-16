@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import auth_service, get_current_user
+from app.models.site import Site
 from app.models.user import User
 from app.schemas.auth import (
     LoginRequest,
@@ -73,6 +74,21 @@ async def get_me(current_user: dict = Depends(get_current_user)):
     return UserResponse(id=current_user["id"], email=current_user["email"])
 
 
+@router.get("/username", response_model=UsernameResponse)
+async def get_username(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    # Read from the database, unlike /me, which answers from the token alone.
+    user = await db.get(User, uuid.UUID(current_user["id"]))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+        )
+    return UsernameResponse(username=user.username)
+
+
 @router.put("/username", response_model=UsernameResponse)
 async def set_username(
     request: UsernameRequest,
@@ -87,6 +103,14 @@ async def set_username(
     result = await db.execute(select(User).where(User.username == request.username))
     existing = result.scalar_one_or_none()
     if existing and str(existing.id) != current_user["id"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already taken")
+
+    # A portfolio keeps the address it was first made with, also after its owner took another
+    # name. Nobody else can have that name: their own portfolio would need the same address.
+    result = await db.execute(
+        select(Site.id).where(Site.slug == request.username, Site.user_id != uuid.UUID(current_user["id"]))
+    )
+    if result.first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already taken")
 
     result = await db.execute(select(User).where(User.id == uuid.UUID(current_user["id"])))

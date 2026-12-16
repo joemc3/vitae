@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react';
 import { useProfile, usePatchProfile } from '@/hooks/use-profile';
 import { PhotoUpload } from '@/components/PhotoUpload';
 import { useApiKeyStatuses } from '@/hooks/use-settings';
-import { synthesizeProfile } from '@/services/api';
+import { useSynthesis } from '@/contexts/synthesis-context';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -20,7 +20,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Pencil, Check, X, Sparkles, FileText, Loader2 } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
 import type { Basics } from '@/types/api';
 
 // Parts that are there, joined; a missing value leaves no separator behind.
@@ -114,10 +113,7 @@ export default function ProfilePage() {
   const { data: profile, isLoading, error } = useProfile();
   const patchProfile = usePatchProfile();
   const { data: apiKeyStatuses } = useApiKeyStatuses();
-  const queryClient = useQueryClient();
-  const [synthesizing, setSynthesizing] = useState(false);
-  const [synthStatus, setSynthStatus] = useState('');
-  const [synthError, setSynthError] = useState('');
+  const { synthesizing, status: synthStatus, error: synthError, start } = useSynthesis();
   // The provider whose chosen model (Settings) to synthesize with.
   const [selectedProvider, setSelectedProvider] = useState('');
 
@@ -132,38 +128,9 @@ export default function ProfilePage() {
     [patchProfile, profile]
   );
 
-  const handleSynthesize = useCallback(() => {
-    if (!selectedProvider) return;
-    setSynthesizing(true);
-    setSynthStatus('Starting...');
-    setSynthError('');
-
-    const fail = (message: string) => {
-      setSynthesizing(false);
-      setSynthStatus('');
-      setSynthError(message);
-    };
-
-    const cancel = synthesizeProfile(
-      { provider: selectedProvider },
-      (event, payload) => {
-        if (event === 'status') {
-          setSynthStatus((payload as { message: string }).message);
-        } else if (event === 'section') {
-          setSynthStatus(`Processing ${(payload as { section: string }).section}...`);
-        } else if (event === 'complete') {
-          setSynthesizing(false);
-          setSynthStatus('');
-          queryClient.invalidateQueries({ queryKey: ['profile'] });
-        } else if (event === 'error') {
-          fail((payload as { message?: string }).message || 'Synthesis failed.');
-        }
-      },
-      fail
-    );
-
-    return cancel;
-  }, [selectedProvider, queryClient]);
+  const handleSynthesize = () => {
+    if (selectedProvider) start(selectedProvider);
+  };
 
   if (isLoading) {
     return (
@@ -212,7 +179,12 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {synthesizing && <p className="mt-3 text-sm text-muted-foreground">{synthStatus}</p>}
+            {synthesizing && (
+              <div role="status" className="mt-4 flex items-center gap-2 text-sm font-medium">
+                <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                <span>{synthStatus}</span>
+              </div>
+            )}
             {synthError && <p className="mt-3 text-sm text-destructive">{synthError}</p>}
 
             {configuredProviders.length === 0 && (

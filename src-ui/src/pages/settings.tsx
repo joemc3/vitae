@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   useApiKeyStatuses,
   useModels,
@@ -7,7 +8,8 @@ import {
   useSelectModel,
   useTestConnection,
 } from '@/hooks/use-settings';
-import { setUsername as setUsernameApi } from '@/services/api';
+import { getUsername, setUsername as setUsernameApi } from '@/services/api';
+import { useUsername, USERNAME_KEY } from '@/hooks/use-username';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -32,7 +34,13 @@ const PROVIDERS = [
 ] as const;
 
 function UsernameSection() {
-  const [username, setUsername] = useState('');
+  const queryClient = useQueryClient();
+  const saved = useUsername();
+  const savedName = saved.data?.username ?? '';
+  // What the person typed, or null while they have not typed: a later answer of the query
+  // fills the box only then, so it never overwrites typing.
+  const [typed, setTyped] = useState<string | null>(null);
+  const username = typed ?? savedName;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -41,10 +49,27 @@ function UsernameSection() {
     setError('');
     setSuccess('');
     setSaving(true);
+    const showSaved = async (name: string) => {
+      setSuccess(`Username set to "${name}"`);
+      // Leaving the page and coming back shows the new name. An answer still on its way is older.
+      await queryClient.cancelQueries({ queryKey: USERNAME_KEY });
+      queryClient.setQueryData(USERNAME_KEY, { username: name });
+      // Anything typed while this was being saved stays in the box.
+      setTyped((now) => (now === username ? null : now));
+    };
     try {
       const res = await setUsernameApi({ username });
-      setSuccess(`Username set to "${res.username}"`);
+      await showSaved(res.username);
     } catch (err) {
+      // With no answer, or one from a proxy that got none, the name may have been saved: ask.
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (!status || status >= 500) {
+        const now = await getUsername().catch(() => null);
+        if (now?.username === username) {
+          await showSaved(username);
+          return;
+        }
+      }
       setError(
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
           'Failed to set username'
@@ -62,8 +87,9 @@ function UsernameSection() {
           <Badge variant="outline">Required for sites</Badge>
         </CardTitle>
         <CardDescription>
-          Your username determines your public site URLs. Must be 3-50 characters, lowercase
-          letters, numbers, and hyphens.
+          The public addresses of your sites start with your username. A portfolio keeps the
+          address it was first made with: a new username applies only to targeted sites made
+          after the change. Must be 3-50 characters, lowercase letters, numbers, and hyphens.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -89,14 +115,23 @@ function UsernameSection() {
             data-lpignore="true"
             placeholder="your-username"
             value={username}
-            onChange={(e) => setUsername(e.target.value.toLowerCase())}
+            onChange={(e) => setTyped(e.target.value.toLowerCase())}
             className="max-w-xs"
           />
-          <Button onClick={handleSave} disabled={!username || saving}>
+          <Button onClick={handleSave} disabled={!username || username === savedName || saving}>
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             Save
           </Button>
         </div>
+        {/* An empty box must not read as "no username is set" when we do not know. */}
+        {saved.isLoading && (
+          <p className="text-sm text-muted-foreground">Loading your saved username...</p>
+        )}
+        {saved.isError && !saved.data && (
+          <p className="text-sm text-destructive">
+            Your saved username could not be loaded. You can still type a name and save it.
+          </p>
+        )}
       </CardContent>
     </Card>
   );
