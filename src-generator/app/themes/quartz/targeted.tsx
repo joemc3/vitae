@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { QuartzHeader } from './components/QuartzHeader';
 import { QuartzFooter } from './components/QuartzFooter';
 import './styles/theme.css';
@@ -17,22 +18,23 @@ export default function QuartzTargeted({ data }: QuartzTargetedProps) {
       <main>
         <Section id="experience" title="Experience" data={data.workExperience} className="bg-[var(--quartz-bg)]" containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-6"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                highlights={exp.responsibilities}
+                group={group}
                 className="card"
                 titleClassName="text-lg font-bold text-[var(--quartz-text)] mb-1"
                 subtitleClassName="text-[var(--quartz-primary)]"
                 dateClassName="text-[var(--quartz-text-muted)] text-sm"
                 highlightClassName="flex items-start text-[var(--quartz-text)]"
                 highlightBullet={<span className="text-[var(--quartz-primary)] mr-2 mt-1">&bull;</span>}
+                companyClassName="text-lg font-bold text-[var(--quartz-text)] mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l-2 border-[var(--quartz-primary-light)] pl-4"
+                positionTitleClassName="text-base font-semibold text-[var(--quartz-primary)]"
+                ownCompanyClassName="text-[var(--quartz-text-muted)] text-sm"
               />
             )}
           />

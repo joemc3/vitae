@@ -26,9 +26,6 @@
     letter-spacing: 2px;
     font-weight: 600;
     border-bottom: none;
-    background: linear-gradient(to right, #374151, transparent);
-    -webkit-background-clip: text;
-    background-clip: text;
     padding-bottom: 0;
     margin-bottom: 6pt;
 }

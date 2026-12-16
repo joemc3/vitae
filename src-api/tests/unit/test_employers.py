@@ -1,0 +1,285 @@
+"""Which work entries are one employer, and in what order they are shown. Invented data."""
+
+import pytest
+
+from app.services import employers
+from app.services.employers import (
+    group_indexes,
+    heading,
+    normalise_company,
+    parse_date,
+    shows_own_company,
+    strip_groups,
+    with_groups_from,
+)
+
+
+def job(company, title="Engineer", start=None, end=None, **more):
+    return {"company": company, "title": title, "start_date": start, "end_date": end, **more}
+
+
+class TestSameCompany:
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ["ACME, Inc.", "Acme", "The  acme co."],
+            ["Acme", "ACME", "acme"],
+            ["Café Noir", "Cafe Noir", "CAFÉ NOIR"],
+            ["Smith & Sons", "Smith and Sons", "Smith &  Sons Ltd"],
+            ["Acme LLC", "Acme Limited"],
+            ["Northwind Works Co. Inc.", "Northwind Works"],
+            ["O'Brien Labs", "OBrien Labs", "O\u2019Brien Labs"],
+            ["Acme-Corp", "Acme Corp", "Acme"],
+        ],
+    )
+    def test_equal_after_the_rule(self, names):
+        assert len({normalise_company(n) for n in names}) == 1
+
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            ("Acme Labs", "Acme"),
+            ("Acme (Boston)", "Acme"),
+            ("Meta", "Facebook"),
+            ("Acme Systems", "Acme Services"),
+        ],
+    )
+    def test_kept_apart(self, pair):
+        assert normalise_company(pair[0]) != normalise_company(pair[1])
+
+    def test_a_name_that_is_only_a_legal_form_keeps_it(self):
+        assert normalise_company("Inc.") == "inc"
+        assert normalise_company("The Company") == "company"
+        assert normalise_company("The") == "the"
+
+    @pytest.mark.parametrize("name", [None, "", "   ", 5, ["Acme"], {"a": 1}])
+    def test_no_name(self, name):
+        assert normalise_company(name) == ""
+
+    def test_entries_group_by_the_rule(self):
+        experience = [job("ACME, Inc."), job("Other"), job("acme"), job("The Acme Co.")]
+        assert group_indexes(experience) == [[0, 2, 3], [1]]
+
+    def test_companies_stand_where_their_first_position_stands(self):
+        experience = [job("Beta"), job("Alpha"), job("Beta"), job("Gamma")]
+        assert [min(g) for g in group_indexes(experience)] == [0, 1, 3]
+
+    def test_entries_without_a_company_are_alone(self):
+        experience = [job(""), job(None), job("  "), job("A"), {"title": "No company key"}]
+        groups = group_indexes(experience)
+        assert sorted(map(sorted, groups)) == [[0], [1], [2], [3], [4]]
+
+
+class TestByHand:
+    def test_the_group_alone_decides_together(self):
+        experience = [job("Northwind", employer_group="x"), job("Harbor Light", employer_group="x")]
+        assert group_indexes(experience) == [[0, 1]]
+
+    def test_the_group_alone_decides_apart(self):
+        experience = [job("Acme", employer_group="a"), job("Acme", employer_group="b")]
+        assert len(group_indexes(experience)) == 2
+
+    def test_a_grouped_entry_is_not_pulled_in_by_name(self):
+        experience = [job("Acme", employer_group="x"), job("Acme"), job("Acme")]
+        groups = group_indexes(experience)
+        assert sorted(map(sorted, groups)) == [[0], [1, 2]]
+
+    def test_an_entry_without_a_group_is_not_pulled_into_a_named_group_by_name(self):
+        experience = [job("Acme"), job("Other", employer_group="x"), job("Acme Inc", employer_group="x")]
+        assert sorted(map(sorted, group_indexes(experience))) == [[0], [1, 2]]
+
+    def test_empty_company_and_no_group_is_alone_even_beside_a_group(self):
+        experience = [job("", employer_group="x"), job("", ), job("Acme", employer_group="x")]
+        assert sorted(map(sorted, group_indexes(experience))) == [[0, 2], [1]]
+
+    @pytest.mark.parametrize("value", ["", "   ", None, 5, ["x"]])
+    def test_a_value_that_is_not_text_is_not_a_group(self, value):
+        experience = [job("Acme", employer_group=value), job("Acme")]
+        assert len(group_indexes(experience)) == 1
+
+    def test_together_again(self):
+        experience = [job("A", employer_group="g"), job("B", employer_group="g")]
+        experience[1]["employer_group"] = None
+        assert len(group_indexes(experience)) == 2
+        # Both without a value, and the same name: the automatic rule joins them again.
+        experience[0]["employer_group"] = None
+        experience[1]["company"] = "A"
+        assert len(group_indexes(experience)) == 1
+
+
+class TestDates:
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("2015", (2015, None)),
+            ("2015-03", (2015, 3)),
+            ("2015-3", (2015, 3)),
+            ("03/2015", (2015, 3)),
+            ("3/2015", (2015, 3)),
+            ("March 2015", (2015, 3)),
+            ("Mar 2015", (2015, 3)),
+            ("Sept. 2015", (2015, 9)),
+            ("march 3, 2015", (2015, 3)),
+            ("2015-03-14", (2015, 3)),
+            (" 2015 ", (2015, None)),
+        ],
+    )
+    def test_read(self, text, expected):
+        assert parse_date(text) == expected
+
+    @pytest.mark.parametrize(
+        "text", [None, "", "Present", "spring 2015", "13/2015", "2015-13", "99", "1850", 2015, "sometime"]
+    )
+    def test_not_read(self, text):
+        assert parse_date(text) is None
+
+
+class TestOrderInsideACompany:
+    def order(self, *entries):
+        [group] = group_indexes(list(entries))
+        return group
+
+    def test_current_first_then_end_date_then_start_date(self):
+        got = self.order(
+            job("A", "old", "2010", "2012"),
+            job("A", "newer ended", "2013", "2018-05"),
+            job("A", "current", "2019", None),
+            job("A", "same end, later start", "2014", "2018-05"),
+        )
+        assert got == [2, 3, 1, 0]
+
+    def test_current_flag_and_present_word_count(self):
+        got = self.order(
+            job("A", "ended", "2015", "2020"),
+            job("A", "flag", "2016", "2017", current=True),
+            job("A", "word", "2021", "Present"),
+        )
+        assert got == [2, 1, 0]
+
+    def test_among_current_the_later_start_first(self):
+        assert self.order(job("A", "x", "2015"), job("A", "y", "2019")) == [1, 0]
+
+    def test_unreadable_or_missing_dates_come_last_in_stored_order(self):
+        got = self.order(
+            job("A", "none"),
+            job("A", "spring", "spring 2015", "autumn 2016"),
+            job("A", "dated", "2015", "2016"),
+            job("A", "none too"),
+        )
+        assert got == [2, 0, 1, 3]
+
+    def test_a_year_alone_as_an_end_means_the_end_of_that_year(self):
+        got = self.order(job("A", "year", "2010", "2015"), job("A", "month", "2012", "2015-06"))
+        assert got == [0, 1]
+
+    def test_somebody_who_came_back(self):
+        got = self.order(
+            job("A", "first stint", "2010", "2013"),
+            job("A", "away"),
+            job("A", "second stint", "2019", None),
+        )
+        assert got == [2, 0, 1]
+
+    def test_ties_keep_stored_order(self):
+        assert self.order(job("A", "a", "2015", "2016"), job("A", "b", "2015", "2016")) == [0, 1]
+
+
+class TestHeading:
+    def test_the_name_on_the_first_position_shown(self):
+        """The newest name, as on the Profile page: positions under an old name say so themselves."""
+        experience = [job("Northwind"), job("Harbor Light")]
+        assert heading(experience, [1, 0]) == "Harbor Light"
+
+    def test_skips_a_position_without_a_name(self):
+        assert heading([job(""), job("Acme")], [0, 1]) == "Acme"
+
+    def test_a_really_different_name_shows_itself(self):
+        assert shows_own_company(job("Harbor Light"), "Northwind") is True
+        assert shows_own_company(job("ACME inc"), "Acme") is False
+        assert shows_own_company(job(""), "Acme") is False
+        assert shows_own_company("not a dict", "Acme") is False
+
+
+class TestMalformedInput:
+    @pytest.mark.parametrize("experience", [None, "text", 5, {"company": "A"}])
+    def test_experience_that_is_not_a_list(self, experience):
+        assert group_indexes(experience) == []
+
+    def test_entries_that_are_not_dicts_stand_alone(self):
+        experience = ["text", None, 7, job("A"), ["A"], job(5), job(["A"])]
+        groups = group_indexes(experience)
+        assert sorted(i for g in groups for i in g) == list(range(7))
+        assert len(groups) == 7
+
+    def test_dates_of_the_wrong_type_do_not_raise(self):
+        entries = [job("A", start=2015, end={"y": 1}), job("A", start=["x"], end=True, current="yes")]
+        assert sorted(group_indexes(entries)[0]) == [0, 1]
+
+    def test_returned_entries_of_any_shape_do_not_raise(self):
+        original = [job("Acme", "Lead", "2020", employer_group="x")]
+        for returned in (None, "x", 5, [None, "x", 5, [], {"company": 5}, {"company": ["A"]}, {}]):
+            with_groups_from(returned, original)
+        assert with_groups_from([job("Acme", "Lead", "2020")], "not a list") == [job("Acme", "Lead", "2020")]
+        assert with_groups_from([job("Acme", "Lead", "2020")], [None, "x", 5]) == [job("Acme", "Lead", "2020")]
+
+
+class TestStripGroups:
+    def test_removes_the_field_from_a_copy(self):
+        profile = {"basics": {"name": "X"}, "experience": [job("A", employer_group="x"), "odd", job("B")]}
+        stripped = strip_groups(profile)
+        assert all("employer_group" not in e for e in stripped["experience"] if isinstance(e, dict))
+        assert profile["experience"][0]["employer_group"] == "x"
+
+    @pytest.mark.parametrize("profile", [None, "x", {"experience": "x"}, {}])
+    def test_odd_profiles(self, profile):
+        strip_groups(profile)
+
+
+class TestGroupingComesBackToWhatAModelReturned:
+    ORIGINAL = [
+        job("Northwind Works", "Lead", "2021", None, employer_group="mine"),
+        job("Harbor Light Labs", "Engineer", "2017", "2021", employer_group="mine"),
+        job("Fernhill", "Junior", "2015", "2017"),
+        job("Fernhill", "Intern", "2014", "2015"),
+    ]
+
+    def regroup(self, returned):
+        return group_indexes(with_groups_from(returned, self.ORIGINAL))
+
+    def test_reworded_and_reordered_entries_keep_their_grouping(self):
+        returned = [
+            job("Fernhill", "Junior Developer", "2015", "2017"),
+            job("Harbor Light Labs", "Engineer", "2017", "2021"),
+            job("Northwind Works", "Lead", "2021", None),
+            job("Fernhill", "Intern", "2014", "2015"),
+        ]
+        assert sorted(map(sorted, self.regroup(returned))) == [[0, 3], [1, 2]]
+
+    def test_dropped_positions_leave_the_rest_grouped(self):
+        returned = [job("Harbor Light Labs", "Engineer", "2017", "2021"), job("Northwind Works", "Lead", "2021")]
+        assert [sorted(g) for g in self.regroup(returned)] == [[0, 1]]
+
+    def test_a_reworded_company_name_still_matches(self):
+        returned = [job("Fernhill Inc.", "Intern", "2014", "2015"), job("FERNHILL", "Junior", "2015", "2017")]
+        assert [sorted(g) for g in self.regroup(returned)] == [[0, 1]]
+
+    def test_an_entry_that_matches_nothing_is_left_to_the_automatic_rule(self):
+        returned = [job("Brand New Co", "A"), job("brand new co.", "B"), job("Northwind Works", "Lead", "2021")]
+        assert sorted(map(sorted, self.regroup(returned))) == [[0, 1], [2]]
+
+    def test_two_returned_entries_for_one_original_are_both_grouped_with_it(self):
+        returned = [job("Northwind Works", "Lead", "2021"), job("Northwind Works", "Lead", "2021")]
+        assert [sorted(g) for g in self.regroup(returned)] == [[0, 1]]
+
+    def test_the_model_cannot_set_the_field_itself(self):
+        returned = [job("Brand New", employer_group="evil"), job("Other", employer_group="evil")]
+        assert len(self.regroup(returned)) == 2
+
+    def test_the_input_is_not_changed(self):
+        returned = [job("Fernhill", "Intern", "2014", "2015")]
+        with_groups_from(returned, self.ORIGINAL)
+        assert "employer_group" not in returned[0]
+
+
+def test_module_exposes_the_field_name():
+    assert employers.GROUP_FIELD == "employer_group"

@@ -72,13 +72,16 @@ async def generate_portfolio(
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
 
-    site = await site_service.create_portfolio_site(
-        db=db,
-        user_id=user_id,
-        profile_id=profile.id,
-        username=user.username,
-        theme=request.theme,
-    )
+    try:
+        site = await site_service.create_portfolio_site(
+            db=db,
+            user_id=user_id,
+            profile_id=profile.id,
+            username=user.username,
+            theme=request.theme,
+        )
+    except site_service.AddressTaken as taken:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
 
     await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 
@@ -102,14 +105,17 @@ async def generate_targeted(
     if result.first() is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found")
 
-    site = await site_service.create_targeted_site(
-        db=db,
-        user_id=user_id,
-        profile_id=profile.id,
-        job_posting_id=request.job_posting_id,
-        username=user.username,
-        theme=request.theme,
-    )
+    try:
+        site = await site_service.create_targeted_site(
+            db=db,
+            user_id=user_id,
+            profile_id=profile.id,
+            job_posting_id=request.job_posting_id,
+            username=user.username,
+            theme=request.theme,
+        )
+    except site_service.AddressTaken as taken:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
 
     await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 

@@ -20,6 +20,8 @@ node /app/generator/generate.js --input <input.json>
 
 `base_path` is the path the site is served under: `/<username>` for a portfolio, `/<username>/<slug>` for a targeted site. It becomes Next.js's `basePath`, so the pages ask for their stylesheets, scripts and fonts in that folder. A built site therefore works only at that path, and the generator refuses an input without one. The builds share `.data`, `.next` and `out`, so only one may run at a time; the worker sees to that.
 
+`__tests__/themes/` (part of `make check`) renders all ten pages (five themes, portfolio and targeted) to markup and compares them with the files in `__tests__/themes/__recorded__/`, which were taken before work entries were grouped: a person whose companies each have one position must get the page they always got. The same folder tests the grouped layout. If you change a page on purpose, look at the difference and run `npx vitest run -u` to record the new files.
+
 `src-api/tests/integration/test_generated_site_files.py` (part of `make check`) builds both kinds of site, serves them with `nginx/sites.conf` and fetches every file their pages ask for.
 
 ## Tech Stack
@@ -72,6 +74,10 @@ node generate.js --input /path/to/input.json
     "siteType": "portfolio" | "targeted",
     "theme": { "name": "onyx" },
     "profile": { ... },
+    "workExperience": [ ... ],        // flat, one entry per position
+    "workExperienceGroups": [         // the same positions by employer, in the order to show
+      { "company": "Acme", "positions": [ { "title": "...", "showCompany": false, ... } ] }
+    ],
     // ...rest of the profile schema
   }
 }
@@ -134,10 +140,12 @@ Current primitives (`app/primitives/index.ts`):
 
 - **Structural**: `Section`, `SectionList`, `ConditionalRender`
 - **Hero / header**: `HeroBanner`, `ContactBar`, `PhotoFrame`
-- **Timeline / experience**: `TimelineEntry`, `DateRange`
+- **Timeline / experience**: `TimelineEntry`, `ExperienceEntry`, `DateRange`
 - **Work artifacts**: `ProjectCard`, `PublicationItem`, `AwardItem`, `CertificationItem`, `LanguageItem`
 - **Skills**: `SkillGroup`
 - **Utility**: `ExternalLink`
+
+Work entries use `ExperienceEntry`: a company with one position renders exactly as `TimelineEntry` does; a company with several shows its name as the heading (no dates on the company) with each position below it, and a position stored under a different name shows that name too. The grouping comes from the API (`workExperienceGroups`, decided in `src-api/app/services/employers.py`); data without it (made before grouping) renders one entry per position, as it always did. A page never sees `employer_group`.
 
 Prefer adding to primitives over duplicating markup across themes. If a new theme needs a visual treatment no existing primitive supports, extend the primitive with options rather than forking it inside the theme directory.
 

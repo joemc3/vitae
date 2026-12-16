@@ -34,8 +34,10 @@ class TestCreatePortfolioSite:
         profile_id = uuid.uuid4()
 
         # No existing portfolio
+        # No existing portfolio, and nobody else's at the address
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = None
+        mock_result.first.return_value = None
         mock_db.execute.return_value = mock_result
 
         site = await create_portfolio_site(
@@ -62,6 +64,9 @@ class TestCreateTargetedSite:
         user_id = uuid.uuid4()
         profile_id = uuid.uuid4()
         job_posting_id = uuid.uuid4()
+        mock_result = MagicMock()
+        mock_result.first.return_value = None
+        mock_db.execute.return_value = mock_result
 
         site = await create_targeted_site(
             db=mock_db,

@@ -23,6 +23,8 @@ class ResumeResponse(BaseModel):
     status: str
     error_message: str | None
     stale: bool
+    # This is the PDF the person's portfolio offers.
+    on_portfolio: bool = False
     job_posting_id: str | None
     job_posting_title: str | None
     generated_at: str | None

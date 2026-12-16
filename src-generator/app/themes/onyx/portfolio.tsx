@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { OnyxNav } from './components/OnyxNav';
 import { OnyxHero } from './components/OnyxHero';
 import { OnyxSkillGrid } from './components/OnyxSkillGrid';
@@ -25,23 +26,24 @@ export default function OnyxPortfolio({ data }: OnyxPortfolioProps) {
 
         <Section id="experience" title="Work Experience" data={data.workExperience} className="bg-[var(--onyx-950)]" containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-8"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                location={exp.location}
-                highlights={exp.responsibilities}
+                group={group}
+                showLocation
                 className="card"
                 titleClassName="text-2xl font-bold text-white mb-1"
                 subtitleClassName="text-xl text-[var(--accent-blue)]"
                 dateClassName="text-gray-400 text-sm"
                 highlightClassName="flex items-start text-gray-300"
                 highlightBullet={<span className="text-[var(--accent-teal)] mr-2 mt-1">▹</span>}
+                companyClassName="text-2xl font-bold text-white mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l-2 border-[var(--accent-blue)] pl-4"
+                positionTitleClassName="text-lg font-semibold text-gray-100"
+                ownCompanyClassName="text-gray-400 text-sm"
               />
             )}
           />

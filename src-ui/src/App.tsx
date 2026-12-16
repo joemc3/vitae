@@ -1,4 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/auth-context';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { AppLayout } from '@/layouts/app-layout';
@@ -14,7 +15,7 @@ import ResumesPage from '@/pages/resumes';
 import SettingsPage from '@/pages/settings';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, unreachable } = useAuth();
+  const { isAuthenticated, isLoading, unreachable, logout } = useAuth();
 
   if (isLoading) {
     return (
@@ -24,6 +25,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
           <p role="status" className="text-sm text-muted-foreground">
             The server is not answering. You are still signed in; trying again every few seconds.
           </p>
+        )}
+        {unreachable && (
+          // Signing out needs no server: the token goes and the sign-in page opens.
+          <Button variant="outline" size="sm" onClick={logout}>
+            Log out
+          </Button>
         )}
       </div>
     );

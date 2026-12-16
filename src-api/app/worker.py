@@ -405,7 +405,11 @@ async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
         claimed = await session.execute(
-            update(Resume).where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE)).values(status="tailoring")
+            update(Resume)
+            .where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE))
+            # stale is cleared before the profile is read: a change made while the resume is
+            # made then marks it again (profile_service.write_profile).
+            .values(status="tailoring", stale=False)
         )
         await session.commit()
         if claimed.rowcount == 0:
@@ -460,7 +464,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
             await session.commit()
 
             basics = profile_data.get("basics", {})
-            html = render_resume_html(resume_content, basics, resume.theme)
+            html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
             pdf_bytes = await asyncio.to_thread(render_pdf, html)
             actual_pages = count_pdf_pages(pdf_bytes)
 
@@ -479,7 +483,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 resume_content = parse_resume_content(response_text)
                 resume.tailored_content = resume_content
 
-                html = render_resume_html(resume_content, basics, resume.theme)
+                html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)
                 actual_pages = count_pdf_pages(pdf_bytes)
 

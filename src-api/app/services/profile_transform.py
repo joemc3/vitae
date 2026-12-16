@@ -1,5 +1,7 @@
 """Transform DB profile data to the generator's PortfolioData contract."""
 
+from app.services import employers
+
 
 def transform_profile_for_generator(
     profile_data: dict,
@@ -10,6 +12,9 @@ def transform_profile_for_generator(
 ) -> dict:
     """Convert the DB profile schema to the generator's PortfolioData shape."""
     basics = profile_data.get("basics") or {}
+    raw_experience = profile_data.get("experience")
+    # Entries from a model may be anything: what is not a work entry is left out.
+    experience = [e for e in raw_experience if isinstance(e, dict)] if isinstance(raw_experience, list) else []
 
     return {
         "profile": {
@@ -25,9 +30,8 @@ def transform_profile_for_generator(
             "website": basics.get("website"),
             "socialLinks": _build_social_links(basics),
         },
-        "workExperience": [
-            _transform_experience(e) for e in (profile_data.get("experience") or [])
-        ],
+        "workExperience": [_transform_experience(e) for e in experience],
+        "workExperienceGroups": _experience_groups(experience),
         "projects": [
             _transform_project(p) for p in (profile_data.get("projects") or [])
         ],
@@ -69,6 +73,22 @@ def _transform_experience(exp: dict) -> dict:
         "endDate": end_date,
         "responsibilities": exp.get("highlights") or [],
     }
+
+
+def _experience_groups(experience: list[dict]) -> list[dict]:
+    """The positions grouped by employer, in the order to show them.
+
+    employer_group decides the grouping but is never written out: the page cannot print it.
+    """
+    groups = []
+    for indexes in employers.group_indexes(experience):
+        company = employers.heading(experience, indexes)
+        positions = [
+            {**_transform_experience(experience[i]), "showCompany": employers.shows_own_company(experience[i], company)}
+            for i in indexes
+        ]
+        groups.append({"company": company, "positions": positions})
+    return groups
 
 
 def _transform_project(proj: dict) -> dict:

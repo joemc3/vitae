@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 ENQUEUE_ACTION = "Delete it and make it again"
 
 
-def _to_response(resume, job_posting_title: str | None = None) -> ResumeResponse:
+def _to_response(resume, job_posting_title: str | None = None, on_portfolio: bool = False) -> ResumeResponse:
     resume_type = "general" if resume.job_posting_id is None else "targeted"
     return ResumeResponse(
         id=str(resume.id),
@@ -34,6 +34,7 @@ def _to_response(resume, job_posting_title: str | None = None) -> ResumeResponse
         status=resume.status,
         error_message=resume.error_message,
         stale=resume.stale,
+        on_portfolio=on_portfolio,
         job_posting_id=str(resume.job_posting_id) if resume.job_posting_id else None,
         job_posting_title=job_posting_title,
         generated_at=resume.generated_at.isoformat() if resume.generated_at else None,
@@ -134,8 +135,9 @@ async def list_resumes(
         )
         job_titles = {row.id: row.title for row in result.all()}
 
+    offered = await resume_service.portfolio_resume_id(db, user_id)
     return [
-        _to_response(r, job_posting_title=job_titles.get(r.job_posting_id))
+        _to_response(r, job_posting_title=job_titles.get(r.job_posting_id), on_portfolio=r.id == offered)
         for r in resumes
     ]
 
@@ -160,7 +162,8 @@ async def get_resume(
         row = result.first()
         job_title = row.title if row else None
 
-    return _to_response(resume, job_posting_title=job_title)
+    offered = await resume_service.portfolio_resume_id(db, user_id)
+    return _to_response(resume, job_posting_title=job_title, on_portfolio=resume.id == offered)
 
 
 @router.get("/{resume_id}/download")

@@ -5,6 +5,8 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
+from app.services import employers
+
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates" / "resume"
 
 VALID_THEMES = ["plain", "onyx", "coral", "serene", "jade", "quartz"]
@@ -14,6 +16,7 @@ GENERAL_SYSTEM_PROMPT = """You are a professional resume writer. You will receiv
 Guidelines:
 - Write a strong professional summary (2-3 sentences)
 - Convert experience descriptions into concise achievement-oriented bullets
+- Write one experience entry per position, with the company name exactly as given
 - Use strong action verbs and quantify results where possible
 - Prioritize content by impact and relevance
 - Include only the most important items — a resume is not a comprehensive list
@@ -39,6 +42,7 @@ TARGETED_SYSTEM_PROMPT = """You are a professional resume writer specializing in
 Guidelines:
 - Rewrite the summary to address the specific role and company
 - Reorder experience to lead with the most relevant positions
+- Keep one experience entry per position, with the company name exactly as given
 - Rephrase bullets to emphasize skills and achievements matching the job requirements
 - Surface matching skills prominently, de-emphasize irrelevant ones
 - Drop content that isn't relevant to the target role
@@ -50,6 +54,7 @@ Return ONLY valid JSON with the same structure as a general resume. No markdown,
 
 def build_general_prompt(profile_data: dict, page_target: int) -> list[dict]:
     """Build LLM messages for general resume content generation."""
+    profile_data = employers.strip_groups(profile_data)
     user_content = (
         f"## Professional Profile\n\n{json.dumps(profile_data, indent=2)}\n\n"
         f"## Instructions\n\n"
@@ -64,6 +69,7 @@ def build_general_prompt(profile_data: dict, page_target: int) -> list[dict]:
 
 def build_targeted_prompt(profile_data: dict, job_posting: dict, page_target: int) -> list[dict]:
     """Build LLM messages for targeted resume content generation."""
+    profile_data = employers.strip_groups(profile_data)
     user_content = (
         f"## Professional Profile\n\n{json.dumps(profile_data, indent=2)}\n\n"
         f"## Target Job Posting\n\n"
@@ -114,8 +120,35 @@ def parse_resume_content(text: str) -> dict:
         raise ValueError(f"Invalid JSON in LLM response: {e}") from e
 
 
-def render_resume_html(resume_content: dict, basics: dict, theme: str) -> str:
-    """Render resume content to HTML using the specified theme template."""
+def _experience_groups(experience: object, profile_experience: object) -> list[dict]:
+    """The resume's positions grouped by employer, for the template.
+
+    `profile_experience` is the profile the content was made from: the model's entries get
+    its grouping back (employers.with_groups_from), since the model never saw it.
+    """
+    if not isinstance(experience, list):
+        return []
+    entries = employers.with_groups_from(experience, profile_experience) if profile_experience else experience
+    entries = [e for e in entries if isinstance(e, dict)]
+    groups = []
+    for indexes in employers.group_indexes(entries):
+        company = employers.heading(entries, indexes)
+        positions = [
+            {**entries[i], "show_company": employers.shows_own_company(entries[i], company)} for i in indexes
+        ]
+        groups.append({"company": company, "positions": positions})
+    return groups
+
+
+def render_resume_html(
+    resume_content: dict, basics: dict, theme: str, profile_experience: list | None = None
+) -> str:
+    """Render resume content to HTML using the specified theme template.
+
+    Positions at one employer stand under its name; `profile_experience` (the profile's
+    experience list) says which positions the person grouped by hand. employer_group is
+    only read, never printed.
+    """
     if theme not in VALID_THEMES:
         raise ValueError(f"Unknown theme: {theme}. Valid themes: {VALID_THEMES}")
 
@@ -133,11 +166,23 @@ def render_resume_html(resume_content: dict, basics: dict, theme: str) -> str:
     base_css_path = TEMPLATES_DIR / "base.css"
     base_css = base_css_path.read_text() if base_css_path.exists() else ""
 
+    groups = _experience_groups(resume_content.get("experience"), profile_experience)
+
+    # The styles of a company with several positions are added only when there is one.
+    grouped_css = ""
+    if any(len(g["positions"]) > 1 for g in groups):
+        grouped_css = (TEMPLATES_DIR / "grouped.css").read_text()
+        theme_grouped = TEMPLATES_DIR / f"{theme}.grouped.css"
+        if theme_grouped.exists():
+            grouped_css += theme_grouped.read_text()
+
     return template.render(
         basics=basics,
         content=resume_content,
+        experience_groups=groups,
         base_css=base_css,
         theme_css=theme_css,
+        grouped_css=grouped_css,
     )
 
 

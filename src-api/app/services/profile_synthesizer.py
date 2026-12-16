@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.schemas.profile import ProfileData
-from app.services import llm_service, profile_service
+from app.services import employers, llm_service, profile_service
 
 # A profile from a dozen or more documents is a long answer: at typical output
 # speeds it takes well over a minute. LiteLLM's timeout covers the whole call.
@@ -170,13 +170,12 @@ async def synthesize_profile(
         profile_data = parse_profile_response(response_text)
 
     # Save to database
-    profile_dict = profile_data.model_dump(exclude_none=True)
-    profile = await profile_service.update_profile(db, user_id, profile_dict)
-
-    # Store guidance and generation timestamp
-    profile.guidance = guidance
-    profile.generated_at = datetime.now(timezone.utc)
-    await db.commit()
-    await db.refresh(profile)
+    # The data, the guidance and the time are written together, in the transaction that
+    # marks the resumes stale; the first synthesis creates the row.
+    # A new profile starts without hand-made grouping, whatever the model put in.
+    profile_dict = employers.strip_groups(profile_data.model_dump(exclude_none=True))
+    profile = await profile_service.replace_generated(
+        db, user_id, profile_dict, guidance, datetime.now(timezone.utc)
+    )
 
     return profile_data, profile

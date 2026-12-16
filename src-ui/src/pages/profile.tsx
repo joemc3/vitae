@@ -20,21 +20,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Pencil, Check, X, Sparkles, FileText, Loader2 } from 'lucide-react';
+import { ExperienceSection } from '@/components/profile/experience-section';
+import { dateRange, joinParts } from '@/components/profile/format';
 import type { Basics } from '@/types/api';
-
-// Parts that are there, joined; a missing value leaves no separator behind.
-function joinParts(parts: (string | null | undefined)[], separator = ' · '): string {
-  return parts.filter(Boolean).join(separator);
-}
-
-// As the public page has it: an end date goes before "Present".
-function dateRange(
-  start?: string | null,
-  end?: string | null,
-  current?: boolean | null
-): string {
-  return joinParts([start, end || (current ? 'Present' : null)], ' – ');
-}
 
 // An address read from documents by AI: only web addresses become links.
 function ProfileLink({ url }: { url: string }) {
@@ -293,30 +281,7 @@ export default function ProfilePage() {
 
       {/* Experience */}
       {data?.experience && data.experience.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Experience</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {data.experience.map((exp, i) => (
-              <div key={i}>
-                {i > 0 && <Separator className="mb-4" />}
-                <p className="font-medium">{exp.title}</p>
-                <p className="text-sm text-muted-foreground">
-                  {joinParts([exp.company, dateRange(exp.start_date, exp.end_date, exp.current)])}
-                </p>
-                {exp.description && <p className="mt-1 text-sm">{exp.description}</p>}
-                {exp.highlights && exp.highlights.length > 0 && (
-                  <ul className="mt-1 list-inside list-disc text-sm">
-                    {exp.highlights.map((h, j) => (
-                      <li key={j}>{h}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
+        <ExperienceSection experience={data.experience} groups={profile?.experience_groups} />
       )}
 
       {/* Education */}

@@ -6,6 +6,7 @@ export { ExternalLink } from './ExternalLink';
 export { PhotoFrame } from './PhotoFrame';
 export { HeroBanner } from './HeroBanner';
 export { TimelineEntry } from './TimelineEntry';
+export { ExperienceEntry } from './ExperienceEntry';
 export { ContactBar } from './ContactBar';
 export { ProjectCard } from './ProjectCard';
 export { SkillGroup } from './SkillGroup';

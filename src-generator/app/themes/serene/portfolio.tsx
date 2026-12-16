@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { SereneFooter } from './components/SereneFooter';
 import './styles/theme.css';
@@ -52,22 +53,23 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
       <main>
         <Section id="experience" title="Experience" data={data.workExperience} containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-10"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                location={exp.location}
-                highlights={exp.responsibilities}
+                group={group}
+                showLocation
                 titleClassName="text-xl font-heading font-semibold text-[var(--serene-text)] mb-1"
                 subtitleClassName="text-lg text-[var(--serene-text-muted)]"
                 dateClassName="text-[var(--serene-text-muted)] text-sm"
                 highlightClassName="flex items-start text-[var(--serene-text)] leading-relaxed"
                 highlightBullet={<span className="text-[var(--serene-accent)] mr-3 mt-1">&mdash;</span>}
+                companyClassName="text-xl font-heading font-semibold text-[var(--serene-text)] mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l border-[var(--serene-accent)] pl-5"
+                positionTitleClassName="text-lg font-heading font-semibold text-[var(--serene-text)]"
+                ownCompanyClassName="text-[var(--serene-text-muted)] text-sm"
               />
             )}
           />

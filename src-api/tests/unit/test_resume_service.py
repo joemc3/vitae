@@ -10,7 +10,6 @@ from app.services.resume_service import (
     get_resume,
     list_resumes,
     delete_resume,
-    is_resume_stale,
     mark_resumes_stale,
 )
 
@@ -62,22 +61,6 @@ class TestCreateTargetedResume:
         assert added.theme == "coral"
         assert added.page_target == 1
         assert added.status == "queued"
-
-
-class TestIsResumeStale:
-    def test_stale_when_profile_updated_after_generation(self):
-        profile_updated = datetime(2026, 4, 4, 12, 0, tzinfo=timezone.utc)
-        resume_generated = datetime(2026, 4, 4, 10, 0, tzinfo=timezone.utc)
-        assert is_resume_stale(profile_updated, resume_generated) is True
-
-    def test_not_stale_when_generated_after_profile(self):
-        profile_updated = datetime(2026, 4, 4, 10, 0, tzinfo=timezone.utc)
-        resume_generated = datetime(2026, 4, 4, 12, 0, tzinfo=timezone.utc)
-        assert is_resume_stale(profile_updated, resume_generated) is False
-
-    def test_stale_when_never_generated(self):
-        profile_updated = datetime(2026, 4, 4, 12, 0, tzinfo=timezone.utc)
-        assert is_resume_stale(profile_updated, None) is True
 
 
 class TestDeleteResume:

@@ -1,5 +1,5 @@
+import asyncio
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.resume import Resume
+from app.models.site import Site
 
 # A general resume's PDF is kept in this folder under the user's, a targeted one beside
 # it. The row alone cannot say which is which: deleting a targeted resume's job posting
@@ -38,23 +39,53 @@ async def newest_general_resume(db: AsyncSession, user_id: uuid.UUID) -> Resume 
     return result.scalar_one_or_none()
 
 
+# How every theme writes the download link: a relative address, so it works under any base path.
+RESUME_LINK = 'href="resume.pdf"'
+
+
+def _page_links_to_resume(folder: Path) -> bool:
+    """Whether the generated portfolio page has the download link and its PDF is published."""
+    try:
+        if not (folder / "resume.pdf").is_file():
+            return False
+        return RESUME_LINK in (folder / "index.html").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+async def portfolio_resume_id(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID | None:
+    """The resume whose PDF visitors can download from the person's portfolio, if any.
+
+    It is the one the publisher picks (newest_general_resume), its PDF is published in the
+    portfolio's folder, and the page that was generated really links to it: a portfolio
+    made before any resume existed has no link until it is generated again.
+    """
+    output_path = (
+        await db.execute(
+            select(Site.output_path).where(
+                Site.user_id == user_id, Site.type == "portfolio", Site.generated_at.is_not(None)
+            )
+        )
+    ).scalar_one_or_none()
+    if output_path is None:
+        return None
+    resume = await newest_general_resume(db, user_id)
+    if resume is None:
+        return None
+    folder = Path(settings.output_dir) / output_path
+    return resume.id if await asyncio.to_thread(_page_links_to_resume, folder) else None
+
+
 async def has_public_resume(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """Whether the portfolio links to a resume: one is published and it is current.
+    """Whether the portfolio links to a resume: one is published.
 
     The publisher (app.services.public_files) puts the same row's PDF on the site, so the
-    link is never dead.
+    link is never dead. A resume older than the profile still counts: its PDF is public at
+    its address either way, and dropping the link after every small correction would
+    punish editing. `stale` is for the person, on the Resumes page.
     """
     resume = await newest_general_resume(db, user_id)
-    return resume is not None and not resume.stale and Path(resume.file_path).is_file()
-
-
-def is_resume_stale(
-    profile_updated_at: datetime, resume_generated_at: datetime | None
-) -> bool:
-    """Check if a resume is out of date relative to the profile."""
-    if resume_generated_at is None:
-        return True
-    return profile_updated_at > resume_generated_at
+    return resume is not None and Path(resume.file_path).is_file()
 
 
 async def create_general_resume(
@@ -142,9 +173,14 @@ async def delete_resume(
 
 
 async def mark_resumes_stale(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Mark all resumes for a user as stale."""
+    """Mark a user's resumes as made before the latest profile change.
+
+    Part of the caller's transaction (profile_service.write_profile). A resume still
+    waiting in the queue is left alone: it will read the new profile. The worker clears
+    the mark when it starts on a resume, so a change made while it works marks it again.
+    """
     await db.execute(
         update(Resume)
-        .where(Resume.user_id == user_id, Resume.stale.is_(False))
+        .where(Resume.user_id == user_id, Resume.stale.is_(False), Resume.status != "queued")
         .values(stale=True)
     )

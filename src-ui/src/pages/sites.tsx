@@ -7,6 +7,7 @@ import {
   useDeleteSite,
 } from '@/hooks/use-sites';
 import { useJobPostings } from '@/hooks/use-job-postings';
+import { useResumes } from '@/hooks/use-resumes';
 import { ThemeGallery } from '@/components/ThemeGallery';
 import { PreviewModal } from '@/components/PreviewModal';
 import { Button } from '@/components/ui/button';
@@ -80,9 +81,11 @@ function formatDate(iso: string | null): string {
 }
 
 function errorText(err: unknown): string {
-  const detail =
-    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-  if (detail.toLowerCase().includes('username')) {
+  const response = (err as { response?: { status?: number; data?: { detail?: string } } })?.response;
+  const detail = response?.data?.detail || '';
+  // The 409 for an address that is another portfolio's is a sentence of its own, with a link to
+  // Settings below; it mentions the username too, so it must not get the text for none set.
+  if (response?.status !== 409 && detail.toLowerCase().includes('username')) {
     return 'You need to set a username in Settings before generating sites.';
   }
   return detail || 'Generation failed';
@@ -95,6 +98,9 @@ const PREVIEW_WORKS: boolean = false;
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
+  // Only for a line in the portfolio dialog: a list that cannot be loaded changes nothing else.
+  const { data: resumes } = useResumes();
+  const offeredResumeIsOld = !!resumes?.some((r) => r.on_portfolio && r.stale && r.status === 'ready');
   const genPortfolio = useGeneratePortfolio();
   const genTargeted = useGenerateTargeted();
   const retryMut = useRetrySite();
@@ -321,6 +327,16 @@ export default function SitesPage() {
               </DialogTitle>
               <DialogDescription>Choose a theme.</DialogDescription>
             </DialogHeader>
+            {offeredResumeIsOld && (
+              <p className="text-sm text-muted-foreground">
+                The resume your portfolio offers is older than your profile. Visitors keep getting it
+                until you make a new general one under{' '}
+                <Link to="/app/resumes" className="underline">
+                  Resumes
+                </Link>
+                .
+              </p>
+            )}
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
             <DialogFooter>
               {PREVIEW_WORKS && (
