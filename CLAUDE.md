@@ -148,7 +148,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
 - `GET /api/auth/username` — Read the username, or `null` when none is set (JWT required; read from the database, unlike `/me`, which answers from the token alone)
-- `PUT /api/auth/username` — Set/update username (JWT required)
+- `PUT /api/auth/username` — Set/update username (JWT required; 409 when somebody has the name, or has a portfolio at that address: a portfolio keeps the address it was first made with)
 - `POST /api/job-postings` — Create/save job posting (JWT required)
 - `POST /api/job-postings/from-url` — Scrape URL, LLM extract, return draft (JWT required)
 - `POST /api/job-postings/from-text` — Parse pasted text, LLM extract, return draft (JWT required)
@@ -197,7 +197,7 @@ uv run alembic revision --autogenerate -m "description"
 2. Password hashed with bcrypt and stored in PostgreSQL
 3. User logs in via `POST /api/auth/login`
 4. Server returns JWT token (24-hour expiration)
-5. Frontend stores token in localStorage
+5. Frontend stores token in localStorage and loads a new page: signing in and out both go through `changePerson` (`src-ui/src/services/api.ts`), and a page sends requests only for the person it was opened for, so an old page's uploads and answers never reach the next person
 6. Protected endpoints require `Authorization: Bearer <token>` header
 7. `get_current_user` dependency validates JWT on each request
 

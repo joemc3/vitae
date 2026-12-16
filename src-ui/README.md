@@ -38,7 +38,7 @@ The Vite dev server proxies `/api/*` to `http://localhost:8000` (see `vite.confi
 
 ## Routing
 
-All authenticated routes are nested under `/app` behind a `ProtectedRoute` guard that reads the JWT from the `AuthContext`.
+All authenticated routes are nested under `/app` behind a `ProtectedRoute` guard that reads the JWT from the `AuthContext`. A profile being synthesized is kept above the pages (`contexts/synthesis-context.tsx`), so it survives moving between them.
 
 | Route | Page |
 |---|---|
@@ -50,7 +50,7 @@ All authenticated routes are nested under `/app` behind a `ProtectedRoute` guard
 | `/app/job-postings` | List saved job postings |
 | `/app/job-postings/new` | Create via URL scrape, paste, or manual entry |
 | `/app/job-postings/:id` | Edit saved posting |
-| `/app/sites` | Portfolio + targeted site generation, previews, list |
+| `/app/sites` | Portfolio + targeted site generation, list |
 | `/app/resumes` | Generate and download general + targeted resume PDFs |
 | `/app/settings` | LLM provider keys, model selection, test connection |
 

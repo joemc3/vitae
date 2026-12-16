@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
+import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { AppLayout } from '@/layouts/app-layout';
 import LoginPage from '@/pages/login';
 import RegisterPage from '@/pages/register';
@@ -39,7 +40,9 @@ export default function App() {
         path="/app"
         element={
           <ProtectedRoute>
-            <AppLayout />
+            <SynthesisProvider>
+              <AppLayout />
+            </SynthesisProvider>
           </ProtectedRoute>
         }
       >

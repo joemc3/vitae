@@ -1,5 +1,4 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import type { UserResponse } from '@/types/api';
 import * as api from '@/services/api';
 
@@ -12,10 +11,12 @@ interface AuthContextValue {
   logout: () => Promise<void>;
 }
 
+// After signing in or out the browser loads a new page; what waits for it never goes on.
+const newPage = () => new Promise<never>(() => {});
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const queryClient = useQueryClient();
   const [user, setUser] = useState<UserResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -29,7 +30,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await api.getMe();
       setUser(me);
     } catch {
-      localStorage.removeItem('authToken');
+      api.changePerson(null);
       setUser(null);
     } finally {
       setIsLoading(false);
@@ -42,27 +43,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (email: string, password: string) => {
     const res = await api.login({ email, password });
-    localStorage.setItem('authToken', res.access_token);
-    const me = await api.getMe();
-    setUser(me);
+    api.changePerson(res.access_token);
+    await newPage();
   };
 
   const register = async (email: string, password: string) => {
     const res = await api.register({ email, password });
-    localStorage.setItem('authToken', res.access_token);
-    const me = await api.getMe();
-    setUser(me);
+    api.changePerson(res.access_token);
+    await newPage();
   };
 
   const logout = async () => {
     try {
       await api.logout();
-    } finally {
-      localStorage.removeItem('authToken');
-      // The next person to sign in on this tab must not see this one's cached answers.
-      queryClient.clear();
-      setUser(null);
+    } catch {
+      // The server keeps nothing about a sign-in: without the token the person is signed out.
     }
+    api.changePerson(null);
+    await newPage();
   };
 
   return (

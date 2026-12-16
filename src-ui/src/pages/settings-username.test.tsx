@@ -104,6 +104,18 @@ describe('Settings, Username', () => {
     expect(box().value).toBe('jane');
   });
 
+  it('asks again after a failed save, whose name may have been saved all the same', async () => {
+    getUsername.mockResolvedValueOnce({ username: null });
+    setUsername.mockRejectedValue(new Error('Network Error'));
+    const { client } = renderPage();
+    await flush();
+    getUsername.mockResolvedValue({ username: 'jane' });
+    fireEvent.change(box(), { target: { value: 'jane' } });
+    fireEvent.click(save());
+    await flush();
+    expect(client.getQueryData(['username'])).toEqual({ username: 'jane' });
+  });
+
   it('keeps what is typed while an earlier name is being saved', async () => {
     getUsername.mockResolvedValue({ username: null });
     let saved!: (answer: { username: string }) => void;

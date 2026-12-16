@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import auth_service, get_current_user
+from app.models.site import Site
 from app.models.user import User
 from app.schemas.auth import (
     LoginRequest,
@@ -102,6 +103,14 @@ async def set_username(
     result = await db.execute(select(User).where(User.username == request.username))
     existing = result.scalar_one_or_none()
     if existing and str(existing.id) != current_user["id"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already taken")
+
+    # A portfolio keeps the address it was first made with, also after its owner took another
+    # name. Nobody else can have that name: their own portfolio would need the same address.
+    result = await db.execute(
+        select(Site.id).where(Site.slug == request.username, Site.user_id != uuid.UUID(current_user["id"]))
+    )
+    if result.first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already taken")
 
     result = await db.execute(select(User).where(User.id == uuid.UUID(current_user["id"])))

@@ -26,6 +26,11 @@ export function useDocument(id: string) {
 // older than these rows.
 async function showDocuments(queryClient: QueryClient, rows: DocumentResponse[]) {
   await queryClient.cancelQueries({ queryKey: ['documents'], exact: true });
+  if (!queryClient.getQueryData(['documents'])) {
+    // No list yet: the new rows alone would look like the whole of it. Ask anew instead.
+    void queryClient.invalidateQueries({ queryKey: ['documents'], exact: true });
+    return;
+  }
   queryClient.setQueryData<DocumentResponse[]>(['documents'], (old) => {
     let list = old ?? [];
     for (const row of rows) {

@@ -1,4 +1,4 @@
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
 import { useTheme } from '@/hooks/use-theme';
 import { Button } from '@/components/ui/button';
@@ -44,12 +44,6 @@ function ThemeToggle() {
 
 function SidebarNav() {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
-
-  const handleLogout = async () => {
-    await logout();
-    navigate('/login');
-  };
 
   return (
     <div className="flex h-full w-64 flex-col border-r bg-card">
@@ -83,7 +77,7 @@ function SidebarNav() {
           </span>
           <div className="flex items-center gap-1">
             <ThemeToggle />
-            <Button variant="ghost" size="icon" onClick={handleLogout} title="Log out">
+            <Button variant="ghost" size="icon" onClick={() => void logout()} title="Log out">
               <LogOut className="h-4 w-4" />
             </Button>
           </div>

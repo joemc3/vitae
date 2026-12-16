@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import axios, { AxiosError, type AxiosAdapter } from 'axios';
+
+// One page, one person: whatever an old page still does must not happen in the next one's name.
+const A = 'token-of-a';
+const B = 'token-of-b';
+let stored: string | null;
+let sent: string[];
+let refuse = false;
+const replace = vi.fn();
+const reload = vi.fn();
+
+async function freshPage() {
+  vi.resetModules();
+  const adapter: AxiosAdapter = async (config) => {
+    sent.push(`${config.url} ${config.headers.Authorization ?? 'nobody'}`);
+    const response = { data: [], status: refuse ? 401 : 200, statusText: '', headers: {}, config };
+    if (refuse) throw new AxiosError('refused', undefined, config, null, response);
+    return response;
+  };
+  axios.defaults.adapter = adapter;
+  return import('@/services/api');
+}
+
+beforeEach(() => {
+  stored = A;
+  sent = [];
+  refuse = false;
+  replace.mockReset();
+  reload.mockReset();
+  vi.stubGlobal('localStorage', {
+    getItem: () => stored,
+    setItem: (_: string, value: string) => (stored = value),
+    removeItem: () => (stored = null),
+  });
+  vi.stubGlobal('window', { location: { replace, reload }, addEventListener: () => {} });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it('sends nothing more from a page whose person signed out, and opens a new page', async () => {
+  const api = await freshPage();
+  await api.getSites();
+  api.changePerson(null);
+  expect(replace).toHaveBeenCalledWith('/login');
+  // The rest of a batch, while the browser is still on its way; and after the next sign-in.
+  await expect(api.uploadDocuments([])).rejects.toThrow();
+  stored = B;
+  await expect(api.uploadDocuments([])).rejects.toThrow();
+  expect(() => api.synthesizeProfile({ provider: 'x' }, () => {}, () => {})).toThrow();
+  expect(sent).toEqual([`/api/sites Bearer ${A}`]);
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it('starts again when another tab has signed somebody else in', async () => {
+  const api = await freshPage();
+  await api.getSites();
+  stored = B;
+  await expect(api.getSites()).rejects.toThrow();
+  expect(sent).toEqual([`/api/sites Bearer ${A}`]);
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it('opens the app as the person who signed in', async () => {
+  stored = null;
+  const api = await freshPage();
+  api.changePerson(B);
+  expect(stored).toBe(B);
+  expect(replace).toHaveBeenCalledWith('/app');
+});
+
+it('signs out on a 401, but not for a wrong password', async () => {
+  refuse = true;
+  stored = null;
+  let api = await freshPage();
+  await expect(api.login({ email: 'jane@example.com', password: 'x' })).rejects.toThrow();
+  expect(replace).not.toHaveBeenCalled();
+
+  stored = A;
+  api = await freshPage();
+  await expect(api.getSites()).rejects.toThrow();
+  expect(stored).toBeNull();
+  expect(replace).toHaveBeenCalledWith('/login');
+});

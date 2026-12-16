@@ -58,6 +58,8 @@ function UsernameSection() {
       // Anything typed while this was being saved stays in the box.
       setTyped((now) => (now === username ? null : now));
     } catch (err) {
+      // The answer may have been lost after the name was saved: ask what is saved now.
+      void queryClient.invalidateQueries({ queryKey: USERNAME_KEY });
       setError(
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
           'Failed to set username'

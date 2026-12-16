@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,8 +14,7 @@ export default function RegisterPage() {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const { register } = useAuth();
-  const navigate = useNavigate();
+  const { register, isAuthenticated } = useAuth();
   const { enabled: registrationEnabled, isLoading: configLoading } = useRegistrationEnabled();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -34,7 +33,6 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       await register(email, password);
-      navigate('/app');
     } catch (err) {
       setError(
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
@@ -44,6 +42,10 @@ export default function RegisterPage() {
       setLoading(false);
     }
   };
+
+  if (isAuthenticated) {
+    return <Navigate to="/app" replace />;
+  }
 
   if (configLoading) {
     return (

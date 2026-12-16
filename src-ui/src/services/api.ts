@@ -42,8 +42,38 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+// A page speaks for one person: the one whose token was there at its first request. Signing in
+// or out loads a new page, so nothing the old one still does (a batch of uploads, a late
+// answer, its cached data) can reach the next person.
+let pageToken: string | null | undefined;
+let leaving = false;
+
+export function changePerson(token: string | null) {
+  leaving = true;
+  if (token) localStorage.setItem('authToken', token);
+  else localStorage.removeItem('authToken');
+  window.location.replace(token ? '/app' : '/login');
+}
+
+function tokenOfThisPage(): string | null {
+  const stored = localStorage.getItem('authToken');
+  if (pageToken === undefined) pageToken = stored;
+  if (leaving || stored !== pageToken) {
+    // Another tab signed in or out: start again as whoever is signed in now.
+    if (!leaving) window.location.reload();
+    leaving = true;
+    throw new axios.CanceledError('Someone else signed in or out');
+  }
+  return stored;
+}
+
+// Back can bring a whole old page out of the browser's memory, with what it showed.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && localStorage.getItem('authToken') !== pageToken) window.location.reload();
+});
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('authToken');
+  const token = tokenOfThisPage();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -53,9 +83,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('authToken');
-      window.location.href = '/login';
+    // A wrong password is a 401 too, and its message belongs on the page that is open.
+    if (error.response?.status === 401 && error.config?.url !== '/api/auth/login') {
+      changePerson(null);
     }
     return Promise.reject(error);
   }
@@ -158,7 +188,7 @@ export function synthesizeProfile(
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   onError: (error: string) => void
 ): () => void {
-  const token = localStorage.getItem('authToken');
+  const token = tokenOfThisPage();
   const baseUrl = import.meta.env.VITE_API_URL || '';
   const url = `${baseUrl}/api/profile/synthesize`;
 

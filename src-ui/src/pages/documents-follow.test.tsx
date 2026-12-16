@@ -18,7 +18,7 @@ vi.mock('@/services/api', () => ({
 
 const getDocuments = vi.mocked(api.getDocuments);
 const uploadDocuments = vi.mocked(api.uploadDocuments);
-const NO_TEXT = /No text was found in this file/;
+const NO_TEXT = /No text could be read from this file/;
 
 function doc(status: string, over: Partial<DocumentResponse> = {}): DocumentResponse {
   return {
@@ -103,16 +103,39 @@ describe('Documents list after an upload', () => {
     await followToCompleted();
   });
 
-  it('keeps the new row when the list answer already on its way arrives late', async () => {
+  it('keeps the new row when a list answer from before the upload arrives after it', async () => {
+    getDocuments.mockResolvedValueOnce([doc('processing', { id: 'old', filename: 'old.pdf' })]);
+    const { container } = renderPage();
+    await pass(0);
     let late!: (rows: DocumentResponse[]) => void;
     getDocuments.mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));
+    await pass(POLL); // the poll that is on its way
+    uploadDocuments
+      .mockResolvedValueOnce([doc('processing')])
+      .mockImplementationOnce(() => new Promise(() => {})); // the batch goes on
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'resume.pdf'), new File(['x'], 'two.pdf')] } });
+    await pass(0);
+    expect(screen.getByText('resume.pdf')).toBeInTheDocument();
+    getDocuments.mockImplementation(hangs);
+    await act(async () => late([doc('processing', { id: 'old', filename: 'old.pdf' })]));
+    await pass(100);
+    expect(screen.getByText('resume.pdf')).toBeInTheDocument();
+  });
+
+  it('does not show the new rows as the whole list while the first list is still loading', async () => {
+    getDocuments.mockImplementationOnce(() => new Promise(() => {}));
     const { container } = renderPage();
     await pass(0);
     uploadDocuments.mockResolvedValue([doc('processing')]);
-    getDocuments.mockRejectedValue(new Error('Network Error'));
+    let answer!: (rows: DocumentResponse[]) => void;
+    getDocuments.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
     await upload(container);
-    await act(async () => late([]));
-    expect(screen.getByText('processing')).toBeInTheDocument();
+    expect(screen.queryByText('resume.pdf')).toBeNull();
+    await act(async () => answer([doc('processing'), doc('completed', { id: 'old', filename: 'old.pdf' })]));
+    await pass(0);
+    expect(screen.getByText('resume.pdf')).toBeInTheDocument();
+    expect(screen.getByText('old.pdf')).toBeInTheDocument();
   });
 
   it('shows each file as its own upload answers, before the batch ends', async () => {
@@ -181,5 +204,16 @@ describe('Documents row notes', () => {
     expect(screen.getAllByText('The file is password protected.')).toHaveLength(1);
     fireEvent.click(screen.getByText('resume.pdf'));
     expect(screen.getAllByText('The file is password protected.')).toHaveLength(1);
+  });
+
+  it('says when a document could not be deleted', async () => {
+    getDocuments.mockResolvedValue([doc('completed')]);
+    vi.mocked(api.deleteDocument).mockRejectedValue(new Error('500'));
+    const { container } = renderPage();
+    await pass(0);
+    fireEvent.click(container.querySelector('svg.lucide-trash-2, svg.lucide-trash2')!.closest('button')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await pass(0);
+    expect(screen.getByText(/could not be deleted/)).toBeInTheDocument();
   });
 });

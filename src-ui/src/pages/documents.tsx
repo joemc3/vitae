@@ -51,7 +51,7 @@ function formatDate(iso: string): string {
 function rowNote(doc: DocumentResponse): string | null {
   if (doc.status === 'failed') return doc.error_message || null;
   if (doc.status === 'completed' && !doc.parsed_text?.trim()) {
-    return 'No text was found in this file, so nothing from it can reach your profile.';
+    return 'No text could be read from this file, so nothing from it can reach your profile.';
   }
   return null;
 }
@@ -166,6 +166,12 @@ export default function DocumentsPage() {
           </p>
         )}
       </div>
+
+      {deleteMut.isError && (
+        <Alert variant="destructive">
+          <AlertDescription>The document could not be deleted. Try again.</AlertDescription>
+        </Alert>
+      )}
 
       {/* Error state */}
       {error && (

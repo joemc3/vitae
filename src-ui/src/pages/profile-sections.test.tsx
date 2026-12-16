@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SynthesisProvider } from '@/contexts/synthesis-context';
 import ProfilePage from '@/pages/profile';
 import type { ProfileData } from '@/types/api';
 
@@ -116,7 +117,9 @@ function renderPage(data: ProfileData) {
   profile = { data, photo_path: null };
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfilePage />
+      <SynthesisProvider>
+        <ProfilePage />
+      </SynthesisProvider>
     </QueryClientProvider>
   );
 }
