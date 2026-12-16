@@ -26,3 +26,11 @@ it('asks for the document list with a 10 second limit', async () => {
   await (await client()).getDocuments();
   expect(seen).toEqual([10_000]);
 });
+
+it('asks for the profile with a 10 second limit and saves a section with a 20 second one', async () => {
+  seen.length = 0;
+  const api = await client();
+  await api.getProfile();
+  await api.saveProfileSection('basics', {}, {});
+  expect(seen).toEqual([10_000, 20_000]);
+});

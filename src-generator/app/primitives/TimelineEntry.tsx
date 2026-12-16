@@ -3,7 +3,7 @@ import { DateRange } from './DateRange';
 
 interface TimelineEntryProps {
   title: string;
-  subtitle: string;
+  subtitle?: string;
   startDate?: string;
   endDate?: string;
   location?: string;
@@ -34,12 +34,18 @@ export function TimelineEntry({
   highlightClassName,
   highlightBullet = '▹',
 }: TimelineEntryProps) {
+  // An entry saved with only one of the two (a company without a title, an institution
+  // without a degree, or the other way round) shows it as the heading, not an empty one.
+  const heading = title || subtitle;
+  const sub = title ? subtitle : '';
   return (
     <div className={className}>
-      <div>
-        <h3 className={titleClassName}>{title}</h3>
-        <p className={subtitleClassName}>{subtitle}</p>
-      </div>
+      {heading && (
+        <div>
+          <h3 className={titleClassName}>{heading}</h3>
+          {sub && <p className={subtitleClassName}>{sub}</p>}
+        </div>
+      )}
       <div>
         <DateRange startDate={startDate} endDate={endDate} className={dateClassName} />
         {location && <p className={dateClassName}>{location}</p>}

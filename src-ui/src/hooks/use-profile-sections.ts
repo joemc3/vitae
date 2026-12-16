@@ -1,46 +1,66 @@
-import { useRef } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import * as api from '@/services/api';
-import type { ProfileListSection } from '@/services/api';
+import type { ProfileResponse } from '@/types/api';
 import { profileChanged } from '@/lib/profile-changed';
 
-export function useSaveSection<T>(section: ProfileListSection | 'basics') {
+export type SaveResult =
+  | { kind: 'ok'; profile: ProfileResponse }
+  /** 422: something typed is refused; nothing written. */
+  | { kind: 'invalid'; detail: unknown }
+  /** 409: the section was changed somewhere else; nothing written. */
+  | { kind: 'conflict'; detail: string }
+  /** No answer, or a server error (a proxy's 502 or 504 too): whether it was saved is not known. */
+  | { kind: 'unknown' }
+  /** Any other refusal. */
+  | { kind: 'other'; message: string };
+
+const RELOAD_MS = 10_000;
+
+const CONFLICT = 'This section was changed somewhere else since you opened it. Nothing was saved.';
+
+/** One way to save any section, and to look at what is stored afterwards. Never waits long. */
+export function useSaveSection() {
   const queryClient = useQueryClient();
-  // Whether the reload after the last failed save worked. Read when the failure is worded.
-  const reloaded = useRef(false);
-  const mutation = useMutation({
-    mutationFn: ({ base, value }: { base: T; value: T }) =>
-      api.saveProfileSection(section, base, value),
-    onSuccess: (profile) => {
-      queryClient.setQueryData(['profile'], profile);
-      profileChanged(queryClient);
-    },
-    // Refused (409) or not answered: what the page shows may be old, so it is fetched again.
-    // The save stays pending until that has ended, so no action is taken on a list about to change.
-    onError: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['profile'] });
-      // Only fresh data takes this mark away: not a reload that failed, nor one put off
-      // because the browser is offline (neither rejects).
-      reloaded.current = queryClient.getQueryState(['profile'])?.isInvalidated === false;
-    },
-  });
 
-  /** What to tell the person about a save that failed, true to whether the reload worked. */
-  const failureText = (err: unknown): string => {
-    const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
-    const now = reloaded.current;
-    if (!response) {
-      return now
-        ? 'The change was not confirmed: the server did not answer. The profile was loaded again, so what you see is what is stored.'
-        : 'It is not known whether the change was saved. Reload this page when the server answers.';
+  const save = useCallback(
+    async (section: api.ProfileListSection | 'basics', base: unknown, value: unknown): Promise<SaveResult> => {
+      try {
+        const profile = await api.saveProfileSection(section, base, value);
+        queryClient.setQueryData(['profile'], profile);
+        profileChanged(queryClient);
+        return { kind: 'ok', profile };
+      } catch (err) {
+        const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
+        const status = response?.status;
+        const detail = response?.data?.detail;
+        if (!response || (status ?? 0) >= 500) return { kind: 'unknown' };
+        if (status === 422) return { kind: 'invalid', detail };
+        if (status === 409) return { kind: 'conflict', detail: typeof detail === 'string' ? detail : CONFLICT };
+        return { kind: 'other', message: typeof detail === 'string' ? detail : 'The change could not be saved.' };
+      }
+    },
+    [queryClient]
+  );
+
+  /** The stored profile, or null when it could not be loaded in about 10 s. Puts it on the page. */
+  const reload = useCallback(async (): Promise<ProfileResponse | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const profile = await Promise.race([
+        api.getProfile(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), RELOAD_MS);
+        }),
+      ]);
+      if (profile) queryClient.setQueryData(['profile'], profile);
+      return profile;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
-    const detail = response.data?.detail;
-    if (typeof detail !== 'string') return 'The change could not be saved.';
-    if (response.status !== 409) return detail;
-    return now
-      ? `${detail} The profile was loaded again, so what you see is what is stored.`
-      : `${detail} Reload this page to see what is stored now.`;
-  };
+  }, [queryClient]);
 
-  return Object.assign(mutation, { failureText });
+  return { save, reload };
 }

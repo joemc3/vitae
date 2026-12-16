@@ -11,9 +11,9 @@ interface SkillGroupProps {
 export function SkillGroup({ skill, className, categoryClassName, itemClassName }: SkillGroupProps) {
   return (
     <div className={className}>
-      <h3 className={categoryClassName}>{skill.category}</h3>
+      {skill.category && <h3 className={categoryClassName}>{skill.category}</h3>}
       <div>
-        {skill.items.map((item, idx) => (
+        {(skill.items ?? []).map((item, idx) => (
           <span key={idx} className={itemClassName}>{item}</span>
         ))}
       </div>

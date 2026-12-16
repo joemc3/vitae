@@ -14,25 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import get_current_user
-from pydantic import TypeAdapter, ValidationError
-
 from app.schemas.profile import (
-    Award,
-    Basics,
-    Certification,
-    Education,
-    Experience,
-    LanguageSkill,
     ProfileData,
     ProfileResponse,
-    Project,
-    Publication,
     SectionUpdate,
-    Skill,
     SynthesizeRequest,
-    Volunteer,
 )
-from app.services import profile_service
+from app.services import profile_service, section_rules
 from app.services.employers import group_indexes
 from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
 from app.services.photo_service import delete_photo, resize_photo, save_photo, validate_photo
@@ -103,32 +91,6 @@ SectionName = Literal[
     "projects", "publications", "awards", "volunteer", "languages",
 ]
 
-SECTION_TYPES: dict[str, TypeAdapter] = {
-    "basics": TypeAdapter(Basics),
-    "skills": TypeAdapter(list[Skill]),
-    "experience": TypeAdapter(list[Experience]),
-    "education": TypeAdapter(list[Education]),
-    "certifications": TypeAdapter(list[Certification]),
-    "projects": TypeAdapter(list[Project]),
-    "publications": TypeAdapter(list[Publication]),
-    "awards": TypeAdapter(list[Award]),
-    "volunteer": TypeAdapter(list[Volunteer]),
-    "languages": TypeAdapter(list[LanguageSkill]),
-}
-
-
-def _checked_section(section: str, raw: object) -> object:
-    """A section as it is stored: validated, without empty fields. Null is the empty section."""
-    adapter = SECTION_TYPES[section]
-    if raw is None:
-        raw = {} if section in profile_service.DICT_SECTIONS else []
-    try:
-        return adapter.dump_python(adapter.validate_python(raw), exclude_none=True, mode="json")
-    except ValidationError as e:
-        # Fields and reasons only: the input is the person's own text.
-        problems = [{"loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors(include_input=False, include_url=False)]
-        raise HTTPException(status_code=422, detail=problems)
-
 
 @router.put("/sections/{section}", response_model=ProfileResponse)
 async def save_section_endpoint(
@@ -139,10 +101,11 @@ async def save_section_endpoint(
 ):
     """Save one section, if it is still as the page opened it. Other sections are never touched."""
     user_id = uuid.UUID(current_user["id"])
-    base = _checked_section(section, body.base)
-    value = _checked_section(section, body.value)
     try:
-        profile = await profile_service.save_section(db, user_id, section, base, value)
+        profile = await profile_service.save_section(db, user_id, section, body.base, body.value)
+    except section_rules.SectionRefused as refused:
+        # Places and sentences only: what was typed is not sent back, and not logged.
+        raise HTTPException(status_code=422, detail=refused.problems)
     except profile_service.ProfileMissing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No profile exists")
     except profile_service.SectionConflict:

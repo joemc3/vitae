@@ -65,16 +65,18 @@ export function ExperienceEntry({
 
   return (
     <div className={className}>
-      <h3 className={companyClassName}>{group.company}</h3>
+      {group.company && <h3 className={companyClassName}>{group.company}</h3>}
       <div className={positionsClassName}>
         {group.positions.map((position, idx) => (
           <div key={idx} className={positionClassName}>
-            <div>
-              <h4 className={positionTitleClassName}>{position.title}</h4>
-              {position.showCompany && position.company && (
-                <p className={ownCompanyClassName ?? subtitleClassName}>{position.company}</p>
-              )}
-            </div>
+            {(position.title || (position.showCompany && position.company)) && (
+              <div>
+                {position.title && <h4 className={positionTitleClassName}>{position.title}</h4>}
+                {position.showCompany && position.company && (
+                  <p className={ownCompanyClassName ?? subtitleClassName}>{position.company}</p>
+                )}
+              </div>
+            )}
             <div>
               <DateRange startDate={position.startDate} endDate={position.endDate} className={dateClassName} />
               {showLocation && position.location && <p className={dateClassName}>{position.location}</p>}

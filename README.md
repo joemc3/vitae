@@ -14,7 +14,7 @@ Vitae uses a **document repository model**: you upload many documents over time 
 
 **Public sites** are served separately from the admin app — no login prompt, no nav bar, just gorgeous content at a clean URL.
 
-**Admin app** is where you manage your document repository, run AI synthesis, and kick off site and resume generation.
+**Admin app** is where you manage your document repository, run AI synthesis, edit every section of the resulting profile by hand, and kick off site and resume generation.
 
 ## Tech Stack
 

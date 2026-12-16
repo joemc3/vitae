@@ -1,0 +1,247 @@
+{
+  "profile": {
+    "fullName": "Alex Sample",
+    "title": "",
+    "summary": null,
+    "photo": null,
+    "location": null
+  },
+  "contact": {
+    "email": null,
+    "phone": null,
+    "website": null,
+    "socialLinks": []
+  },
+  "workExperience": [
+    {
+      "company": "OnlyCo",
+      "location": null,
+      "title": "",
+      "startDate": "",
+      "endDate": "",
+      "responsibilities": []
+    },
+    {
+      "company": "",
+      "location": null,
+      "title": "Only Title",
+      "startDate": "",
+      "endDate": "",
+      "responsibilities": []
+    },
+    {
+      "company": "Dated Co",
+      "location": null,
+      "title": "Engineer",
+      "startDate": "2020",
+      "endDate": "",
+      "responsibilities": []
+    },
+    {
+      "company": "",
+      "location": null,
+      "title": "Consultant",
+      "startDate": "",
+      "endDate": "",
+      "responsibilities": []
+    },
+    {
+      "company": "",
+      "location": null,
+      "title": "Advisor",
+      "startDate": "",
+      "endDate": "",
+      "responsibilities": []
+    }
+  ],
+  "workExperienceGroups": [
+    {
+      "company": "OnlyCo",
+      "positions": [
+        {
+          "company": "OnlyCo",
+          "location": null,
+          "title": "",
+          "startDate": "",
+          "endDate": "",
+          "responsibilities": [],
+          "showCompany": false
+        }
+      ]
+    },
+    {
+      "company": "",
+      "positions": [
+        {
+          "company": "",
+          "location": null,
+          "title": "Only Title",
+          "startDate": "",
+          "endDate": "",
+          "responsibilities": [],
+          "showCompany": false
+        }
+      ]
+    },
+    {
+      "company": "Dated Co",
+      "positions": [
+        {
+          "company": "Dated Co",
+          "location": null,
+          "title": "Engineer",
+          "startDate": "2020",
+          "endDate": "",
+          "responsibilities": [],
+          "showCompany": false
+        }
+      ]
+    },
+    {
+      "company": "",
+      "positions": [
+        {
+          "company": "",
+          "location": null,
+          "title": "Consultant",
+          "startDate": "",
+          "endDate": "",
+          "responsibilities": [],
+          "showCompany": false
+        },
+        {
+          "company": "",
+          "location": null,
+          "title": "Advisor",
+          "startDate": "",
+          "endDate": "",
+          "responsibilities": [],
+          "showCompany": false
+        }
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "Proj only",
+      "description": "",
+      "role": null,
+      "technologies": [],
+      "outcomes": [],
+      "url": null
+    },
+    {
+      "name": "Proj role",
+      "description": "",
+      "role": "Author",
+      "technologies": [],
+      "outcomes": [],
+      "url": null
+    }
+  ],
+  "education": [
+    {
+      "institution": "Only Uni",
+      "degree": "",
+      "fieldOfStudy": null,
+      "startDate": null,
+      "endDate": "",
+      "notes": null
+    },
+    {
+      "institution": "",
+      "degree": "Only Degree",
+      "fieldOfStudy": null,
+      "startDate": null,
+      "endDate": "",
+      "notes": null
+    },
+    {
+      "institution": "",
+      "degree": "BSc",
+      "fieldOfStudy": "Maths",
+      "startDate": null,
+      "endDate": "",
+      "notes": null
+    },
+    {
+      "institution": "",
+      "degree": "",
+      "fieldOfStudy": "Physics",
+      "startDate": null,
+      "endDate": "",
+      "notes": null
+    }
+  ],
+  "skills": [
+    {
+      "items": [
+        "Go"
+      ]
+    },
+    {
+      "category": "Tools",
+      "items": [
+        "Make"
+      ]
+    }
+  ],
+  "certifications": [
+    {
+      "name": "Cert only",
+      "issuer": null,
+      "dateObtained": null,
+      "expiration": null,
+      "credentialId": null
+    }
+  ],
+  "publications": [
+    {
+      "title": "Pub only"
+    },
+    {
+      "title": "Pub url",
+      "url": "https://example.com/p"
+    },
+    {
+      "title": "Pub dated",
+      "date": "2020"
+    }
+  ],
+  "awards": [
+    {
+      "title": "Award only"
+    },
+    {
+      "title": "Award dated",
+      "date": "2020"
+    }
+  ],
+  "volunteer": [
+    {
+      "organization": "Org only",
+      "role": null,
+      "startDate": null,
+      "endDate": null,
+      "description": null
+    },
+    {
+      "organization": "",
+      "role": "Role only",
+      "startDate": null,
+      "endDate": null,
+      "description": null
+    }
+  ],
+  "languages": [
+    {
+      "language": "French"
+    }
+  ],
+  "theme": {
+    "name": "coral"
+  },
+  "siteType": "portfolio",
+  "jobPosting": null,
+  "hasResume": false
+}

@@ -2,6 +2,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/auth-context';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
+import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
 import { AppLayout } from '@/layouts/app-layout';
 import LoginPage from '@/pages/login';
 import RegisterPage from '@/pages/register';
@@ -13,6 +14,12 @@ import JobPostingEditPage from '@/pages/job-posting-edit';
 import SitesPage from '@/pages/sites';
 import ResumesPage from '@/pages/resumes';
 import SettingsPage from '@/pages/settings';
+
+// Open Profile forms are kept for the person who is signed in.
+function WithForms({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  return <ProfileFormsProvider personId={user!.id}>{children}</ProfileFormsProvider>;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, unreachable, logout } = useAuth();
@@ -53,7 +60,9 @@ export default function App() {
         element={
           <ProtectedRoute>
             <SynthesisProvider>
-              <AppLayout />
+              <WithForms>
+                <AppLayout />
+              </WithForms>
             </SynthesisProvider>
           </ProtectedRoute>
         }

@@ -25,6 +25,8 @@ class ResumeResponse(BaseModel):
     stale: bool
     # This is the PDF the person's portfolio offers.
     on_portfolio: bool = False
+    # The newest ready general resume: the PDF a portfolio offers once it is generated.
+    newest_general: bool = False
     job_posting_id: str | None
     job_posting_title: str | None
     generated_at: str | None

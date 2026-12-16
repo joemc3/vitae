@@ -10,7 +10,6 @@ import type {
   SavedUsernameResponse,
   DocumentResponse,
   ProfileResponse,
-  ProfileData,
   SynthesizeRequest,
   JobPostingCreate,
   JobPostingUpdate,
@@ -48,6 +47,11 @@ const api = axios.create({
 // answer, its cached data) can reach the next person.
 let pageToken: string | null | undefined;
 let leaving = false;
+
+/** True once this page has started to leave by itself (signing in or out, another person's tab). */
+export function isLeaving(): boolean {
+  return leaving;
+}
 
 function personOf(token: string): string {
   try {
@@ -90,8 +94,10 @@ function tokenOfThisPage(): string | null {
   if (pageToken === undefined) pageToken = stored;
   if (leaving || !isThisPagesPerson(stored)) {
     // Another tab signed in or out: start again as whoever is signed in now.
-    if (!leaving) window.location.reload();
+    // Marked before the reload, which asks the browser's leave warning at once.
+    const was = leaving;
     leaving = true;
+    if (!was) window.location.reload();
     throw new axios.CanceledError('Someone else signed in or out');
   }
   return stored;
@@ -100,6 +106,7 @@ function tokenOfThisPage(): string | null {
 // Back can bring a whole old page out of the browser's memory, with what it showed.
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && (leaving || !isThisPagesPerson(localStorage.getItem('authToken')))) {
+    leaving = true;
     window.location.reload();
   }
 });
@@ -212,7 +219,8 @@ export async function deleteDocument(id: string): Promise<void> {
 
 // Profile
 export async function getProfile(): Promise<ProfileResponse> {
-  const res = await api.get<ProfileResponse>('/api/profile');
+  // A reload that hangs must not hold the forms' buttons: the limit is 10 s.
+  const res = await api.get<ProfileResponse>('/api/profile', { timeout: 10_000 });
   return res.data;
 }
 
@@ -234,12 +242,12 @@ export async function saveProfileSection<T>(
   base: T,
   value: T
 ): Promise<ProfileResponse> {
-  const res = await api.put<ProfileResponse>(`/api/profile/sections/${section}`, { base, value });
-  return res.data;
-}
-
-export async function patchProfile(data: Partial<ProfileData>): Promise<ProfileResponse> {
-  const res = await api.patch<ProfileResponse>('/api/profile', data);
+  // 20 s: a save that is not answered by then is treated as a lost answer (safe to send again).
+  const res = await api.put<ProfileResponse>(
+    `/api/profile/sections/${section}`,
+    { base, value },
+    { timeout: 20_000 }
+  );
   return res.data;
 }
 

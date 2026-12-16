@@ -122,7 +122,13 @@ Work entries stay a flat list in the profile; grouping is worked out when shown,
 
 ## Profile writes and stale resumes
 
-Every profile write (PUT, PATCH, a section, a synthesis) goes through `profile_service.write_profile`: it locks the row (`SELECT ... FOR UPDATE`), writes, and marks resumes stale in the same transaction, only when the data really changed; a write that changes nothing leaves `updated_at` alone (the portfolio looks out of date by it). A resume still `queued` is not marked; the worker clears `stale` when it starts on a resume, so a change made while it works marks it again. The portfolio keeps its resume link when the resume is stale (`has_public_resume` does not look at `stale`).
+Every profile write (PUT, PATCH, a section, a synthesis) goes through `profile_service.write_profile`: it locks the row (`SELECT ... FOR UPDATE`), writes, and marks resumes stale in the same transaction, only when the data really changed; a write that changes nothing leaves `updated_at` alone (the portfolio looks out of date by it). A resume still `queued` is not marked; the worker clears `stale` when it starts on a resume, so a change made while it works marks it again. The portfolio keeps its resume link when the resume is stale (`has_public_resume` does not look at `stale`). A synthesis is stored only if the profile's data is still what it was when the AI call began. The site job reads the profile and its own date together under a short `FOR SHARE` lock, as the resume job claims, never held over the AI call or the build.
+
+## Editing a section
+
+- **The rules are on the server only**, in `app/services/section_rules.py`; the form shows the 422 beside its fields (`detail`: a list of `{loc, msg}`, `loc` is `[index in value, field]`, for basics `[field]`). Only new or changed entries are cleaned (trimmed, `example.com` completed to `https://example.com`) and checked, and a value already stored in that field is never refused; unchanged entries are stored as they were, unknown fields included. The same request sent twice ends in 200 both times, so a save whose answer was lost can be sent again.
+- **One form for all ten sections** (`src-ui/src/components/profile/`), driven by `section-defs.tsx`; a field added to an entry type and not described there breaks the type-check. Open forms live above the pages (`contexts/profile-forms-context.tsx`) and in the tab's `sessionStorage` under the person's id, so typed text survives another page, a reload and an expired sign-in; Log out clears them.
+- `basics.photo` is never published: the address on a site comes only from an uploaded photo.
 
 ## What is public, and how a job ends
 
@@ -151,11 +157,11 @@ Every profile write (PUT, PATCH, a section, a synthesis) goes through `profile_s
 - `POST /api/settings/test-connection` — Test LLM provider connectivity
 - `GET /api/settings/models/:provider` — List available models from provider
 - `PUT /api/settings/api-keys/:provider/model` — Set selected model for provider
-- `POST /api/profile/synthesize` — Synthesize profile via LLM (SSE stream; body `{provider}`, ends with `complete` or `error`, keepalive comments while the AI call runs)
+- `POST /api/profile/synthesize` — Synthesize profile via LLM (SSE stream; body `{provider}`, ends with `complete` or `error`, keepalive comments while the AI call runs; replaces the whole profile, and ends with `error` and stores nothing if the profile was changed meanwhile)
 - `GET /api/profile` — Get current synthesized profile
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
-- `PUT /api/profile/sections/:section` — Save one section (`basics` or one of the nine lists), body `{base, value}`: `base` is the section as the page opened it. Saved when the stored section equals `base`; already `value` is a success; otherwise 409 and nothing is written. Compared with missing, null and empty equal
+- `PUT /api/profile/sections/:section` — Save one section (`basics` or one of the nine lists), body `{base, value}`: `base` is the section as the page opened it. Saved when the stored section equals `base`; already `value` is a success; otherwise 409 and nothing is written; 422 with every refused field and nothing written (see "Editing a section"). Compared with missing, null and blank equal; an entry with nothing in it is still an entry
 - Every answer that carries the profile has `experience_groups`: indexes into `data.experience`, employers in the order to show, positions inside an employer in the order to show
 - `GET /api/auth/username` — Read the username, or `null` when none is set (JWT required; read from the database, unlike `/me`, which answers from the token alone)
 - `PUT /api/auth/username` — Set/update username (JWT required; 409 when somebody has the name, or has a portfolio at that address: a portfolio keeps the address it was first made with)
@@ -174,7 +180,7 @@ Every profile write (PUT, PATCH, a section, a synthesis) goes through `profile_s
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
 - `POST /api/resumes/general` — Generate general resume PDF (JWT required)
 - `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required)
-- `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) (JWT required)
+- `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) and `newest_general` (the one a portfolio offers once it is generated) (JWT required)
 - `GET /api/resumes/:id` — Get resume details (JWT required)
 - `GET /api/resumes/:id/download` — Download resume PDF (JWT required)
 - `DELETE /api/resumes/:id` — Delete resume and PDF file (JWT required)

@@ -35,10 +35,8 @@ def prepare_preview_data(
         site_type=site_type,
         job_posting=job_posting,
         has_resume=has_resume,
+        photo=photo_url,
     )
-
-    if photo_url:
-        portfolio_data["profile"]["photo"] = photo_url
 
     preview_dir = Path(settings.generation_dir) / "preview" / str(preview_id)
     preview_dir.mkdir(parents=True, exist_ok=True)

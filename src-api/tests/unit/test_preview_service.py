@@ -87,6 +87,15 @@ class TestPreparePreviewData:
         data = json.loads(data_file.read_text())
         assert data["profile"]["photo"] == "/api/profile/photo/file"
 
+    def test_an_address_typed_into_the_profile_is_not_previewed(self, tmp_path):
+        preview_id = uuid.uuid4()
+        profile = {"basics": {"name": "Jane", "photo": "https://tracker.example/pixel.gif"}}
+        with patch("app.services.preview_service.settings") as mock_settings:
+            mock_settings.generation_dir = str(tmp_path)
+            prepare_preview_data(preview_id=preview_id, theme="onyx", site_type="portfolio", profile_data=profile)
+        data = json.loads((tmp_path / "preview" / str(preview_id) / "portfolio-data.json").read_text())
+        assert data["profile"]["photo"] is None
+
 
 class TestCleanupPreview:
     def test_removes_preview_directory(self, tmp_path):

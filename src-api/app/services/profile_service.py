@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.profile import Profile
+from app.services import section_rules
 from app.services.resume_service import mark_resumes_stale
 
 
 # Sections where the value is a dict (merged key-by-key on patch)
-DICT_SECTIONS = {"basics"}
+DICT_SECTIONS = section_rules.DICT_SECTIONS
 
 # The sections a person can save one at a time.
 LIST_SECTIONS = (
@@ -32,6 +33,30 @@ SECTIONS = ("basics", *LIST_SECTIONS)
 
 class ProfileMissing(ValueError):
     """The profile to change does not exist."""
+
+
+class ProfileChanged(ValueError):
+    """The profile's data is no longer what a long-running job started from; its message is for a person."""
+
+
+PROFILE_CHANGED_MEANWHILE = (
+    "Your profile was changed while this was running, so the new one was not saved. "
+    "Start again if you still want to replace it."
+)
+
+_ANY = object()
+
+
+async def read_data(db: AsyncSession, user_id: uuid.UUID) -> dict | None:
+    """A copy of the profile's data as committed now, or None when there is no profile.
+
+    Fresh from the database, not from what the session read before.
+    """
+    result = await db.execute(
+        select(Profile).where(Profile.user_id == user_id).execution_options(populate_existing=True)
+    )
+    profile = result.scalar_one_or_none()
+    return None if profile is None else copy.deepcopy(profile.data or {})
 
 
 async def get_profile(db: AsyncSession, user_id: uuid.UUID) -> Profile | None:
@@ -60,6 +85,7 @@ async def write_profile(
     *,
     create: bool = False,
     fields: dict | None = None,
+    expected: object = _ANY,
 ) -> Profile:
     """The one way profile data is written: save, section, patch and synthesis all come here.
 
@@ -69,11 +95,15 @@ async def write_profile(
     alone, because the portfolio looks out of date by it. A write that changes something
     dates it with the clock at that moment, after the lock is taken: `now()` would give the
     start of the transaction, and a synthesis keeps one open during its whole AI call.
-    `fields` sets other columns (guidance, generated_at) with the same data.
+    `fields` sets other columns (guidance, generated_at) with the same data. `expected`
+    is what the caller read before it began a long job (`read_data`: the data, or None for
+    no profile): when the locked row is not that, nothing is written (ProfileChanged).
     """
     for attempt in range(2):
         profile = await _lock_profile(db, user_id)
         try:
+            if expected is not _ANY and (None if profile is None else (profile.data or {})) != expected:
+                raise ProfileChanged(PROFILE_CHANGED_MEANWHILE)
             if profile is None:
                 if not create:
                     raise ProfileMissing("No profile exists to change")
@@ -134,15 +164,24 @@ async def patch_profile(db: AsyncSession, user_id: uuid.UUID, patch: dict) -> Pr
 
 
 async def replace_generated(
-    db: AsyncSession, user_id: uuid.UUID, data: dict, guidance: str | None, generated_at: datetime
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    data: dict,
+    guidance: str | None,
+    generated_at: datetime,
+    expected: object = _ANY,
 ) -> Profile:
-    """A synthesis result: the whole profile, with the guidance it was made with."""
+    """A synthesis result: the whole profile, with the guidance it was made with.
+
+    `expected`: the data the synthesis started from (`read_data`); changed meanwhile, nothing is stored.
+    """
     return await write_profile(
         db,
         user_id,
         lambda old: data,
         create=True,
         fields={"guidance": guidance, "generated_at": generated_at},
+        expected=expected,
     )
 
 
@@ -150,34 +189,23 @@ class SectionConflict(Exception):
     """The stored section is neither what the page opened with nor what it wants to save."""
 
 
-def normalise_section(section: str, value: object) -> object:
-    """Missing, null and empty are equal (an entry with nothing in it too); compared this way on both sides."""
-
-    def clean(v: object) -> object:
-        if isinstance(v, dict):
-            out = {k: clean(x) for k, x in v.items()}
-            return {k: x for k, x in out.items() if x is not None and x != [] and x != {}}
-        if isinstance(v, list):
-            items = [clean(x) for x in v]
-            return [x for x in items if x is not None and x != {}]
-        return v
-
-    cleaned = clean(value)
-    if cleaned is None or cleaned == [] or cleaned == {}:
-        return {} if section in DICT_SECTIONS else []
-    return cleaned
-
-
 async def save_section(db: AsyncSession, user_id: uuid.UUID, section: str, base: object, value: object) -> Profile:
-    """Save one section if it is still as the page opened it (`base`), or already as it wants it."""
+    """Save one section if it is still as the page opened it (`base`), or already as it wants it.
+
+    Raises section_rules.SectionRefused (nothing written) for what is typed wrongly. The
+    answer to a request is worked out from `base` and `value` alone, plus the stored
+    entries that stay as they are, so sending the same request again is a success.
+    """
+    prepared = section_rules.prepare(section, base, value)
 
     def replace(old: dict) -> dict:
-        stored = normalise_section(section, old.get(section))
-        if stored == normalise_section(section, value):
+        stored = old.get(section)
+        result = section_rules.compose(prepared, stored)
+        if section_rules.same_section(section, stored, result):
             return old
-        if stored != normalise_section(section, base):
+        if not section_rules.same_section(section, stored, prepared.base):
             raise SectionConflict()
-        old[section] = value
+        old[section] = result
         return old
 
     return await write_profile(db, user_id, replace)

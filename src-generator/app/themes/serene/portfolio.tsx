@@ -1,7 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { SereneFooter } from './components/SereneFooter';
 import './styles/theme.css';
@@ -26,7 +26,7 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
               <h1 className="text-3xl md:text-4xl font-heading font-semibold text-[var(--serene-text)] tracking-tight">
                 {data.profile.fullName}
               </h1>
-              <p className="text-lg text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>
+              {data.profile.title && <p className="text-lg text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>}
             </div>
           </div>
           {data.profile.summary && (
@@ -85,7 +85,7 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
               <TimelineEntry
                 key={idx}
                 title={edu.institution}
-                subtitle={`${edu.degree}${edu.fieldOfStudy ? ` in ${edu.fieldOfStudy}` : ''}`}
+                subtitle={degreeLine(edu)}
                 startDate={edu.startDate}
                 endDate={edu.endDate}
                 notes={edu.notes}
