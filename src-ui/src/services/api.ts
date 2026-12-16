@@ -48,10 +48,17 @@ const api = axios.create({
 let pageToken: string | null | undefined;
 let leaving = false;
 
+// Asked in nobody's name, so a page left on the sign-in form serves whoever fills it in.
+const FOR_ANYONE = ['/api/config', '/api/auth/login', '/api/auth/register'];
+
 export function changePerson(token: string | null) {
   leaving = true;
-  if (token) localStorage.setItem('authToken', token);
-  else localStorage.removeItem('authToken');
+  if (token) {
+    localStorage.setItem('authToken', token);
+  } else if (pageToken === undefined || localStorage.getItem('authToken') === pageToken) {
+    // Only this page's own person is signed out, not one who signed in on another tab since.
+    localStorage.removeItem('authToken');
+  }
   window.location.replace(token ? '/app' : '/login');
 }
 
@@ -69,10 +76,13 @@ function tokenOfThisPage(): string | null {
 
 // Back can bring a whole old page out of the browser's memory, with what it showed.
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && localStorage.getItem('authToken') !== pageToken) window.location.reload();
+  if (event.persisted && (leaving || localStorage.getItem('authToken') !== pageToken)) {
+    window.location.reload();
+  }
 });
 
 api.interceptors.request.use((config) => {
+  if (FOR_ANYONE.includes(config.url ?? '')) return config;
   const token = tokenOfThisPage();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -108,12 +118,8 @@ export async function login(data: LoginRequest): Promise<TokenResponse> {
   return res.data;
 }
 
-export async function logout(): Promise<void> {
-  await api.post('/api/auth/logout');
-}
-
 export async function getMe(): Promise<UserResponse> {
-  const res = await api.get<UserResponse>('/api/auth/me');
+  const res = await api.get<UserResponse>('/api/auth/me', { timeout: 10_000 });
   return res.data;
 }
 

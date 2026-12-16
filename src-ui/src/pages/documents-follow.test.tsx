@@ -216,4 +216,17 @@ describe('Documents row notes', () => {
     await pass(0);
     expect(screen.getByText(/could not be deleted/)).toBeInTheDocument();
   });
+
+  it('takes a document that is already gone as deleted, and the list drops it', async () => {
+    getDocuments.mockResolvedValueOnce([doc('completed')]);
+    vi.mocked(api.deleteDocument).mockRejectedValue({ response: { status: 404 } });
+    const { container } = renderPage();
+    await pass(0);
+    getDocuments.mockResolvedValue([]);
+    fireEvent.click(container.querySelector('svg.lucide-trash-2, svg.lucide-trash2')!.closest('button')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await pass(0);
+    expect(screen.queryByText(/could not be deleted/)).toBeNull();
+    expect(screen.queryByText('resume.pdf')).toBeNull();
+  });
 });

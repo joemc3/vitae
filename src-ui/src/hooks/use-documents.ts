@@ -60,8 +60,13 @@ export function useUploadDocuments() {
 export function useDeleteDocument() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.deleteDocument(id),
-    onSuccess: () => {
+    mutationFn: (id: string) =>
+      api.deleteDocument(id).catch((err) => {
+        // Already deleted, on another tab for one: that is what was asked for.
+        if (err?.response?.status !== 404) throw err;
+      }),
+    // After a failure too: the list then shows what is really there.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['documents'] });
     },
   });

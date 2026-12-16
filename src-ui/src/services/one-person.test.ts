@@ -9,6 +9,7 @@ let sent: string[];
 let refuse = false;
 const replace = vi.fn();
 const reload = vi.fn();
+let pageshow: (event: { persisted: boolean }) => void;
 
 async function freshPage() {
   vi.resetModules();
@@ -33,7 +34,7 @@ beforeEach(() => {
     setItem: (_: string, value: string) => (stored = value),
     removeItem: () => (stored = null),
   });
-  vi.stubGlobal('window', { location: { replace, reload }, addEventListener: () => {} });
+  vi.stubGlobal('window', { location: { replace, reload }, addEventListener: (_: string, f: typeof pageshow) => (pageshow = f) });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -58,6 +59,47 @@ it('starts again when another tab has signed somebody else in', async () => {
   await expect(api.getSites()).rejects.toThrow();
   expect(sent).toEqual([`/api/sites Bearer ${A}`]);
   expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it('signs in whoever fills in the form, also when another tab has signed somebody in since', async () => {
+  stored = null;
+  const api = await freshPage();
+  await api.getPublicConfig();
+  stored = A;
+  await api.login({ email: 'b@example.com', password: 'x' });
+  await api.register({ email: 'b@example.com', password: 'x' });
+  expect(sent).toEqual(['/api/config nobody', '/api/auth/login nobody', '/api/auth/register nobody']);
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it('does not sign out the person who signed in on another tab since', async () => {
+  const api = await freshPage();
+  await api.getSites();
+  stored = B;
+  api.changePerson(null); // Log out, or a late 401, on the old tab
+  expect(stored).toBe(B);
+  expect(replace).toHaveBeenCalledWith('/login');
+});
+
+it('starts again when Back brings an old page out of memory, not for the same person', async () => {
+  const api = await freshPage();
+  await api.getSites();
+  pageshow({ persisted: true });
+  expect(reload).not.toHaveBeenCalled();
+  stored = B;
+  pageshow({ persisted: false });
+  expect(reload).not.toHaveBeenCalled();
+  pageshow({ persisted: true });
+  expect(reload).toHaveBeenCalledTimes(1);
+
+  // Left by signing in, and signed out again since: the token is the same as at the start.
+  stored = null;
+  const form = await freshPage();
+  await form.getSites();
+  form.changePerson(A);
+  stored = null;
+  pageshow({ persisted: true });
+  expect(reload).toHaveBeenCalledTimes(2);
 });
 
 it('opens the app as the person who signed in', async () => {

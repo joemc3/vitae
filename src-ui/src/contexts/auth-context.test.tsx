@@ -3,22 +3,26 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/contexts/auth-context';
+import App from '@/App';
 import LoginPage from '@/pages/login';
 import * as api from '@/services/api';
 
+vi.mock('@/layouts/app-layout', async () => {
+  const { useAuth } = await import('@/contexts/auth-context');
+  return { AppLayout: () => <p>{useAuth().user?.email}</p> };
+});
 vi.mock('@/services/api', () => ({
   login: vi.fn(),
-  logout: vi.fn(),
   getMe: vi.fn(),
   changePerson: vi.fn(),
   getPublicConfig: vi.fn().mockResolvedValue({ registration_enabled: false }),
 }));
-const { login, logout, getMe, changePerson } = vi.mocked(api);
+const { login, getMe, changePerson } = vi.mocked(api);
 const settle = () => act(() => new Promise((r) => setTimeout(r, 10)));
 
 function SignOut() {
   const auth = useAuth();
-  return <button onClick={() => void auth.logout()}>out</button>;
+  return <button onClick={auth.logout}>out</button>;
 }
 
 async function open(token: string | null) {
@@ -47,7 +51,7 @@ async function signIn() {
 }
 
 beforeEach(() => {
-  for (const f of [login, logout, getMe, changePerson]) f.mockReset();
+  for (const f of [login, getMe, changePerson]) f.mockReset();
   getMe.mockResolvedValue({ id: '1', email: 'jane@example.com' });
 });
 
@@ -68,15 +72,42 @@ it('a wrong password is said on the form', async () => {
   expect(changePerson).not.toHaveBeenCalled();
 });
 
-it('signing out hands over to a new page, also when the server does not answer well', async () => {
+it('signing out hands over to a new page at once', async () => {
   await open('token');
-  logout.mockRejectedValue(new Error('Network Error'));
   fireEvent.click(screen.getByText('out'));
-  await settle();
   expect(changePerson).toHaveBeenCalledWith(null);
 });
 
 it('the sign-in page takes a person who is signed in to the app', async () => {
   await open('token');
   expect(screen.getByText('the app')).toBeInTheDocument();
+});
+
+it('keeps a person signed in while the server does not answer, and says so', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('localStorage', { getItem: () => 'token' });
+    getMe.mockRejectedValue({ response: { status: 502 } });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/app/elsewhere']}>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(/You are still signed in/)).toBeInTheDocument();
+    expect(changePerson).not.toHaveBeenCalled();
+
+    getMe.mockResolvedValue({ id: '1', email: 'jane@example.com' });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+    expect(screen.getByText('jane@example.com')).toBeInTheDocument();
+    const asked = getMe.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(getMe.mock.calls.length).toBe(asked);
+  } finally {
+    vi.useRealTimers();
+  }
 });

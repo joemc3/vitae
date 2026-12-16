@@ -77,7 +77,7 @@ function SidebarNav() {
           </span>
           <div className="flex items-center gap-1">
             <ThemeToggle />
-            <Button variant="ghost" size="icon" onClick={() => void logout()} title="Log out">
+            <Button variant="ghost" size="icon" onClick={logout} title="Log out">
               <LogOut className="h-4 w-4" />
             </Button>
           </div>

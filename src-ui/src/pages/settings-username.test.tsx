@@ -104,16 +104,31 @@ describe('Settings, Username', () => {
     expect(box().value).toBe('jane');
   });
 
-  it('asks again after a failed save, whose name may have been saved all the same', async () => {
+  it('says the name is set when the answer was lost but the name was saved', async () => {
     getUsername.mockResolvedValueOnce({ username: null });
     setUsername.mockRejectedValue(new Error('Network Error'));
-    const { client } = renderPage();
+    renderPage();
     await flush();
     getUsername.mockResolvedValue({ username: 'jane' });
     fireEvent.change(box(), { target: { value: 'jane' } });
     fireEvent.click(save());
     await flush();
-    expect(client.getQueryData(['username'])).toEqual({ username: 'jane' });
+    expect(screen.getByText('Username set to "jane"')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to set username')).toBeNull();
+    expect(save()).toBeDisabled();
+  });
+
+  it('says it failed when the answer was lost and the name was not saved', async () => {
+    getUsername.mockResolvedValue({ username: null });
+    setUsername.mockRejectedValue(new Error('Network Error'));
+    renderPage();
+    await flush();
+    fireEvent.change(box(), { target: { value: 'jane' } });
+    fireEvent.click(save());
+    await flush();
+    expect(screen.getByText('Failed to set username')).toBeInTheDocument();
+    expect(box().value).toBe('jane');
+    expect(save()).toBeEnabled();
   });
 
   it('keeps what is typed while an earlier name is being saved', async () => {

@@ -8,7 +8,7 @@ import {
   useSelectModel,
   useTestConnection,
 } from '@/hooks/use-settings';
-import { setUsername as setUsernameApi } from '@/services/api';
+import { getUsername, setUsername as setUsernameApi } from '@/services/api';
 import { useUsername, USERNAME_KEY } from '@/hooks/use-username';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -49,17 +49,26 @@ function UsernameSection() {
     setError('');
     setSuccess('');
     setSaving(true);
-    try {
-      const res = await setUsernameApi({ username });
-      setSuccess(`Username set to "${res.username}"`);
+    const showSaved = async (name: string) => {
+      setSuccess(`Username set to "${name}"`);
       // Leaving the page and coming back shows the new name. An answer still on its way is older.
       await queryClient.cancelQueries({ queryKey: USERNAME_KEY });
-      queryClient.setQueryData(USERNAME_KEY, { username: res.username });
+      queryClient.setQueryData(USERNAME_KEY, { username: name });
       // Anything typed while this was being saved stays in the box.
       setTyped((now) => (now === username ? null : now));
+    };
+    try {
+      const res = await setUsernameApi({ username });
+      await showSaved(res.username);
     } catch (err) {
-      // The answer may have been lost after the name was saved: ask what is saved now.
-      void queryClient.invalidateQueries({ queryKey: USERNAME_KEY });
+      // With no answer from the server the name may have been saved all the same: ask.
+      if (!(err as { response?: unknown })?.response) {
+        const now = await getUsername().catch(() => null);
+        if (now?.username === username) {
+          await showSaved(username);
+          return;
+        }
+      }
       setError(
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
           'Failed to set username'
