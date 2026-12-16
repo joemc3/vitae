@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 
 from fastapi import UploadFile
@@ -27,7 +28,7 @@ async def upload_document(
     db: AsyncSession,
     user_id: str,
     file: UploadFile,
-    arq_pool,
+    enqueue: Callable[[Document], Awaitable[None]],
     upload_dir: str | None = None,
     max_size_mb: int | None = None,
 ) -> Document:
@@ -69,8 +70,7 @@ async def upload_document(
     await db.commit()
     await db.refresh(document)
 
-    if arq_pool is not None:
-        await arq_pool.enqueue_job("parse_document_job", str(doc_id))
+    await enqueue(document)
 
     return document
 

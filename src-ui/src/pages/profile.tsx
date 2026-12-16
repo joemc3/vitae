@@ -23,6 +23,30 @@ import { Pencil, Check, X, Sparkles, FileText, Loader2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Basics } from '@/types/api';
 
+// Parts that are there, joined; a missing value leaves no separator behind.
+function joinParts(parts: (string | null | undefined)[], separator = ' · '): string {
+  return parts.filter(Boolean).join(separator);
+}
+
+// As the public page has it: an end date goes before "Present".
+function dateRange(
+  start?: string | null,
+  end?: string | null,
+  current?: boolean | null
+): string {
+  return joinParts([start, end || (current ? 'Present' : null)], ' – ');
+}
+
+// An address read from documents by AI: only web addresses become links.
+function ProfileLink({ url }: { url: string }) {
+  if (!/^https?:\/\//i.test(url)) return <>{url}</>;
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+      {url}
+    </a>
+  );
+}
+
 function EditableField({
   label,
   value,
@@ -307,7 +331,7 @@ export default function ProfilePage() {
                 {i > 0 && <Separator className="mb-4" />}
                 <p className="font-medium">{exp.title}</p>
                 <p className="text-sm text-muted-foreground">
-                  {exp.company} · {exp.start_date} – {exp.current ? 'Present' : exp.end_date}
+                  {joinParts([exp.company, dateRange(exp.start_date, exp.end_date, exp.current)])}
                 </p>
                 {exp.description && <p className="mt-1 text-sm">{exp.description}</p>}
                 {exp.highlights && exp.highlights.length > 0 && (
@@ -335,7 +359,7 @@ export default function ProfilePage() {
                 {i > 0 && <Separator className="mb-4" />}
                 <p className="font-medium">{edu.degree}{edu.field ? ` in ${edu.field}` : ''}</p>
                 <p className="text-sm text-muted-foreground">
-                  {edu.institution} · {edu.start_date} – {edu.end_date}
+                  {joinParts([edu.institution, dateRange(edu.start_date, edu.end_date)])}
                 </p>
                 {edu.notes && <p className="mt-1 text-sm">{edu.notes}</p>}
               </div>
@@ -364,6 +388,13 @@ export default function ProfilePage() {
                     ))}
                   </div>
                 )}
+                {proj.outcomes && proj.outcomes.length > 0 && (
+                  <ul className="mt-1 list-inside list-disc text-sm">
+                    {proj.outcomes.map((o, j) => (
+                      <li key={j}>{o}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
           </CardContent>
@@ -381,8 +412,97 @@ export default function ProfilePage() {
               <div key={i}>
                 <p className="font-medium">{cert.name}</p>
                 <p className="text-sm text-muted-foreground">
-                  {cert.issuer}{cert.date_obtained ? ` · ${cert.date_obtained}` : ''}
+                  {joinParts([
+                    cert.issuer,
+                    cert.date_obtained,
+                    cert.expiration && `Expires ${cert.expiration}`,
+                  ])}
                 </p>
+                {cert.credential_id && (
+                  <p className="text-sm text-muted-foreground">Credential ID: {cert.credential_id}</p>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Publications */}
+      {data?.publications && data.publications.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Publications</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {data.publications.map((pub, i) => (
+              <div key={i}>
+                <p className="font-medium">{pub.title}</p>
+                <p className="text-sm text-muted-foreground">{joinParts([pub.venue, pub.date])}</p>
+                {pub.url && (
+                  <p className="break-all text-sm">
+                    <ProfileLink url={pub.url} />
+                  </p>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Awards */}
+      {data?.awards && data.awards.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Awards</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {data.awards.map((award, i) => (
+              <div key={i}>
+                <p className="font-medium">{award.title}</p>
+                <p className="text-sm text-muted-foreground">
+                  {joinParts([award.issuer, award.date])}
+                </p>
+                {award.description && <p className="mt-1 text-sm">{award.description}</p>}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Volunteer */}
+      {data?.volunteer && data.volunteer.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Volunteer Experience</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {data.volunteer.map((vol, i) => (
+              <div key={i}>
+                {i > 0 && <Separator className="mb-4" />}
+                <p className="font-medium">{vol.role}</p>
+                <p className="text-sm text-muted-foreground">
+                  {joinParts([vol.organization, dateRange(vol.start_date, vol.end_date)])}
+                </p>
+                {vol.description && <p className="mt-1 text-sm">{vol.description}</p>}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Languages */}
+      {data?.languages && data.languages.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Languages</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {data.languages.map((lang, i) => (
+              <div key={i}>
+                <p className="font-medium">{lang.language}</p>
+                {lang.proficiency && (
+                  <p className="text-sm text-muted-foreground">{lang.proficiency}</p>
+                )}
               </div>
             ))}
           </CardContent>

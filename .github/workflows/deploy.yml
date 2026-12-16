@@ -131,7 +131,13 @@ jobs:
           ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} bash <<'EOF'
           set -euo pipefail
           sudo docker compose -f /opt/vitae/docker-compose.prod.yml pull
+          # A bad public-sites.conf must stop the deploy here, before anything is restarted,
+          # not take the public sites down: try it in a container of its own. </dev/null:
+          # this script is read from stdin, and `run` would swallow the rest of it.
+          sudo docker compose -f /opt/vitae/docker-compose.prod.yml run --rm --no-deps -T vitae-public-sites nginx -t </dev/null
           sudo docker compose -f /opt/vitae/docker-compose.prod.yml up -d --remove-orphans
+          # `up -d` leaves an unchanged container running, with the file it started with.
+          sudo docker compose -f /opt/vitae/docker-compose.prod.yml restart vitae-public-sites
           sudo docker image prune -f
           EOF
 

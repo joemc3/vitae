@@ -268,7 +268,8 @@ export async function parseJobPosting(data: ParseRequest): Promise<JobPostingDra
 
 // Sites
 export async function getSites(): Promise<SiteResponse[]> {
-  const res = await api.get<SiteResponse[]>('/api/sites');
+  // A request that hangs would hold the page's polling up.
+  const res = await api.get<SiteResponse[]>('/api/sites', { timeout: 10_000 });
   return res.data;
 }
 
@@ -288,6 +289,11 @@ export async function generateTargeted(
   data: TargetedGenerateRequest
 ): Promise<SiteResponse> {
   const res = await api.post<SiteResponse>('/api/sites/targeted', data);
+  return res.data;
+}
+
+export async function retrySite(id: string): Promise<SiteResponse> {
+  const res = await api.post<SiteResponse>(`/api/sites/${id}/retry`);
   return res.data;
 }
 

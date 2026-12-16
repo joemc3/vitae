@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.middleware.auth import get_current_user
+from app.models.document import Document
 from app.schemas.documents import DocumentResponse
+from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.document_parser import NotAWordDocument
 from app.services.document_service import (
     FileTooLarge,
@@ -50,6 +52,9 @@ async def upload_documents(
             except NotAWordDocument as e:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
+    async def enqueue(document: Document) -> None:
+        await enqueue_job(request.app, db, document, "parse_document_job", "Delete it and upload it again")
+
     results = []
     for file in files:
         try:
@@ -57,7 +62,7 @@ async def upload_documents(
                 db=db,
                 user_id=current_user["id"],
                 file=file,
-                arq_pool=getattr(request.app.state, "arq_pool", None),
+                enqueue=enqueue,
             )
             results.append(doc)
         except UnsupportedFileType as e:
@@ -84,6 +89,7 @@ async def list_all_documents(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    await fail_overdue(db, Document, uuid.UUID(current_user["id"]))
     return await list_documents(db, current_user["id"], status_filter)
 
 
@@ -93,6 +99,7 @@ async def get_single_document(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    await fail_overdue(db, Document, uuid.UUID(current_user["id"]))
     document = await get_document(db, current_user["id"], str(doc_id))
     if document is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")

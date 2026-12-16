@@ -3,6 +3,7 @@ import {
   useSitesPolling,
   useGeneratePortfolio,
   useGenerateTargeted,
+  useRetrySite,
   useDeleteSite,
 } from '@/hooks/use-sites';
 import { useJobPostings } from '@/hooks/use-job-postings';
@@ -78,11 +79,21 @@ function formatDate(iso: string | null): string {
   });
 }
 
+function errorText(err: unknown): string {
+  const detail =
+    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
+  if (detail.toLowerCase().includes('username')) {
+    return 'You need to set a username in Settings before generating sites.';
+  }
+  return detail || 'Generation failed';
+}
+
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
   const genPortfolio = useGeneratePortfolio();
   const genTargeted = useGenerateTargeted();
+  const retryMut = useRetrySite();
   const deleteMut = useDeleteSite();
 
   const [showPortfolioDialog, setShowPortfolioDialog] = useState(false);
@@ -100,13 +111,7 @@ export default function SitesPage() {
       await genPortfolio.mutateAsync({ theme: selectedTheme });
       setShowPortfolioDialog(false);
     } catch (err) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-      if (detail.toLowerCase().includes('username')) {
-        setGenError('You need to set a username in Settings before generating sites.');
-      } else {
-        setGenError(detail || 'Generation failed');
-      }
+      setGenError(errorText(err));
     }
   };
 
@@ -119,13 +124,16 @@ export default function SitesPage() {
       });
       setShowTargetedDialog(false);
     } catch (err) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-      if (detail.toLowerCase().includes('username')) {
-        setGenError('You need to set a username in Settings before generating sites.');
-      } else {
-        setGenError(detail || 'Generation failed');
-      }
+      setGenError(errorText(err));
+    }
+  };
+
+  const handleRetry = async (site: SiteResponse) => {
+    setGenError('');
+    try {
+      await retryMut.mutateAsync(site.id);
+    } catch (err) {
+      setGenError(errorText(err));
     }
   };
 
@@ -229,7 +237,7 @@ export default function SitesPage() {
                         </Badge>
                         {site.stale && site.type === 'portfolio' && (
                           <Tooltip>
-                            <TooltipTrigger>
+                            <TooltipTrigger aria-label="Profile updated since last generation">
                               <AlertTriangle className="h-4 w-4 text-yellow-500" />
                             </TooltipTrigger>
                             <TooltipContent>
@@ -240,7 +248,14 @@ export default function SitesPage() {
                       </div>
                     </TableCell>
                     <TableCell>{site.theme}</TableCell>
-                    <TableCell>{statusBadge(site.status)}</TableCell>
+                    <TableCell>
+                      {statusBadge(site.status)}
+                      {site.status === 'failed' && site.error_message && (
+                        <p className="mt-1 max-w-xs break-words text-xs text-destructive">
+                          {site.error_message}
+                        </p>
+                      )}
+                    </TableCell>
                     <TableCell>{formatDate(site.generated_at)}</TableCell>
                     <TableCell>
                       {site.status === 'ready' && site.public_url ? (
@@ -264,24 +279,21 @@ export default function SitesPage() {
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                onClick={() => {
-                                  if (site.type === 'portfolio') {
-                                    genPortfolio.mutate({ theme: site.theme });
-                                  }
-                                }}
+                                aria-label="Retry generation"
+                                disabled={retryMut.isPending}
+                                onClick={() => handleRetry(site)}
                               >
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
                             </TooltipTrigger>
-                            <TooltipContent>
-                              {site.error_message || 'Retry generation'}
-                            </TooltipContent>
+                            <TooltipContent>Retry generation</TooltipContent>
                           </Tooltip>
                         )}
                         {site.type === 'targeted' && (
                           <Button
                             variant="ghost"
                             size="icon"
+                            aria-label="Delete site"
                             onClick={() => setDeleteTarget(site)}
                           >
                             <Trash2 className="h-4 w-4" />

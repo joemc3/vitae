@@ -21,8 +21,14 @@ def test_the_admin_app_has_the_servers_words():
 
 def test_the_server_writes_only_these_words():
     worker = (ROOT / "src-api/app/worker.py").read_text()
+    # The site's part of the worker, not the document's or the resume's.
+    site_part = worker[worker.index("async def generate_site_job") : worker.index("RESUME_TOO_LONG")]
     service = (ROOT / "src-api/app/services/site_service.py").read_text()
-    written = re.findall(r'\bsite\.status = "(\w+)"', worker)
-    written += re.findall(r'\b_finish_site\([^)]*?"(\w+)"', worker)
+    router = (ROOT / "src-api/app/routers/sites.py").read_text()
+    queue = (ROOT / "src-api/app/services/job_queue.py").read_text()
+    written = re.findall(r'\.values\(status="(\w+)"', site_part)
+    written += re.findall(r'\b_finish_site\([^)]*?"(\w+)"', site_part)
     written += re.findall(r'\bstatus ?= ?"(\w+)"', service)
+    written += re.findall(r'\.values\(status="(\w+)"', router)
+    written += re.findall(r'\.values\(status="(\w+)"', queue)
     assert set(written) == set(get_args(SiteStatus))

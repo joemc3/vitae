@@ -326,6 +326,12 @@ Edit `docker-compose.prod.yml` in the repo, commit, push to `main`. The deploy j
 
 For an out-of-band tweak: edit `/opt/vitae/docker-compose.prod.yml` directly on the VPS and run `sudo docker compose -f docker-compose.prod.yml up -d`. The next deploy will overwrite your edit — sync it back to the repo first if you want it to stick.
 
+### Updating the public sites' nginx configuration
+
+`nginx/sites.conf` is copied to `/opt/vitae/public-sites.conf` on every deploy, but `docker compose up -d` leaves an unchanged `vitae-public-sites` container running, which keeps the old file. So the deploy first tries the new file with `nginx -t` in a container of its own, stops there if it is bad, and restarts `vitae-public-sites` after `up -d`. By hand: `sudo docker compose -f /opt/vitae/docker-compose.prod.yml run --rm --no-deps -T vitae-public-sites nginx -t`, then `... restart vitae-public-sites`. After a deploy that stopped there, the bad file is still on the server and the next restart of that container would read it, so put a good one in place soon.
+
+What the file decides: every page, redirect and error is sent with `Cache-Control: no-store`, so a browser never shows a site that has been regenerated or deleted from its own copy; only the generated files under `/_next/static/` (their names change with their content) are kept for a year. `/resumes/` answers 404: the PDFs of the resumes are stored there for the app's own use. The portfolio's download link goes to `<portfolio>/resume.pdf`, a copy the worker makes.
+
 ### Updating the `.env` file
 
 `.env` is **not** synced from the repo. Edit it on the VPS directly, then:

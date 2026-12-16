@@ -1,10 +1,51 @@
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.resume import Resume
+
+# A general resume's PDF is kept in this folder under the user's, a targeted one beside
+# it. The row alone cannot say which is which: deleting a targeted resume's job posting
+# empties its job_posting_id and it would look general.
+GENERAL_FOLDER = "general"
+
+
+def resume_pdf_path(user_id: uuid.UUID, resume_id: uuid.UUID, general: bool) -> Path:
+    folder = Path(settings.output_dir) / "resumes" / str(user_id)
+    if general:
+        folder = folder / GENERAL_FOLDER
+    return folder / f"{resume_id}.pdf"
+
+
+async def newest_general_resume(db: AsyncSession, user_id: uuid.UUID) -> Resume | None:
+    """The general resume the portfolio's download link is made from: the newest ready one."""
+    result = await db.execute(
+        select(Resume)
+        .where(
+            Resume.user_id == user_id,
+            Resume.status == "ready",
+            Resume.file_path.contains(f"/{GENERAL_FOLDER}/"),
+        )
+        .order_by(Resume.generated_at.desc().nulls_last(), Resume.created_at.desc(), Resume.id)
+        .limit(1)
+        # The publisher asks again after it has written, to see what changed meanwhile.
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def has_public_resume(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether the portfolio links to a resume: one is published and it is current.
+
+    The publisher (app.services.public_files) puts the same row's PDF on the site, so the
+    link is never dead.
+    """
+    resume = await newest_general_resume(db, user_id)
+    return resume is not None and not resume.stale and Path(resume.file_path).is_file()
 
 
 def is_resume_stale(

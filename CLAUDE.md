@@ -116,6 +116,13 @@ make tidy                                 # Stop and remove this repo's dev cont
 
 **Run `make check-image` by hand after changing a Dockerfile, a compose file or the dependencies** (`pyproject.toml`, `uv.lock`, the generator's packages). It builds the image and fails if the production commands cannot start with no network, or ask a proxy for anything while starting. The deploy workflow runs the same check before it pushes the image. `make check` only reads the files (`tests/unit/test_image_start.py`), so it stays quick and offline.
 
+## What is public, and how a job ends
+
+- Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when that copy exists and is current.
+- Deleting a site commits the row before it removes the folder; the worker checks for its row after its last write and removes the folder if it is gone, and at start removes slug-shaped folders that have no row. The start also moves general résumés stored before December 2026 into `general/` (recognised by their public copy) and removes public copies outside a portfolio (`settle_published_resumes`). Photos are published as `profile-photo/<hash>.<ext>`.
+- nginx sends `Cache-Control: no-store` for everything except `/_next/static/` (one year, immutable). Deploy tries the file with `nginx -t` in a throwaway container, then restarts `vitae-public-sites`, since `up -d` does not reload a changed config.
+- Each worker job ends itself at its own limit (`SITE_SECONDS`, `RESUME_SECONDS`, `DOCUMENT_SECONDS` in `app/worker.py`, one `next build` `BUILD_SECONDS`); a job cancelled by a worker shutdown leaves its row alone, since arq runs it again. `error_message` is a sentence for a person (`app/services/job_errors.py`); detail goes to the log. Rows nobody will finish are ended `failed` when read (`app/services/job_queue.py`), and enqueueing reconnects, gives up after 5 s and fails the row in the same answer.
+
 ## REST API Endpoints
 
 ### Currently Implemented
@@ -152,6 +159,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required)
 - `GET /api/sites` — List all sites with stale detection (JWT required)
 - `GET /api/sites/:id` — Get site details (JWT required)
+- `POST /api/sites/:id/retry` — Run a failed site again, portfolio or targeted (JWT required; 409 unless it failed)
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
 - `POST /api/resumes/general` — Generate general resume PDF (JWT required)
 - `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required)

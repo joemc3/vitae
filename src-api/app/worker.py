@@ -1,7 +1,7 @@
 import asyncio
 import logging
-import shutil
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,6 +10,8 @@ from weakref import WeakValueDictionary
 from arq.connections import RedisSettings
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import settings
 from app.logging_setup import configure_app_logging
@@ -18,10 +20,25 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.site import Site
-from app.models.user import User
 from app.services.document_parser import parse_document
+from app.services.job_errors import (
+    DOCUMENT_FAILED,
+    RESUME_FAILED,
+    SITE_FAILED,
+    JobError,
+    reason_for,
+)
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.profile_tailor import tailor_profile
+from app.services.public_files import (
+    photo_name,
+    publish_general_resume,
+    publish_photo,
+    remove_deleted_sites,
+    remove_files_of_deleted_site,
+    settle_published_resumes,
+)
+from app.services.resume_service import has_public_resume, resume_pdf_path
 from app.services.site_generator import build_input_json, cleanup_generation_dir, run_generator, write_input_file
 from app.services.resume_generator import (
     build_general_prompt,
@@ -35,6 +52,14 @@ from app.services.resume_generator import (
 
 configure_app_logging()
 logger = logging.getLogger(__name__)
+
+# How long a job may run. Each job ends itself at its own limit, so that it can record
+# why: arq cancels a job past `job_timeout` and leaves the row as it was. A site's
+# limit counts the wait for another build of the same site. (`next build` has its own,
+# in app.services.site_generator.)
+SITE_SECONDS = 30 * 60
+RESUME_SECONDS = 14 * 60
+DOCUMENT_SECONDS = 10 * 60
 
 
 def get_redis_settings() -> RedisSettings:
@@ -50,6 +75,12 @@ async def startup(ctx):
     engine = create_async_engine(settings.database_url)
     ctx["engine"] = engine
     ctx["session_factory"] = async_sessionmaker(engine, expire_on_commit=False)
+    for tidy in (remove_deleted_sites, settle_published_resumes):
+        try:
+            await tidy(ctx["session_factory"])
+        except Exception as e:
+            # Not worth keeping the worker down: the next start tries again.
+            logger.error(f"{tidy.__name__} failed: {type(e).__name__}: {e}")
     logger.info("Worker started")
 
 
@@ -59,7 +90,43 @@ async def shutdown(ctx):
     logger.info("Worker shut down")
 
 
+# A job cancelled by the worker's shutdown (a deploy) is run again by arq, so a plain
+# CancelledError leaves the row alone. Only our own time limit, which arq does not
+# repeat, ends a row as failed.
+
+
+async def _end_row(session_factory, model, row_id, states: tuple[str, ...], reason: str) -> None:
+    """Mark a row failed from one of `states`, in a session of its own (the job's may be cut mid-query)."""
+    try:
+        async with session_factory() as session:
+            await session.execute(
+                update(model)
+                .where(model.id == row_id, model.status.in_(states))
+                .values(status="failed", error_message=reason)
+            )
+            await session.commit()
+    except Exception as e:
+        # The API ends rows nobody finishes (app.services.job_queue.fail_overdue).
+        logger.error(f"Could not record the failure of {model.__tablename__} {row_id}: {type(e).__name__}: {e}")
+
+
 async def parse_document_job(ctx, doc_id: str):
+    try:
+        async with asyncio.timeout(DOCUMENT_SECONDS):
+            await _parse_document(ctx, doc_id)
+    except TimeoutError:
+        logger.error(f"Parsing document {doc_id} took more than {DOCUMENT_SECONDS // 60} minutes")
+        await _end_row(
+            ctx["session_factory"],
+            Document,
+            uuid.UUID(doc_id),
+            ("processing",),
+            f"Reading the file took more than {DOCUMENT_SECONDS // 60} minutes and was stopped. "
+            "Delete it and upload it again; if it happens again, try a smaller file.",
+        )
+
+
+async def _parse_document(ctx, doc_id: str):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
         result = await session.execute(
@@ -80,7 +147,7 @@ async def parse_document_job(ctx, doc_id: str):
             logger.error(f"Failed to parse document {doc_id}: {e}")
             document.status = "failed"
             # Named, so a list of failures says which file each reason belongs to.
-            document.error_message = f"{document.filename}: {e}"
+            document.error_message = f"{document.filename}: {reason_for(e, DOCUMENT_FAILED)}"
 
         try:
             await session.commit()
@@ -101,12 +168,54 @@ async def parse_document_job(ctx, doc_id: str):
 # One lock per site being generated, gone again when no job holds it.
 _site_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+SITE_TOO_LONG = (
+    "The site was not finished after 30 minutes, the wait for other builds included, and was stopped. "
+    "Press Retry; if it happens again, the server's log has the details."
+)
+SITE_NEVER_STARTED = (
+    "This site waited more than 30 minutes behind other builds and was never started. "
+    "Press Retry."
+)
+POSTING_DELETED = (
+    "The job posting this site was made for has been deleted, so it cannot be built. "
+    "Delete the site and make a new one for another posting."
+)
+
+
+@dataclass
+class _SiteRun:
+    site_id: uuid.UUID
+    holding: bool = False
+    output_path: str | None = None
+
 
 async def generate_site_job(ctx, site_id: str):
-    # A portfolio can be regenerated while it is being generated. The second job waits
-    # here before it touches the row or the site's files, and the row stays `queued`.
-    async with _site_locks.setdefault(site_id, asyncio.Lock()):
-        await _generate_site(ctx, site_id)
+    run = _SiteRun(uuid.UUID(site_id))
+    try:
+        try:
+            async with asyncio.timeout(SITE_SECONDS):
+                # A portfolio can be regenerated while it is being generated. The second job
+                # waits here before it touches the row or the site's files, and the row stays
+                # `queued`.
+                async with _site_locks.setdefault(site_id, asyncio.Lock()):
+                    run.holding = True
+                    await _generate_site(ctx, run)
+        except TimeoutError:
+            logger.error(f"Site {site_id} ran out of time ({'building' if run.holding else 'waiting'})")
+            # Holding the lock the row says `generating`; still waiting, `queued`. Moving
+            # only that state keeps a row that has been requested again as it is.
+            await _end_row(
+                ctx["session_factory"],
+                Site,
+                run.site_id,
+                ("generating",) if run.holding else ("queued",),
+                SITE_TOO_LONG if run.holding else SITE_NEVER_STARTED,
+            )
+    finally:
+        # Whatever happened, and after the last write. The API commits a deletion before
+        # it removes the folder, so one of the two always comes second.
+        if run.output_path:
+            await remove_files_of_deleted_site(ctx["session_factory"], run.site_id, run.output_path)
 
 
 async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> None:
@@ -120,19 +229,24 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
     )
 
 
-async def _generate_site(ctx, site_id: str):
+async def _generate_site(ctx, run: _SiteRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
-        result = await session.execute(
-            select(Site).where(Site.id == uuid.UUID(site_id))
+        # The site may have been deleted since the job was queued, or ended as failed by
+        # the API (nobody was working on it): then there is nothing to do.
+        claimed = await session.execute(
+            update(Site)
+            .where(Site.id == run.site_id, Site.status.in_(("queued", "generating")))
+            .values(status="generating")
         )
-        site = result.scalar_one_or_none()
-        if site is None:
-            logger.error(f"Site {site_id} not found")
-            return
-
-        site.status = "generating"
         await session.commit()
+        if claimed.rowcount == 0:
+            logger.info(f"Site {run.site_id} is gone or already ended; nothing to generate")
+            return
+        site = await session.get(Site, run.site_id)
+        if site is None:
+            return
+        run.output_path = site.output_path
 
         try:
             # Load profile
@@ -142,20 +256,19 @@ async def _generate_site(ctx, site_id: str):
             profile = result.scalar_one()
             profile_data = profile.data
 
-            # Load user for username
-            result = await session.execute(
-                select(User).where(User.id == site.user_id)
-            )
-            user = result.scalar_one()
-
             job_posting_dict = None
 
             # For targeted sites, tailor the profile
-            if site.type == "targeted" and site.job_posting_id:
-                result = await session.execute(
-                    select(JobPosting).where(JobPosting.id == site.job_posting_id)
-                )
-                job_posting = result.scalar_one()
+            if site.type == "targeted":
+                job_posting = None
+                if site.job_posting_id:
+                    result = await session.execute(
+                        select(JobPosting).where(JobPosting.id == site.job_posting_id)
+                    )
+                    job_posting = result.scalar_one_or_none()
+                if job_posting is None:
+                    # Building it from the whole profile would publish what was meant to be tailored.
+                    raise JobError(POSTING_DELETED)
                 job_posting_dict = {
                     "title": job_posting.title,
                     "company": job_posting.company,
@@ -178,24 +291,21 @@ async def _generate_site(ctx, site_id: str):
                         db=session,
                     )
 
-            # Check if user has a non-stale general resume
-            result = await session.execute(
-                select(Resume).where(
-                    Resume.user_id == site.user_id,
-                    Resume.job_posting_id.is_(None),
-                    Resume.status == "ready",
-                    Resume.stale == False,
-                )
-            )
-            has_resume = result.scalar_one_or_none() is not None
+            # The link to the general resume, if one is published for the portfolio.
+            has_resume = await has_public_resume(session, site.user_id)
 
-            # Set photo URL for generator (relative to site root)
+            # The photo is published under a name made from its content (relative to the
+            # site root), so a replaced photo never shows an old copy a browser kept.
+            photo_source = None
+            published_name = None
             if profile.photo_path:
-                src_photo = Path(settings.upload_dir) / profile.photo_path
-                if src_photo.exists():
+                candidate = Path(settings.upload_dir) / profile.photo_path
+                if candidate.is_file():
+                    photo_source = candidate
+                    published_name = await asyncio.to_thread(photo_name, candidate)
                     if "basics" not in profile_data:
                         profile_data["basics"] = {}
-                    profile_data["basics"]["photo"] = f"profile-photo/{src_photo.name}"
+                    profile_data["basics"]["photo"] = f"profile-photo/{published_name}"
 
             # Build and write input
             output_dir = str(Path(settings.output_dir) / site.output_path)
@@ -214,40 +324,95 @@ async def _generate_site(ctx, site_id: str):
             # Run generator
             await run_generator(input_path)
 
-            # Copy profile photo to output if it exists
-            if profile.photo_path:
-                src_photo = Path(settings.upload_dir) / profile.photo_path
-                if src_photo.exists():
-                    dst_photo = Path(output_dir) / "profile-photo" / src_photo.name
-                    dst_photo.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(str(src_photo), str(dst_photo))
+            await asyncio.to_thread(publish_photo, Path(output_dir), photo_source, published_name)
+            if site.type == "portfolio":
+                await publish_general_resume(session, site.user_id)
 
             # Success
             await _finish_site(session, site.id, "ready", generated_at=datetime.now(timezone.utc))
-            logger.info(f"Generated site {site_id} at {site.output_path}")
+            await session.commit()
+            logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
         except Exception as e:
-            logger.error(f"Failed to generate site {site_id}: {e}")
-            await _finish_site(session, site.id, "failed", error_message=str(e))
-
-        finally:
-            cleanup_generation_dir(uuid.UUID(site_id))
+            logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))
+            await session.rollback()
+            await _finish_site(session, run.site_id, "failed", error_message=reason_for(e, SITE_FAILED))
             await session.commit()
 
+        finally:
+            cleanup_generation_dir(run.site_id)
 
-async def generate_resume_job(ctx, resume_id: str):
+
+RESUME_TOO_LONG = (
+    "Making the resume took more than 14 minutes and was stopped. "
+    "Delete it and make it again; if it happens again, the server's log has the details."
+)
+RESUME_POSTING_DELETED = (
+    "The job posting this resume was made for has been deleted, so it cannot be made. "
+    "Delete the resume and make a new one for another posting."
+)
+RESUME_ACTIVE = ("queued", "tailoring", "rendering")
+
+
+@dataclass
+class _ResumeRun:
+    resume_id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    general: bool | None = None
+    pdf_path: Path | None = None
+
+
+async def generate_resume_job(ctx, resume_id: str, general: bool | None = None):
+    # `general` comes with the request. The row cannot be trusted for it: deleting the job
+    # posting empties job_posting_id, and a targeted resume would be made, and published,
+    # as a general one. None: a job queued before the request said so.
+    run = _ResumeRun(uuid.UUID(resume_id), general=general)
+    try:
+        try:
+            async with asyncio.timeout(RESUME_SECONDS):
+                await _generate_resume(ctx, run)
+        except TimeoutError:
+            logger.error(f"Resume {resume_id} ran out of time")
+            await _end_row(ctx["session_factory"], Resume, run.resume_id, RESUME_ACTIVE, RESUME_TOO_LONG)
+    finally:
+        await _settle_resume(ctx, run)
+
+
+async def _settle_resume(ctx, run: _ResumeRun) -> None:
+    """After the last write: keep nothing for a resume that was deleted or did not finish, and republish.
+
+    The API removes a resume's row before its PDF and then publishes again; the job does
+    the same after its own last write, so whichever comes second leaves the right state.
+    """
+    try:
+        async with ctx["session_factory"]() as session:
+            current = (
+                await session.execute(select(Resume.status).where(Resume.id == run.resume_id))
+            ).scalar_one_or_none()
+            if run.pdf_path is not None and current != "ready":
+                run.pdf_path.unlink(missing_ok=True)
+            if run.general and run.user_id is not None:
+                await publish_general_resume(session, run.user_id)
+    except Exception as e:
+        logger.error(f"Could not settle resume {run.resume_id}: {type(e).__name__}: {e}")
+
+
+async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
-        result = await session.execute(
-            select(Resume).where(Resume.id == uuid.UUID(resume_id))
+        claimed = await session.execute(
+            update(Resume).where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE)).values(status="tailoring")
         )
-        resume = result.scalar_one_or_none()
-        if resume is None:
-            logger.error(f"Resume {resume_id} not found")
-            return
-
-        resume.status = "tailoring"
         await session.commit()
+        if claimed.rowcount == 0:
+            logger.info(f"Resume {run.resume_id} is gone or already ended; nothing to generate")
+            return
+        resume = await session.get(Resume, run.resume_id)
+        if resume is None:
+            return
+        run.user_id = resume.user_id
+        if run.general is None:
+            run.general = resume.job_posting_id is None
 
         try:
             # Load profile
@@ -260,11 +425,15 @@ async def generate_resume_job(ctx, resume_id: str):
             model = await resolve_model(session, resume.user_id)
 
             # Build prompt
-            if resume.job_posting_id:
+            if run.general:
+                messages = build_general_prompt(profile_data, resume.page_target)
+            else:
                 result = await session.execute(
                     select(JobPosting).where(JobPosting.id == resume.job_posting_id)
                 )
-                job_posting = result.scalar_one()
+                job_posting = result.scalar_one_or_none()
+                if job_posting is None:
+                    raise JobError(RESUME_POSTING_DELETED)
                 job_dict = {
                     "title": job_posting.title,
                     "company": job_posting.company,
@@ -272,8 +441,6 @@ async def generate_resume_job(ctx, resume_id: str):
                     "requirements": job_posting.requirements,
                 }
                 messages = build_targeted_prompt(profile_data, job_dict, resume.page_target)
-            else:
-                messages = build_general_prompt(profile_data, resume.page_target)
 
             # LLM call
             from app.services import llm_service
@@ -298,7 +465,7 @@ async def generate_resume_job(ctx, resume_id: str):
             while actual_pages > resume.page_target and trim_attempts < 2:
                 trim_attempts += 1
                 logger.info(
-                    f"Resume {resume_id}: {actual_pages} pages > target {resume.page_target}, "
+                    f"Resume {run.resume_id}: {actual_pages} pages > target {resume.page_target}, "
                     f"trim attempt {trim_attempts}"
                 )
                 trim_messages = build_trim_prompt(resume_content, actual_pages, resume.page_target)
@@ -312,48 +479,45 @@ async def generate_resume_job(ctx, resume_id: str):
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)
                 actual_pages = count_pdf_pages(pdf_bytes)
 
-            # Save PDF to disk
-            resume_dir = Path(settings.output_dir) / "resumes" / str(resume.user_id)
-            resume_dir.mkdir(parents=True, exist_ok=True)
-            pdf_path = resume_dir / f"{resume.id}.pdf"
+            # Save PDF to disk (never in a site's folder: _settle_resume publishes a general one)
+            pdf_path = resume_pdf_path(resume.user_id, resume.id, run.general)
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
             pdf_path.write_bytes(pdf_bytes)
-
-            # If general resume, also copy to portfolio output for public download
-            if resume.job_posting_id is None:
-                result = await session.execute(
-                    select(User).where(User.id == resume.user_id)
-                )
-                user = result.scalar_one()
-                if user.username:
-                    public_dir = Path(settings.output_dir) / user.username
-                    public_dir.mkdir(parents=True, exist_ok=True)
-                    public_pdf = public_dir / "resume.pdf"
-                    public_pdf.write_bytes(pdf_bytes)
-                    logger.info(f"Copied general resume to {public_pdf}")
+            run.pdf_path = pdf_path
 
             # Success
             resume.file_path = str(pdf_path)
             resume.actual_pages = actual_pages
             resume.status = "ready"
+            # Marked as changed: the API may have written a reason since the row was read.
+            resume.error_message = None
+            flag_modified(resume, "error_message")
             resume.generated_at = datetime.now(timezone.utc)
-            logger.info(f"Generated resume {resume_id}: {actual_pages} pages")
+            await session.commit()
+            logger.info(f"Generated resume {run.resume_id}: {actual_pages} pages")
+
+        except StaleDataError:
+            # Deleted while it was made: _settle_resume removes the PDF.
+            logger.info(f"Resume {run.resume_id} was deleted while it was made")
+            await session.rollback()
 
         except Exception as e:
-            logger.error(f"Failed to generate resume {resume_id}: {e}")
-            resume.status = "failed"
-            resume.error_message = str(e)
-
-        finally:
+            logger.error(f"Failed to generate resume {run.resume_id}: {e}", exc_info=not isinstance(e, JobError))
+            await session.rollback()
+            await session.execute(
+                update(Resume)
+                .where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE))
+                .values(status="failed", error_message=reason_for(e, RESUME_FAILED))
+            )
             await session.commit()
 
 
 class WorkerSettings:
     functions = [parse_document_job, generate_site_job, generate_resume_job]
-    # arq's default is 300 s per job, and a job past it is cancelled without its
-    # status being set to failed. A targeted site can spend two tailoring calls of up
-    # to TAILOR_TIMEOUT_SECONDS (300 s) before `next build`; a résumé up to three AI
-    # calls of 120 s plus rendering. 15 minutes covers both.
-    job_timeout = 900
+    # arq's default is 300 s per job, and a job past it is cancelled without its status
+    # being set to failed. Each job ends itself at its own limit above, so this only
+    # catches a job that cannot: a minute more than the longest of them.
+    job_timeout = max(SITE_SECONDS, RESUME_SECONDS, DOCUMENT_SECONDS) + 60
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = get_redis_settings()
