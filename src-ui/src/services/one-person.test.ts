@@ -102,6 +102,27 @@ it('starts again when Back brings an old page out of memory, not for the same pe
   expect(reload).toHaveBeenCalledTimes(2);
 });
 
+it('goes on for the same person who signed in again elsewhere, and signs them out at once', async () => {
+  const token = (sub: string, exp: number) => `h.${btoa(JSON.stringify({ sub, exp })).replace(/=/g, '')}.s`;
+  stored = token('jane', 1);
+  const api = await freshPage();
+  await api.getSites();
+  stored = token('jane', 2);
+  await api.getSites();
+  expect(sent[1]).toBe(`/api/sites Bearer ${token('jane', 2)}`);
+  pageshow({ persisted: true });
+  expect(reload).not.toHaveBeenCalled();
+  api.changePerson(null);
+  expect(stored).toBeNull();
+
+  stored = token('jane', 1);
+  const other = await freshPage();
+  await other.getSites();
+  stored = token('john', 2);
+  await expect(other.getSites()).rejects.toThrow();
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
 it('opens the app as the person who signed in', async () => {
   stored = null;
   const api = await freshPage();

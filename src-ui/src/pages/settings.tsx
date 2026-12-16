@@ -61,8 +61,9 @@ function UsernameSection() {
       const res = await setUsernameApi({ username });
       await showSaved(res.username);
     } catch (err) {
-      // With no answer from the server the name may have been saved all the same: ask.
-      if (!(err as { response?: unknown })?.response) {
+      // With no answer, or one from a proxy that got none, the name may have been saved: ask.
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (!status || status >= 500) {
         const now = await getUsername().catch(() => null);
         if (now?.username === username) {
           await showSaved(username);

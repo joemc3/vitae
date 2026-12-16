@@ -104,9 +104,12 @@ describe('Settings, Username', () => {
     expect(box().value).toBe('jane');
   });
 
-  it('says the name is set when the answer was lost but the name was saved', async () => {
+  it.each([
+    ['no answer', new Error('Network Error')],
+    ['a proxy that got none', { response: { status: 504, data: '<html>' } }],
+  ])('says the name is set when the answer was lost but the name was saved: %s', async (_, lost) => {
     getUsername.mockResolvedValueOnce({ username: null });
-    setUsername.mockRejectedValue(new Error('Network Error'));
+    setUsername.mockRejectedValue(lost);
     renderPage();
     await flush();
     getUsername.mockResolvedValue({ username: 'jane' });

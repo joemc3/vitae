@@ -48,6 +48,21 @@ const api = axios.create({
 let pageToken: string | null | undefined;
 let leaving = false;
 
+function personOf(token: string): string {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload)).sub ?? token;
+  } catch {
+    return token;
+  }
+}
+
+// The same person has another token after signing in again on another tab.
+function isThisPagesPerson(stored: string | null): boolean {
+  if (stored === pageToken) return true;
+  return !!stored && !!pageToken && personOf(stored) === personOf(pageToken);
+}
+
 // Asked in nobody's name, so a page left on the sign-in form serves whoever fills it in.
 const FOR_ANYONE = ['/api/config', '/api/auth/login', '/api/auth/register'];
 
@@ -55,7 +70,7 @@ export function changePerson(token: string | null) {
   leaving = true;
   if (token) {
     localStorage.setItem('authToken', token);
-  } else if (pageToken === undefined || localStorage.getItem('authToken') === pageToken) {
+  } else if (pageToken === undefined || isThisPagesPerson(localStorage.getItem('authToken'))) {
     // Only this page's own person is signed out, not one who signed in on another tab since.
     localStorage.removeItem('authToken');
   }
@@ -65,7 +80,7 @@ export function changePerson(token: string | null) {
 function tokenOfThisPage(): string | null {
   const stored = localStorage.getItem('authToken');
   if (pageToken === undefined) pageToken = stored;
-  if (leaving || stored !== pageToken) {
+  if (leaving || !isThisPagesPerson(stored)) {
     // Another tab signed in or out: start again as whoever is signed in now.
     if (!leaving) window.location.reload();
     leaving = true;
@@ -76,7 +91,7 @@ function tokenOfThisPage(): string | null {
 
 // Back can bring a whole old page out of the browser's memory, with what it showed.
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && (leaving || localStorage.getItem('authToken') !== pageToken)) {
+  if (event.persisted && (leaving || !isThisPagesPerson(localStorage.getItem('authToken')))) {
     window.location.reload();
   }
 });
