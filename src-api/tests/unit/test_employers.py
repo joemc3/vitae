@@ -7,6 +7,7 @@ from app.services.employers import (
     group_indexes,
     heading,
     normalise_company,
+    normalise_text,
     parse_date,
     shows_own_company,
     strip_groups,
@@ -46,6 +47,41 @@ class TestSameCompany:
     )
     def test_kept_apart(self, pair):
         assert normalise_company(pair[0]) != normalise_company(pair[1])
+
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            ("C", "C++"),
+            ("C", "C#"),
+            ("C++", "C#"),
+            ("Disney", "Disney+"),
+            ("A+", "A"),
+            ("\u30ac\u30b9", "\u30ab\u30b9"),  # voicing mark: ガス and カス
+            ("\u30d1\u30d1", "\u30cf\u30cf"),
+            ("\u091f\u093e\u091f\u093e", "\u091f\u0940\u091f\u0940"),  # vowel signs: टाटा and टीटी
+        ],
+    )
+    def test_marks_and_symbols_that_make_a_name_another_keep_it_apart(self, pair):
+        assert normalise_company(pair[0]) != normalise_company(pair[1])
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ["Caf\u00e9", "Cafe", "Cafe\u0301"],
+            ["\u30ac\u30b9", "\u30ab\u3099\u30b9"],  # composed and decomposed
+            ["\u0915\u093c\u0902\u092a\u0928\u0940", "\u0958\u0902\u092a\u0928\u0940"],  # nukta composed or not
+            ["\u0411\u043e\u0301\u0440", "\u0411\u043e\u0440"],  # Cyrillic accent dropped
+            ["\u03ac\u03bb\u03c6\u03b1", "\u03b1\u03bb\u03c6\u03b1"],  # Greek accent dropped
+        ],
+    )
+    def test_spellings_of_the_same_name_are_equal(self, names):
+        assert len({normalise_company(n) for n in names}) == 1
+
+    def test_normalise_text_folds_the_same_way(self):
+        assert normalise_text("Caf\u00e9 Lead") == normalise_text("cafe lead")
+        assert normalise_text("C++ Developer") != normalise_text("C Developer")
+        assert normalise_text("\u30ac\u30b9") != normalise_text("\u30ab\u30b9")
+        assert normalise_text("\u30ac\u30b9") == normalise_text("\u30ab\u3099\u30b9")
 
     def test_a_name_that_is_only_a_legal_form_keeps_it(self):
         assert normalise_company("Inc.") == "inc"
@@ -279,6 +315,38 @@ class TestGroupingComesBackToWhatAModelReturned:
         returned = [job("Fernhill", "Intern", "2014", "2015")]
         with_groups_from(returned, self.ORIGINAL)
         assert "employer_group" not in returned[0]
+
+
+class TestPlaceholderNames:
+    NAMES = ["Confidential", "CONFIDENTIAL", "Undisclosed", "unknown", "Various", "None", "N/A", "n/a", "NA",
+             "TBD", "Not specified", "not disclosed"]
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_never_grouped_by_the_rule(self, name):
+        assert group_indexes([job(name, "A"), job(name, "B")]) == [[0], [1]]
+
+    def test_grouped_by_hand_all_the_same(self):
+        pair = [job("Confidential", "A", employer_group="g"), job("Confidential", "B", employer_group="g")]
+        assert group_indexes(pair) == [[0, 1]]
+
+    def test_a_real_name_that_contains_one_is_grouped(self):
+        assert group_indexes([job("Various Artists"), job("various artists inc")]) == [[0, 1]]
+
+    def test_positions_set_apart_stay_apart_and_hand_made_groups_hold_when_a_model_returns_them(self):
+        original = [
+            job("Confidential", "Analyst", "2018", employer_group="mine"),
+            job("Confidential", "Manager", "2020", employer_group="mine"),
+            job("Confidential", "Intern", "2012"),
+            job("Confidential", "Clerk", "2009"),
+        ]
+        returned = [
+            job("Confidential", "Clerk", "2009"),
+            job("Confidential", "Manager", "2020"),
+            job("Confidential", "Intern", "2012"),
+            job("Confidential", "Analyst", "2018"),
+        ]
+        groups = group_indexes(with_groups_from(returned, original))
+        assert sorted(map(sorted, groups)) == [[0], [1, 3], [2]]
 
 
 def test_module_exposes_the_field_name():

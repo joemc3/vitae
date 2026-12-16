@@ -7,6 +7,8 @@ const B = 'token-of-b';
 let stored: string | null;
 let sent: string[];
 let refuse = false;
+// Holds every answer back until it is opened.
+let gate: Promise<void> | null = null;
 // Decides an answer where a test needs more than all-or-nothing; `config` is what was sent.
 let answer: ((config: { url?: string; headers: { Authorization?: unknown }; data?: unknown }) => number) | null = null;
 const replace = vi.fn();
@@ -17,6 +19,7 @@ async function freshPage() {
   vi.resetModules();
   const adapter: AxiosAdapter = async (config) => {
     sent.push(`${config.url} ${config.headers.Authorization ?? 'nobody'}`);
+    if (gate) await gate;
     const status = answer ? answer(config) : refuse ? 401 : 200;
     const response = { data: [], status, statusText: '', headers: {}, config };
     if (status === 401) throw new AxiosError('refused', undefined, config, null, response);
@@ -31,6 +34,7 @@ beforeEach(() => {
   sent = [];
   refuse = false;
   answer = null;
+  gate = null;
   replace.mockReset();
   reload.mockReset();
   vi.stubGlobal('localStorage', {
@@ -237,4 +241,35 @@ it('goes to the sign-in page when nothing is stored any more', async () => {
   await expect(api.getSites()).rejects.toThrow();
   expect(sent).toHaveLength(2);
   expect(replace).toHaveBeenCalledWith('/login');
+});
+
+// The sign-in form is done and the browser is loading /app when the old check is refused.
+async function refusedAfterSignIn(signedIn: string) {
+  stored = token('jane', 1);
+  const api = await freshPage();
+  await api.getSites();
+  let open: () => void = () => {};
+  gate = new Promise((r) => (open = r));
+  answer = () => 401;
+  const old = api.getSites().catch(() => {});
+  await new Promise((r) => setTimeout(r, 0)); // the request is out
+  api.changePerson(signedIn);
+  open();
+  await old;
+}
+
+it('does not undo the sign-in just made when the same person\'s old request is refused late', async () => {
+  const mine = token('jane', 2);
+  await refusedAfterSignIn(mine);
+  expect(stored).toBe(mine);
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(replace).toHaveBeenLastCalledWith('/app');
+});
+
+it('does not undo the sign-in of somebody else either', async () => {
+  const theirs = token('john', 2);
+  await refusedAfterSignIn(theirs);
+  expect(stored).toBe(theirs);
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(replace).toHaveBeenLastCalledWith('/app');
 });

@@ -122,5 +122,6 @@ class ProfileResponse(BaseModel):
 class SectionUpdate(BaseModel):
     """One section as the page opened it (`base`) and as it should be saved (`value`)."""
 
-    base: Any = None
-    value: Any = None
+    # Both are required: a missing `value` must not empty a section. An explicit null is empty.
+    base: Any
+    value: Any

@@ -44,10 +44,40 @@ _MONTHS = {
 _PRESENT_WORDS = frozenset({"present", "current", "now", "ongoing", "today", "to date"})
 
 
+_KEPT_SYMBOLS = "+#"  # part of a word: "C", "C++" and "C#", "Disney" and "Disney+" differ
+_ACCENTED_SCRIPTS = ("LATIN", "GREEK", "CYRILLIC")
+
+
 def _fold(text: str) -> str:
-    """Case, accents and Unicode variants made equal."""
-    decomposed = unicodedata.normalize("NFKD", text)
-    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+    """Case, accents and Unicode variants made equal.
+
+    A combining mark is dropped only after a Latin, Greek or Cyrillic letter (an accent).
+    After any other letter it is part of the word (a voicing mark, a vowel sign) and stays.
+    The result is composed again, so composed and decomposed spellings are equal.
+    """
+    out: list[str] = []
+    accented_base = False
+    for c in unicodedata.normalize("NFKD", text):
+        if unicodedata.category(c).startswith("M"):
+            if not accented_base:
+                out.append(c)
+            continue
+        accented_base = unicodedata.name(c, "").startswith(_ACCENTED_SCRIPTS)
+        out.append(c)
+    return unicodedata.normalize("NFC", "".join(out).casefold())
+
+
+def _words(text: str) -> str:
+    """Everything that is not a letter, digit, mark, `+`, `#` or space made a space.
+
+    Not the regex `\\w`: that does not match combining marks.
+    """
+    return "".join(
+        c
+        if c.isalnum() or c.isspace() or c in _KEPT_SYMBOLS or unicodedata.category(c).startswith("M")
+        else " "
+        for c in text
+    )
 
 
 def normalise_company(name: object) -> str:
@@ -56,8 +86,7 @@ def normalise_company(name: object) -> str:
         return ""
     text = _fold(name).replace("&", " and ")
     text = re.sub(r"[.'\u2019\u2018`]", "", text)
-    text = re.sub(r"[^\w\s]|_", " ", text)
-    words = text.split()
+    words = _words(text).split()
     if len(words) > 1 and words[0] == "the":
         words = words[1:]
     while len(words) > 1 and words[-1] in LEGAL_FORMS:
@@ -65,11 +94,22 @@ def normalise_company(name: object) -> str:
     return " ".join(words)
 
 
+# Names that say nothing about who the employer is: two of them are not one company.
+# Compared after normalising; such an entry is grouped only by hand.
+PLACEHOLDERS = frozenset(
+    normalise_company(name)
+    for name in (
+        "Confidential", "Undisclosed", "Unknown", "Various", "None", "N/A", "NA", "TBD",
+        "Not specified", "Not disclosed",
+    )
+)
+
+
 def normalise_text(text: object) -> str:
     """A title or the like, for matching only."""
     if not isinstance(text, str):
         return ""
-    return " ".join(re.sub(r"[^\w\s]|_", " ", _fold(text)).split())
+    return " ".join(_words(_fold(text)).split())
 
 
 def parse_date(text: object) -> tuple[int, int | None] | None:
@@ -142,8 +182,8 @@ def group_indexes(experience: object) -> list[list[int]]:
     read comes last, in stored order. Every index appears exactly once.
 
     An entry with employer_group is grouped by that value alone; one without it by its
-    normalised company name among the others without it. An entry with no company and no
-    group is alone.
+    normalised company name among the others without it. An entry with no company, or a placeholder
+    one ("Confidential"), and no group is alone.
     """
     if not isinstance(experience, list):
         return []
@@ -155,7 +195,7 @@ def group_indexes(experience: object) -> list[list[int]]:
             name = normalise_company(entry.get("company"))
             if group:
                 key = ("group", group)
-            elif name:
+            elif name and name not in PLACEHOLDERS:
                 key = ("name", name)
         keys.setdefault(key, []).append(index)
     # sorted() is stable: equal keys keep their stored order.
@@ -197,7 +237,11 @@ def _match_keys(entry: dict) -> list[tuple]:
     company = normalise_company(entry.get("company"))
     title = normalise_text(entry.get("title"))
     start = parse_date(entry.get("start_date")) or normalise_text(entry.get("start_date"))
-    return [("cts", company, title, start), ("ct", company, title), ("cs", company, start), ("c", company)]
+    keys = [("cts", company, title, start), ("ct", company, title)]
+    if company in PLACEHOLDERS:
+        # Many different employers hide behind such a name: only the title and date tell them apart.
+        return keys
+    return keys + [("cs", company, start), ("c", company)]
 
 
 def with_groups_from(returned: object, original: object) -> object:

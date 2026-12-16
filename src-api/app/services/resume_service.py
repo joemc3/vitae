@@ -176,8 +176,10 @@ async def mark_resumes_stale(db: AsyncSession, user_id: uuid.UUID) -> None:
     """Mark a user's resumes as made before the latest profile change.
 
     Part of the caller's transaction (profile_service.write_profile). A resume still
-    waiting in the queue is left alone: it will read the new profile. The worker clears
-    the mark when it starts on a resume, so a change made while it works marks it again.
+    waiting in the queue, or already marked, is left alone: the worker locks the profile row
+    (FOR SHARE) as it starts, so it waits for a change still being made and then reads the new
+    profile. It clears the mark in that same transaction, so a change made later, while it
+    works, marks the resume again.
     """
     await db.execute(
         update(Resume)

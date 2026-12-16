@@ -404,6 +404,16 @@ async def _settle_resume(ctx, run: _ResumeRun) -> None:
 async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
+        # Wait for an edit in progress (it holds the profile row; its marking skips a queued
+        # resume), then claim in the same short transaction: the profile read below is then
+        # the edited one, and a later edit marks the resume. Profile first, then resume, as in
+        # write_profile, so the two cannot wait for each other.
+        await session.execute(
+            select(Profile.id)
+            .join(Resume, Resume.profile_id == Profile.id)
+            .where(Resume.id == run.resume_id)
+            .with_for_update(read=True, of=Profile)
+        )
         claimed = await session.execute(
             update(Resume)
             .where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE))

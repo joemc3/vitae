@@ -118,10 +118,13 @@ api.interceptors.response.use(
   (error) => {
     // A wrong password is a 401 too, and its message belongs on the page that is open.
     if (error.response?.status === 401 && error.config?.url !== '/api/auth/login') {
+      // This page is already leaving, for a sign-in or sign-out just made: the late refusal is
+      // about a token that is gone, and must not undo that.
+      if (leaving) return Promise.reject(error);
       const config = error.config as (InternalAxiosRequestConfig & { sentAgain?: boolean }) | undefined;
       const carried = String(config?.headers?.Authorization ?? '').replace(/^Bearer /, '');
       const stored = localStorage.getItem('authToken');
-      if (stored && stored !== carried && !leaving) {
+      if (stored && stored !== carried) {
         if (isThisPagesPerson(stored)) {
           // The same person signed in again on another tab while this request was on its way,
           // so the refusal is about the old token. A 401 means the server did nothing: once more

@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -66,8 +66,10 @@ async def write_profile(
     The row is locked, `change` gets a copy of what is stored and returns the new data (it
     may raise to refuse; nothing is written then), and when the data differs, resumes are
     marked stale in the same transaction. A write that changes nothing leaves `updated_at`
-    alone, because the portfolio looks out of date by it. `fields` sets other columns
-    (guidance, generated_at) with the same data.
+    alone, because the portfolio looks out of date by it. A write that changes something
+    dates it with the clock at that moment, after the lock is taken: `now()` would give the
+    start of the transaction, and a synthesis keeps one open during its whole AI call.
+    `fields` sets other columns (guidance, generated_at) with the same data.
     """
     for attempt in range(2):
         profile = await _lock_profile(db, user_id)
@@ -75,7 +77,7 @@ async def write_profile(
             if profile is None:
                 if not create:
                     raise ProfileMissing("No profile exists to change")
-                profile = Profile(user_id=user_id, data=change({}))
+                profile = Profile(user_id=user_id, data=change({}), updated_at=func.clock_timestamp())
                 for name, value in (fields or {}).items():
                     setattr(profile, name, value)
                 db.add(profile)
@@ -86,6 +88,7 @@ async def write_profile(
                 if changed:
                     # A new object: JSONB columns do not see changes made inside the old one.
                     profile.data = new
+                    profile.updated_at = func.clock_timestamp()
                 for name, value in (fields or {}).items():
                     if getattr(profile, name) != value:
                         setattr(profile, name, value)

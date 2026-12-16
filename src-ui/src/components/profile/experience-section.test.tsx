@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { ExperienceSection } from '@/components/profile/experience-section';
 import * as api from '@/services/api';
 import type { Experience } from '@/types/api';
@@ -18,18 +18,27 @@ const jobs: Experience[] = [
 // Initech's two positions (as the server ordered them), then Globex, then a position by hand under Initech.
 const groups = [[0, 2, 3], [1]];
 
-function renderSection(experience = jobs, g: number[][] | null = groups) {
-  const client = new QueryClient();
-  const invalidate = vi.spyOn(client, 'invalidateQueries').mockResolvedValue();
-  render(
-    <QueryClientProvider client={client}>
-      <ExperienceSection experience={experience} groups={g ?? undefined} />
-    </QueryClientProvider>
-  );
-  return invalidate;
+// The profile page's own query: what the section reloads after a failed save.
+const load = vi.fn();
+function Page({ experience, g }: { experience: Experience[]; g: number[][] | null }) {
+  useQuery({ queryKey: ['profile'], queryFn: load, retry: false, initialData: 'loaded', staleTime: Infinity });
+  return <ExperienceSection experience={experience} groups={g ?? undefined} />;
 }
 
-beforeEach(() => { save.mockClear(); });
+function renderSection(experience = jobs, g: number[][] | null = groups) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Page experience={experience} g={g} />
+    </QueryClientProvider>
+  );
+}
+
+beforeEach(() => {
+  save.mockClear();
+  load.mockReset();
+  load.mockResolvedValue('loaded again');
+});
+afterEach(() => onlineManager.setOnline(true));
 
 describe('Experience grouped by company', () => {
   it('shows a company of several positions under one heading, each with its own dates', () => {
@@ -115,27 +124,89 @@ describe('Experience grouped by company', () => {
     await act(async () => finish({} as never));
   });
 
-  it('says the server\'s sentence on a 409 and loads the profile again', async () => {
-    save.mockImplementation(async () => {
-      throw {
-        response: { status: 409, data: { detail: 'This section was changed somewhere else since you opened it. Nothing was saved.' } },
-      };
-    });
-    const invalidate = renderSection();
-    fireEvent.click(screen.getByRole('button', { name: 'Show Senior Engineer at Initech separately' }));
+  const separately = () => fireEvent.click(screen.getByRole('button', { name: 'Show Senior Engineer at Initech separately' }));
+  const conflict = async () => {
+    throw { response: { status: 409, data: { detail: 'This section was changed somewhere else since you opened it. Nothing was saved.' } } };
+  };
+  const RELOADED = /The profile was loaded again, so what you see is what is stored\./;
+
+  it('says the server\'s sentence on a 409 and, once the profile is loaded again, that it is', async () => {
+    save.mockImplementation(conflict);
+    renderSection();
+    separately();
     await settle();
     expect(screen.getByText(/This section was changed somewhere else since you opened it\. Nothing was saved\./)).toBeInTheDocument();
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['profile'] });
+    expect(screen.getByText(RELOADED)).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Show Senior Engineer at Initech separately' })).toBeEnabled();
   });
 
-  it('says it was not confirmed when the server does not answer, and loads the profile again', async () => {
+  it('on a 409 whose reload failed, asks for a reload of the page and claims nothing', async () => {
+    save.mockImplementation(conflict);
+    load.mockRejectedValue(new Error('Network Error'));
+    renderSection();
+    separately();
+    await settle();
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText(/Nothing was saved\. Reload this page to see what is stored now\./)).toBeInTheDocument();
+    expect(within(alert).queryByText(RELOADED)).toBeNull();
+  });
+
+  it('says it was not confirmed when the server does not answer and the profile is loaded again', async () => {
     save.mockRejectedValue(new Error('Network Error'));
-    const invalidate = renderSection();
-    fireEvent.click(screen.getByRole('button', { name: 'Show Senior Engineer at Initech separately' }));
+    renderSection();
+    separately();
     await settle();
     const alert = screen.getByRole('alert');
     expect(within(alert).getByText(/not confirmed/)).toBeInTheDocument();
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['profile'] });
+    expect(within(alert).getByText(RELOADED)).toBeInTheDocument();
+  });
+
+  it('does not know whether it was saved when nothing answers and the reload fails', async () => {
+    save.mockRejectedValue(new Error('Network Error'));
+    load.mockRejectedValue(new Error('Network Error'));
+    renderSection();
+    separately();
+    await settle();
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('It is not known whether the change was saved. Reload this page when the server answers.')).toBeInTheDocument();
+    expect(within(alert).queryByText(RELOADED)).toBeNull();
+  });
+
+  it('does not say the profile was loaded again when the browser went offline during the save', async () => {
+    save.mockImplementation(async () => {
+      onlineManager.setOnline(false);
+      throw new Error('Network Error');
+    });
+    renderSection();
+    separately();
+    await settle();
+    expect(load).not.toHaveBeenCalled();
+    expect(screen.getByText(/It is not known whether the change was saved\./)).toBeInTheDocument();
+    expect(screen.queryByText(RELOADED)).toBeNull();
+  });
+
+  it('shows nothing and keeps the actions off while the reload runs', async () => {
+    save.mockRejectedValue(new Error('Network Error'));
+    let done: (v: string) => void = () => {};
+    load.mockReturnValue(new Promise<string>((r) => (done = r)));
+    renderSection();
+    separately();
+    await settle();
+    expect(screen.queryByRole('alert')).toBeNull();
+    for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled();
+    await act(async () => done('loaded again'));
+    await settle();
+    expect(within(screen.getByRole('alert')).getByText(RELOADED)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show Senior Engineer at Initech separately' })).toBeEnabled();
+  });
+
+  it('names a company by the first position shown that has a name', () => {
+    renderSection(
+      [{ company: '  ', title: 'Lead', start_date: '2019' }, { company: ' Acme ', title: 'Junior', start_date: '2015', employer_group: 'g' }],
+      [[0, 1]]
+    );
+    expect(screen.getByText('Acme')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show Lead at Acme separately' })).toBeInTheDocument();
   });
 });

@@ -35,18 +35,6 @@ function Details({ exp }: { exp: Experience }) {
 
 const quiet = 'h-auto px-1 py-0.5 text-xs font-normal text-muted-foreground';
 
-function saveFailure(err: unknown): string {
-  const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
-  if (!response) {
-    return 'The change was not confirmed: the server did not answer. The profile was loaded again, so what you see is what is stored.';
-  }
-  const detail = response.data?.detail;
-  if (typeof detail === 'string') {
-    return response.status === 409 ? `${detail} The profile was loaded again.` : detail;
-  }
-  return 'The change could not be saved.';
-}
-
 export function ExperienceSection({
   experience,
   groups,
@@ -64,7 +52,8 @@ export function ExperienceSection({
     groups.flat().length === experience.length &&
     groups.flat().every((i) => experience[i] !== undefined);
   const shown = valid ? groups : experience.map((_, i) => [i]);
-  const nameOf = (g: number[]) => experience[g[0]].company ?? '';
+  // As the server names a company: the first position shown that has a name.
+  const nameOf = (g: number[]) => g.map((i) => experience[i].company?.trim()).find(Boolean) ?? '';
 
   // `base` is the list as loaded; only employer_group of the entries concerned changes.
   const apply = (changed: Set<number>) => {
@@ -72,7 +61,7 @@ export function ExperienceSection({
     setChoosing(null);
     const id = newGroupId();
     const value = experience.map((e, i) => (changed.has(i) ? { ...e, employer_group: id } : e));
-    save.mutate({ base: experience, value }, { onError: (err) => setFailure(saveFailure(err)) });
+    save.mutate({ base: experience, value }, { onError: (err) => setFailure(save.failureText(err)) });
   };
 
   const busy = save.isPending;
@@ -117,7 +106,7 @@ export function ExperienceSection({
                           <p className="text-sm text-muted-foreground">
                             {joinParts([
                               // Grouped by the server's rule, the names are one name in two spellings.
-                              !exp.employer_group || sameName(exp.company, first.company) ? null : exp.company,
+                              !exp.employer_group || sameName(exp.company, companyName) ? null : exp.company,
                               dateRange(exp.start_date, exp.end_date, exp.current),
                             ])}
                           </p>
