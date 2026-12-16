@@ -126,7 +126,7 @@ class TestSynthesizeProfile:
             patch("app.services.profile_synthesizer.profile_service") as mock_ps,
         ):
             mock_llm.complete = AsyncMock(return_value=SAMPLE_PROFILE_JSON)
-            mock_ps.update_profile = AsyncMock(return_value=MagicMock())
+            mock_ps.replace_generated = AsyncMock(return_value=MagicMock())
 
             profile_data, profile = await synthesize_profile(
                 db=mock_db,
@@ -137,7 +137,7 @@ class TestSynthesizeProfile:
 
         assert profile_data.basics.name == "Jane Doe"
         mock_llm.complete.assert_called_once()
-        mock_ps.update_profile.assert_called_once()
+        mock_ps.replace_generated.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_retries_on_invalid_json(self):
@@ -159,7 +159,7 @@ class TestSynthesizeProfile:
             mock_llm.complete = AsyncMock(
                 side_effect=["not valid json", SAMPLE_PARTIAL_JSON]
             )
-            mock_ps.update_profile = AsyncMock(return_value=MagicMock())
+            mock_ps.replace_generated = AsyncMock(return_value=MagicMock())
 
             profile_data, profile = await synthesize_profile(
                 db=mock_db,
@@ -233,7 +233,7 @@ class TestSynthesizeProfile:
         ):
             mock_llm.complete = AsyncMock(return_value=SAMPLE_PARTIAL_JSON)
             mock_profile = MagicMock()
-            mock_ps.update_profile = AsyncMock(return_value=mock_profile)
+            mock_ps.replace_generated = AsyncMock(return_value=mock_profile)
 
             await synthesize_profile(
                 db=mock_db,
@@ -242,5 +242,6 @@ class TestSynthesizeProfile:
                 guidance="Focus on leadership",
             )
 
-        update_call = mock_ps.update_profile.call_args
+        update_call = mock_ps.replace_generated.call_args
         assert update_call is not None
+        assert update_call.args[3] == "Focus on leadership"

@@ -33,6 +33,18 @@ export interface WorkExperience {
   responsibilities?: string[];
 }
 
+/** A position as shown under its company. `showCompany` is set when its own company
+ *  name really differs from the heading (positions grouped by hand). */
+export interface WorkPosition extends WorkExperience {
+  showCompany?: boolean;
+}
+
+/** One employer with its positions, in the order to show them. */
+export interface WorkExperienceGroup {
+  company: string;
+  positions: WorkPosition[];
+}
+
 export interface Project {
   name: string;
   description: string;
@@ -106,6 +118,9 @@ export interface PortfolioData {
   profile: Profile;
   contact: Contact;
   workExperience: WorkExperience[];
+  /** The same positions grouped by employer. Absent in data made before grouping: then
+   *  every position stands alone, as it always did. */
+  workExperienceGroups?: WorkExperienceGroup[];
   projects: Project[];
   education: Education[];
   skills: SkillCategory[];

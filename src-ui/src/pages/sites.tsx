@@ -7,6 +7,7 @@ import {
   useDeleteSite,
 } from '@/hooks/use-sites';
 import { useJobPostings } from '@/hooks/use-job-postings';
+import { useResumes } from '@/hooks/use-resumes';
 import { ThemeGallery } from '@/components/ThemeGallery';
 import { PreviewModal } from '@/components/PreviewModal';
 import { Button } from '@/components/ui/button';
@@ -50,6 +51,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { SiteResponse, SiteStatus } from '@/types/api';
+import type { ResumeResponse } from '@/types/resume';
 
 // No default: a status without a badge is a type error.
 function statusBadge(status: SiteStatus): ReactElement {
@@ -80,9 +82,11 @@ function formatDate(iso: string | null): string {
 }
 
 function errorText(err: unknown): string {
-  const detail =
-    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-  if (detail.toLowerCase().includes('username')) {
+  const response = (err as { response?: { status?: number; data?: { detail?: string } } })?.response;
+  const detail = response?.data?.detail || '';
+  // The 409 for an address that is another portfolio's is a sentence of its own, with a link to
+  // Settings below; it mentions the username too, so it must not get the text for none set.
+  if (response?.status !== 409 && detail.toLowerCase().includes('username')) {
     return 'You need to set a username in Settings before generating sites.';
   }
   return detail || 'Generation failed';
@@ -92,9 +96,26 @@ function errorText(err: unknown): string {
 // when it does (docs/future-work.md).
 const PREVIEW_WORKS: boolean = false;
 
+// The one the server publishes on the portfolio: the newest ready general resume, by
+// `generated_at` (a missing one last), then `created_at`, then id (`newest_general_resume`).
+function newestGeneral(resumes?: ResumeResponse[]): ResumeResponse | undefined {
+  const time = (v: string | null) => (v ? Date.parse(v) : -Infinity);
+  return resumes
+    ?.filter((r) => r.status === 'ready' && r.job_posting_id === null && r.type === 'general')
+    .sort(
+      (a, b) =>
+        time(b.generated_at) - time(a.generated_at) ||
+        time(b.created_at) - time(a.created_at) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    )[0];
+}
+
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
+  // Only for a line in the portfolio dialog: a list that cannot be loaded changes nothing else.
+  const { data: resumes } = useResumes();
+  const offeredResumeIsOld = newestGeneral(resumes)?.stale === true;
   const genPortfolio = useGeneratePortfolio();
   const genTargeted = useGenerateTargeted();
   const retryMut = useRetrySite();
@@ -321,6 +342,16 @@ export default function SitesPage() {
               </DialogTitle>
               <DialogDescription>Choose a theme.</DialogDescription>
             </DialogHeader>
+            {offeredResumeIsOld && (
+              <p className="text-sm text-muted-foreground">
+                Your general resume was made before your last profile change. The portfolio offers it
+                to visitors until you make a new one under{' '}
+                <Link to="/app/resumes" className="underline">
+                  Resumes
+                </Link>
+                .
+              </p>
+            )}
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
             <DialogFooter>
               {PREVIEW_WORKS && (

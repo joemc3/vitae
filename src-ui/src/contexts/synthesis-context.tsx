@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { profileChanged } from '@/lib/profile-changed';
 import { synthesizeProfile } from '@/services/api';
 
 interface SynthesisValue {
@@ -40,7 +41,7 @@ export function SynthesisProvider({ children }: { children: React.ReactNode }) {
             setStatus(`Processing ${(payload as { section: string }).section}...`);
           } else if (event === 'complete') {
             end('');
-            queryClient.invalidateQueries({ queryKey: ['profile'] });
+            profileChanged(queryClient);
           } else if (event === 'error') {
             end((payload as { message?: string }).message || 'Synthesis failed.');
           }

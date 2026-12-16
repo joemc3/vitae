@@ -1,6 +1,8 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { UserResponse } from '@/types/api';
+import { useLocation } from 'react-router-dom';
 import * as api from '@/services/api';
+import { isLeft } from '@/lib/sign-in-address';
 
 interface AuthContextValue {
   user: UserResponse | null;
@@ -19,12 +21,16 @@ const newPage = () => new Promise<never>(() => {});
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
   const [user, setUser] = useState<UserResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [unreachable, setUnreachable] = useState(false);
 
+  // Fixed for the life of the page: it was opened for nobody (see lib/sign-in-address.ts).
+  const [openedForNobody] = useState(() => isLeft(location.search));
+
   const checkAuth = useCallback(async () => {
-    const token = localStorage.getItem('authToken');
+    const token = openedForNobody ? null : localStorage.getItem('authToken');
     if (!token) {
       setUnreachable(false);
       setIsLoading(false);
@@ -40,9 +46,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // deploy for one, says nothing about the person: they stay signed in, and we ask again.
       if ((err as { response?: { status?: number } })?.response?.status !== 401) {
         setUnreachable(true);
+      } else {
+        // Nobody is signed in (as far as this page knows): the sign-in page, not a spinner that
+        // waits for the browser to load another page.
+        setUnreachable(false);
+        setIsLoading(false);
       }
     }
-  }, []);
+  }, [openedForNobody]);
 
   useEffect(() => {
     void checkAuth();

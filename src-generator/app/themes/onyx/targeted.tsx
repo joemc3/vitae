@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { OnyxSkillGrid } from './components/OnyxSkillGrid';
 import { OnyxFooter } from './components/OnyxFooter';
@@ -50,22 +51,23 @@ export default function OnyxTargeted({ data }: OnyxTargetedProps) {
 
         <Section id="experience" title="Experience" data={data.workExperience} className="bg-[var(--onyx-900)]" containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-6"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                highlights={exp.responsibilities}
+                group={group}
                 className="card"
                 titleClassName="text-xl font-bold text-white mb-1"
                 subtitleClassName="text-lg text-[var(--accent-blue)]"
                 dateClassName="text-gray-400 text-sm"
                 highlightClassName="flex items-start text-gray-300"
                 highlightBullet={<span className="text-[var(--accent-teal)] mr-2 mt-1">&#x25B9;</span>}
+                companyClassName="text-xl font-bold text-white mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l-2 border-[var(--accent-blue)] pl-4"
+                positionTitleClassName="text-base font-semibold text-gray-100"
+                ownCompanyClassName="text-gray-400 text-sm"
               />
             )}
           />

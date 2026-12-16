@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <style>{{ base_css }}</style>
-    <style>{{ theme_css }}</style>
+    {#- Our own files, not input: escaped, their quotes would break fonts, bullets and the PDF. #}
+    <style>{{ base_css | safe }}</style>
+    <style>{{ theme_css | safe }}</style>{% if grouped_css %}
+    <style>{{ grouped_css | safe }}</style>{% endif %}
     {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -36,14 +38,14 @@
     {% block experience %}
     <div class="section">
         <div class="section-title">Experience</div>
-        {% for exp in content.experience %}
+        {% for group in experience_groups %}{% if group.positions | length == 1 %}{% set exp = group.positions[0] %}
         <div class="entry">
             <div class="entry-header">
                 <div>
                     <span class="entry-title">{{ exp.title }}</span>
                     {% if exp.company %}<span class="entry-subtitle"> — {{ exp.company }}</span>{% endif %}
                 </div>
-                <span class="entry-date">{{ exp.start_date or "" }}{% if exp.start_date %} – {% endif %}{{ exp.end_date or "Present" }}</span>
+                {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ exp.start_date or "" }}{% if exp.start_date %} – {% endif %}{{ exp.end_date or "Present" }}</span>{% endif %}
             </div>
             {% if exp.bullets %}
             <ul class="entry-bullets">
@@ -53,7 +55,29 @@
             </ul>
             {% endif %}
         </div>
-        {% endfor %}
+        {% else %}
+        <div class="employer">
+            <div class="employer-name">{{ group.company }}</div>
+            {% for exp in group.positions %}
+            <div class="position">
+                <div class="entry-header">
+                    <div>
+                        <span class="entry-title">{{ exp.title }}</span>
+                        {% if exp.show_company %}<span class="entry-subtitle"> — {{ exp.company }}</span>{% endif %}
+                    </div>
+                    {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ exp.start_date or "" }}{% if exp.start_date %} – {% endif %}{{ exp.end_date or "Present" }}</span>{% endif %}
+                </div>
+                {% if exp.bullets %}
+                <ul class="entry-bullets">
+                    {% for bullet in exp.bullets %}
+                    <li>{{ bullet }}</li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}{% endfor %}
     </div>
     {% endblock %}
     {% endif %}

@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { CoralHero } from './components/CoralHero';
 import { CoralFooter } from './components/CoralFooter';
 import './styles/theme.css';
@@ -32,23 +33,24 @@ export default function CoralPortfolio({ data }: CoralPortfolioProps) {
 
         <Section id="experience" title="Experience" data={data.workExperience} className="bg-[var(--coral-surface)]" containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-8"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                location={exp.location}
-                highlights={exp.responsibilities}
+                group={group}
+                showLocation
                 className="card"
                 titleClassName="text-2xl font-heading font-bold text-[var(--coral-text)] mb-1"
                 subtitleClassName="text-xl text-[var(--coral-primary)]"
                 dateClassName="text-[var(--coral-text-muted)] text-sm"
                 highlightClassName="flex items-start text-[var(--coral-text)]"
                 highlightBullet={<span className="text-[var(--coral-amber)] mr-2 mt-1">&bull;</span>}
+                companyClassName="text-2xl font-heading font-bold text-[var(--coral-text)] mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l-2 border-[var(--coral-amber)] pl-4"
+                positionTitleClassName="text-lg font-heading font-semibold text-[var(--coral-primary)]"
+                ownCompanyClassName="text-[var(--coral-text-muted)] text-sm"
               />
             )}
           />

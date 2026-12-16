@@ -46,7 +46,7 @@ All authenticated routes are nested under `/app` behind a `ProtectedRoute` guard
 | `/register` | `pages/register.tsx` |
 | `/app` | redirects → `/app/documents` |
 | `/app/documents` | Upload, list, delete documents |
-| `/app/profile` | Synthesized profile editor + photo upload |
+| `/app/profile` | Synthesized profile editor + photo upload; work entries are grouped by company (`components/profile/experience-section.tsx`), with "Show separately" and "Group with ..." to fix a wrong grouping |
 | `/app/job-postings` | List saved job postings |
 | `/app/job-postings/new` | Create via URL scrape, paste, or manual entry |
 | `/app/job-postings/:id` | Edit saved posting |
@@ -96,7 +96,7 @@ All server state lives in TanStack Query. Each API resource has one hook file in
 
 1. Creates a shared `axios` instance at `VITE_API_URL || ''` (empty falls back to Vite's `/api` proxy).
 2. Attaches `Authorization: Bearer <token>` from `localStorage.authToken` on every request.
-3. On `401`, clears the token and redirects to `/login`.
+3. On `401`, compares the token the refused request carried with the stored one: the same, or none stored, signs out and opens `/login`; a newer token of the same person sends the request once more; another person's token starts the page again as them. Logging out on a tab that another person has signed in on since opens `/login?elsewhere=1`, which does not open the app for the stored token.
 
 ## Authentication
 

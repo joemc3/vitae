@@ -1,6 +1,7 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
-import { Section, SectionList, ContactBar, TimelineEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, LanguageItem } from '@/primitives';
+import { experienceGroups } from '@/lib/experienceGroups';
+import { Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, LanguageItem } from '@/primitives';
 import { JadeHeader } from './components/JadeHeader';
 import { JadeFooter } from './components/JadeFooter';
 import './styles/theme.css';
@@ -38,22 +39,23 @@ export default function JadeTargeted({ data }: JadeTargetedProps) {
 
         <Section id="experience" title="Experience" data={data.workExperience} className="bg-[var(--jade-surface)]" containerClassName="section-container" titleClassName="section-title">
           <SectionList
-            items={data.workExperience}
+            items={experienceGroups(data)}
             className="space-y-6"
-            renderItem={(exp, idx) => (
-              <TimelineEntry
+            renderItem={(group, idx) => (
+              <ExperienceEntry
                 key={idx}
-                title={exp.title}
-                subtitle={exp.company}
-                startDate={exp.startDate}
-                endDate={exp.endDate}
-                highlights={exp.responsibilities}
+                group={group}
                 className="card"
                 titleClassName="text-lg font-heading font-bold text-[var(--jade-text)] mb-1"
                 subtitleClassName="text-[var(--jade-primary)]"
                 dateClassName="text-[var(--jade-text-muted)] text-sm"
                 highlightClassName="flex items-start text-[var(--jade-text)]"
                 highlightBullet={<span className="text-[var(--jade-secondary)] mr-2 mt-1">&bull;</span>}
+                companyClassName="text-lg font-heading font-bold text-[var(--jade-text)] mb-4"
+                positionsClassName="space-y-6"
+                positionClassName="border-l-2 border-[var(--jade-secondary)] pl-4"
+                positionTitleClassName="text-base font-heading font-semibold text-[var(--jade-primary)]"
+                ownCompanyClassName="text-[var(--jade-text-muted)] text-sm"
               />
             )}
           />

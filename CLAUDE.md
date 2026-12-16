@@ -105,7 +105,7 @@ npm run lint                              # Lint
 npm test                                  # UI tests (vitest)
 
 # Whole repo
-make check                                # Everything a PR must pass: API tests (they build two real sites and fetch every file their pages ask for), UI lint, type-check, UI tests (Docker must be running; needs `npm ci` done in src-generator and src-ui)
+make check                                # Everything a PR must pass: API tests (they build two real sites and fetch every file their pages ask for), the generator's tests (all ten theme pages rendered and compared with recorded markup), UI lint, type-check, UI tests (Docker must be running; needs `npm ci` done in src-generator and src-ui)
 make check-image                          # Build the API image and start it with no network (needs the network to build)
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
@@ -116,9 +116,17 @@ make tidy                                 # Stop and remove this repo's dev cont
 
 **Run `make check-image` by hand after changing a Dockerfile, a compose file or the dependencies** (`pyproject.toml`, `uv.lock`, the generator's packages). It builds the image and fails if the production commands cannot start with no network, or ask a proxy for anything while starting. The deploy workflow runs the same check before it pushes the image. `make check` only reads the files (`tests/unit/test_image_start.py`), so it stays quick and offline.
 
+## Positions at one employer
+
+Work entries stay a flat list in the profile; grouping is worked out when shown, in `app/services/employers.py` only, so the Profile page, the sites and the resumes agree. Two entries are one company when their names are equal after case, accents, "&", dots, a leading "the" and trailing legal forms (Inc, LLC, Ltd ...) are removed; `+` and `#` stay ("C", "C++", "C#" differ), a combining mark goes only after a Latin, Greek or Cyrillic letter, and placeholder names (Confidential, Various, N/A ...) are never grouped automatically; the rule leans to keeping apart. A work entry may carry `employer_group` (at most 64 characters): where set it alone decides who is grouped with it. It is never printed and never sent to a model: `strip_groups` removes it from what goes to a prompt, and `with_groups_from` gives entries a model returned (a tailored profile, a resume) the grouping of the original by matching company, title and start date. Inside a company the order is current first, then by end date, then by start date, newest first; positions without readable dates come last. A company with one position renders as it always did (the recorded output in `src-generator/__tests__/themes/__recorded__/` and `src-api/tests/unit/recorded_resumes/` must not change). Resumes add the styles for a grouped company (`templates/resume/grouped.css` and `<theme>.grouped.css`) only when there is one.
+
+## Profile writes and stale resumes
+
+Every profile write (PUT, PATCH, a section, a synthesis) goes through `profile_service.write_profile`: it locks the row (`SELECT ... FOR UPDATE`), writes, and marks resumes stale in the same transaction, only when the data really changed; a write that changes nothing leaves `updated_at` alone (the portfolio looks out of date by it). A resume still `queued` is not marked; the worker clears `stale` when it starts on a resume, so a change made while it works marks it again. The portfolio keeps its resume link when the resume is stale (`has_public_resume` does not look at `stale`).
+
 ## What is public, and how a job ends
 
-- Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when that copy exists and is current.
+- Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when there is such a PDF; it may be older than the profile.
 - Deleting a site commits the row before it removes the folder; the worker checks for its row after its last write and removes the folder if it is gone, and at start removes slug-shaped folders that have no row. The start also moves general résumés stored before December 2026 into `general/` (recognised by their public copy) and removes public copies outside a portfolio (`settle_published_resumes`). Photos are published as `profile-photo/<hash>.<ext>`.
 - nginx sends `Cache-Control: no-store` for everything except `/_next/static/` (one year, immutable). Deploy tries the file with `nginx -t` in a throwaway container, then restarts `vitae-public-sites`, since `up -d` does not reload a changed config.
 - Each worker job ends itself at its own limit (`SITE_SECONDS`, `RESUME_SECONDS`, `DOCUMENT_SECONDS` in `app/worker.py`, one `next build` `BUILD_SECONDS`); a job cancelled by a worker shutdown leaves its row alone, since arq runs it again. `error_message` is a sentence for a person (`app/services/job_errors.py`); detail goes to the log. Rows nobody will finish are ended `failed` when read (`app/services/job_queue.py`), and enqueueing reconnects, gives up after 5 s and fails the row in the same answer.
@@ -147,6 +155,8 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `GET /api/profile` — Get current synthesized profile
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
+- `PUT /api/profile/sections/:section` — Save one section (`basics` or one of the nine lists), body `{base, value}`: `base` is the section as the page opened it. Saved when the stored section equals `base`; already `value` is a success; otherwise 409 and nothing is written. Compared with missing, null and empty equal
+- Every answer that carries the profile has `experience_groups`: indexes into `data.experience`, employers in the order to show, positions inside an employer in the order to show
 - `GET /api/auth/username` — Read the username, or `null` when none is set (JWT required; read from the database, unlike `/me`, which answers from the token alone)
 - `PUT /api/auth/username` — Set/update username (JWT required; 409 when somebody has the name, or has a portfolio at that address: a portfolio keeps the address it was first made with)
 - `POST /api/job-postings` — Create/save job posting (JWT required)
@@ -156,15 +166,15 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `GET /api/job-postings/:id` — Get single job posting (JWT required)
 - `PUT /api/job-postings/:id` — Update job posting (JWT required)
 - `DELETE /api/job-postings/:id` — Delete job posting (JWT required)
-- `POST /api/sites/portfolio` — Generate portfolio site (JWT required)
-- `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required)
+- `POST /api/sites/portfolio` — Generate portfolio site (JWT required; 409 when `/<username>` is another person's portfolio, 400 without a username; a person with a portfolio regenerates it at its address, whatever their username is now)
+- `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required; the same 409)
 - `GET /api/sites` — List all sites with stale detection (JWT required)
 - `GET /api/sites/:id` — Get site details (JWT required)
 - `POST /api/sites/:id/retry` — Run a failed site again, portfolio or targeted (JWT required; 409 unless it failed)
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
 - `POST /api/resumes/general` — Generate general resume PDF (JWT required)
 - `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required)
-- `GET /api/resumes` — List all resumes with stale indicators (JWT required)
+- `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) (JWT required)
 - `GET /api/resumes/:id` — Get resume details (JWT required)
 - `GET /api/resumes/:id/download` — Download resume PDF (JWT required)
 - `DELETE /api/resumes/:id` — Delete resume and PDF file (JWT required)

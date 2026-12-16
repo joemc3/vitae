@@ -21,6 +21,7 @@ const ended = {
   current: false,
   description: 'Ran the ordering platform.',
   highlights: ['Cut order latency by half', 'Trained eight engineers'],
+  employer_group: 'group-1',
 };
 
 const FULL: DeepRequired<ProfileData> = {
@@ -45,6 +46,7 @@ const FULL: DeepRequired<ProfileData> = {
       current: true,
       description: 'Leads the platform group.',
       highlights: ['Moved everything to one region'],
+      employer_group: 'group-2',
     },
   ],
   education: [
@@ -137,7 +139,12 @@ describe('Profile page shows what goes public', () => {
     renderPage(FULL);
     const text = document.body.textContent ?? '';
     // The basics sit in fields, not in text nodes of their own: look for the values in the text.
-    const missing = leaves(FULL).filter((v) => !text.includes(v));
+    // employer_group is the one field the page does not show: it is only a label that ties
+    // entries to one company, and printing it would show a person an internal value.
+    const hidden = new Set(FULL.experience.map((e) => e.employer_group));
+    const missing = leaves(FULL)
+      .filter((v) => !hidden.has(v))
+      .filter((v) => !text.includes(v));
     expect(missing).toEqual([]);
   });
 

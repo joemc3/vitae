@@ -404,8 +404,22 @@ async def _settle_resume(ctx, run: _ResumeRun) -> None:
 async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
+        # Wait for an edit in progress (it holds the profile row; its marking skips a queued
+        # resume), then claim in the same short transaction: the profile read below is then
+        # the edited one, and a later edit marks the resume. Profile first, then resume, as in
+        # write_profile, so the two cannot wait for each other.
+        await session.execute(
+            select(Profile.id)
+            .join(Resume, Resume.profile_id == Profile.id)
+            .where(Resume.id == run.resume_id)
+            .with_for_update(read=True, of=Profile)
+        )
         claimed = await session.execute(
-            update(Resume).where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE)).values(status="tailoring")
+            update(Resume)
+            .where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE))
+            # stale is cleared before the profile is read: a change made while the resume is
+            # made then marks it again (profile_service.write_profile).
+            .values(status="tailoring", stale=False)
         )
         await session.commit()
         if claimed.rowcount == 0:
@@ -460,7 +474,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
             await session.commit()
 
             basics = profile_data.get("basics", {})
-            html = render_resume_html(resume_content, basics, resume.theme)
+            html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
             pdf_bytes = await asyncio.to_thread(render_pdf, html)
             actual_pages = count_pdf_pages(pdf_bytes)
 
@@ -479,7 +493,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 resume_content = parse_resume_content(response_text)
                 resume.tailored_content = resume_content
 
-                html = render_resume_html(resume_content, basics, resume.theme)
+                html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)
                 actual_pages = count_pdf_pages(pdf_bytes)
 

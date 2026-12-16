@@ -229,22 +229,24 @@ export default function ResumesPage() {
                         <Badge variant={resume.type === 'general' ? 'default' : 'secondary'}>
                           {resume.type}
                         </Badge>
-                        {resume.stale && (
-                          <Tooltip>
-                            <TooltipTrigger>
-                              <AlertTriangle className="h-4 w-4 text-yellow-500" />
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              Profile updated since generation. Consider regenerating.
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
                         {resume.job_posting_title && (
                           <span className="text-sm text-muted-foreground">
                             {resume.job_posting_title}
                           </span>
                         )}
                       </div>
+                      {resume.status === 'ready' && resume.stale && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Made before your last profile change.
+                          {resume.on_portfolio && (
+                            <>
+                              {' '}
+                              Your portfolio still offers this PDF; make a new general resume to
+                              replace it.
+                            </>
+                          )}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="capitalize">{resume.theme}</TableCell>
                     <TableCell>
@@ -433,6 +435,8 @@ export default function ResumesPage() {
               <DialogTitle>Delete resume?</DialogTitle>
               <DialogDescription>
                 This will permanently remove the resume and its PDF file.
+                {deleteTarget?.on_portfolio &&
+                  ' Your portfolio offers this PDF: its download link then gives your next newest general resume, or stops working if there is no other.'}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

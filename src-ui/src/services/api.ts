@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { type InternalAxiosRequestConfig } from 'axios';
 import type {
   LoginRequest,
   RegisterRequest,
@@ -36,6 +36,7 @@ import type {
   TargetedResumeRequest,
   ResumeResponse,
 } from '@/types/resume';
+import { leftAddress } from '@/lib/sign-in-address';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '',
@@ -68,13 +69,20 @@ const FOR_ANYONE = ['/api/config', '/api/auth/login', '/api/auth/register'];
 
 export function changePerson(token: string | null) {
   leaving = true;
+  let address = token ? '/app' : '/login';
   if (token) {
     localStorage.setItem('authToken', token);
-  } else if (pageToken === undefined || isThisPagesPerson(localStorage.getItem('authToken'))) {
-    // Only this page's own person is signed out, not one who signed in on another tab since.
-    localStorage.removeItem('authToken');
+  } else {
+    const stored = localStorage.getItem('authToken');
+    if (pageToken === undefined || isThisPagesPerson(stored)) {
+      localStorage.removeItem('authToken');
+    } else if (stored) {
+      // Somebody else signed in on another tab since: their token stays, and this tab's
+      // sign-in page must not open the app with it.
+      address = leftAddress;
+    }
   }
-  window.location.replace(token ? '/app' : '/login');
+  window.location.replace(address);
 }
 
 function tokenOfThisPage(): string | null {
@@ -110,7 +118,35 @@ api.interceptors.response.use(
   (error) => {
     // A wrong password is a 401 too, and its message belongs on the page that is open.
     if (error.response?.status === 401 && error.config?.url !== '/api/auth/login') {
-      changePerson(null);
+      // This page is already leaving, for a sign-in or sign-out just made: the late refusal is
+      // about a token that is gone, and must not undo that.
+      if (leaving) return Promise.reject(error);
+      const config = error.config as (InternalAxiosRequestConfig & { sentAgain?: boolean }) | undefined;
+      const carried = String(config?.headers?.Authorization ?? '').replace(/^Bearer /, '');
+      const stored = localStorage.getItem('authToken');
+      if (stored && stored !== carried) {
+        if (isThisPagesPerson(stored)) {
+          // The same person signed in again on another tab while this request was on its way,
+          // so the refusal is about the old token. A 401 means the server did nothing: once more
+          // with the new one (the request interceptor puts it in), never a loop. A FormData body
+          // is still whole after the first send.
+          if (config && !config.sentAgain) {
+            config.sentAgain = true;
+            return api.request(config);
+          }
+        } else {
+          // Another person is signed in: this page starts again as them, nothing in their name.
+          leaving = true;
+          window.location.replace('/login');
+          return Promise.reject(error);
+        }
+      }
+      if (!stored) {
+        leaving = true;
+        window.location.replace('/login');
+      } else {
+        changePerson(null);
+      }
     }
     return Promise.reject(error);
   }
@@ -180,8 +216,25 @@ export async function getProfile(): Promise<ProfileResponse> {
   return res.data;
 }
 
-export async function replaceProfile(data: ProfileData): Promise<ProfileResponse> {
-  const res = await api.put<ProfileResponse>('/api/profile', data);
+export type ProfileListSection =
+  | 'experience'
+  | 'skills'
+  | 'education'
+  | 'certifications'
+  | 'projects'
+  | 'publications'
+  | 'awards'
+  | 'volunteer'
+  | 'languages';
+
+// Saves one section. `base` is what the page loaded, `value` what it wants: the server refuses
+// (409) when somebody changed the section in between.
+export async function saveProfileSection<T>(
+  section: ProfileListSection | 'basics',
+  base: T,
+  value: T
+): Promise<ProfileResponse> {
+  const res = await api.put<ProfileResponse>(`/api/profile/sections/${section}`, { base, value });
   return res.data;
 }
 

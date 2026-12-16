@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useLocation } from 'react-router-dom';
+import { keepLeft } from '@/lib/sign-in-address';
 import { useAuth } from '@/contexts/auth-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,7 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { login, isAuthenticated } = useAuth();
+  const { search } = useLocation();
   const { enabled: registrationEnabled } = useRegistrationEnabled();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -79,7 +81,7 @@ export default function LoginPage() {
             {registrationEnabled && (
               <p className="text-sm text-muted-foreground">
                 Don&apos;t have an account?{' '}
-                <Link to="/register" className="text-primary hover:underline">
+                <Link to={keepLeft('/register', search)} className="text-primary hover:underline">
                   Create one
                 </Link>
               </p>

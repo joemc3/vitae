@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 
 class Basics(BaseModel):
@@ -26,6 +28,9 @@ class Experience(BaseModel):
     current: bool | None = None
     description: str | None = None
     highlights: list[str] | None = None
+    # Set by hand to put positions under one employer whatever their names say. Never
+    # printed and never sent to a model (app.services.employers).
+    employer_group: str | None = Field(default=None, max_length=64)
 
 
 class Education(BaseModel):
@@ -109,3 +114,14 @@ class ProfileResponse(BaseModel):
     generated_at: str | None
     created_at: str
     updated_at: str
+    # Indexes into data.experience: employers in the order to show, positions inside an
+    # employer in the order to show. Every index appears once.
+    experience_groups: list[list[int]] = []
+
+
+class SectionUpdate(BaseModel):
+    """One section as the page opened it (`base`) and as it should be saved (`value`)."""
+
+    # Both are required: a missing `value` must not empty a section. An explicit null is empty.
+    base: Any
+    value: Any

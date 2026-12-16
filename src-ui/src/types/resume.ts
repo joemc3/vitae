@@ -18,6 +18,8 @@ export interface ResumeResponse {
   status: string;
   error_message: string | null;
   stale: boolean;
+  /** This is the PDF the person's portfolio offers. Missing from an older API. */
+  on_portfolio?: boolean;
   job_posting_id: string | null;
   job_posting_title: string | null;
   generated_at: string | null;

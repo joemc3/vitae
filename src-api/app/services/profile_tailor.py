@@ -4,7 +4,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import llm_service
+from app.services import employers, llm_service
 
 # Tailoring rewrites the whole profile, as long an answer as synthesis itself.
 TAILOR_TIMEOUT_SECONDS = 300
@@ -18,12 +18,15 @@ Guidelines:
 - Adjust highlights to match the job requirements
 - Do NOT invent information — only restructure and rewrite what exists
 - Keep the same JSON structure as the input profile
+- Keep one experience entry per position, with the company name exactly as given
 
 Return ONLY valid JSON matching the same profile structure. No markdown, no explanation."""
 
 
 def build_tailoring_prompt(profile_data: dict, job_posting: dict) -> list[dict]:
     """Build LLM messages for profile tailoring."""
+    # employer_group is ours: the model never sees it.
+    profile_data = employers.strip_groups(profile_data)
     user_content = (
         f"## Professional Profile\n\n{json.dumps(profile_data, indent=2)}\n\n"
         f"## Target Job Posting\n\n"
@@ -59,7 +62,23 @@ async def tailor_profile(
     user_id: uuid.UUID,
     db: AsyncSession,
 ) -> dict:
-    """Produce a tailored profile variant for a specific job posting."""
+    """Produce a tailored profile variant for a specific job posting.
+
+    The positions it returns are given back the grouping of the profile it was made from.
+    """
+    tailored = await _tailor(profile_data, job_posting, model, user_id, db)
+    if isinstance(tailored, dict) and "experience" in tailored:
+        tailored["experience"] = employers.with_groups_from(tailored["experience"], profile_data.get("experience"))
+    return tailored
+
+
+async def _tailor(
+    profile_data: dict,
+    job_posting: dict,
+    model: str,
+    user_id: uuid.UUID,
+    db: AsyncSession,
+) -> dict:
     messages = build_tailoring_prompt(profile_data, job_posting)
 
     response_text = await llm_service.complete(model, messages, user_id, db, timeout=TAILOR_TIMEOUT_SECONDS)

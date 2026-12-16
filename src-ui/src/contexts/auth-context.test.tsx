@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/contexts/auth-context';
 import App from '@/App';
 import LoginPage from '@/pages/login';
+import RegisterPage from '@/pages/register';
 import * as api from '@/services/api';
 
 vi.mock('@/layouts/app-layout', async () => {
@@ -15,7 +16,7 @@ vi.mock('@/services/api', () => ({
   login: vi.fn(),
   getMe: vi.fn(),
   changePerson: vi.fn(),
-  getPublicConfig: vi.fn().mockResolvedValue({ registration_enabled: false }),
+  getPublicConfig: vi.fn().mockResolvedValue({ registration_enabled: true }),
 }));
 const { login, getMe, changePerson } = vi.mocked(api);
 const settle = () => act(() => new Promise((r) => setTimeout(r, 10)));
@@ -25,15 +26,16 @@ function SignOut() {
   return <button onClick={auth.logout}>out</button>;
 }
 
-async function open(token: string | null) {
+async function open(token: string | null, address = '/login') {
   vi.stubGlobal('localStorage', { getItem: () => token });
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={['/login']}>
+      <MemoryRouter initialEntries={[address]}>
         <AuthProvider>
           <SignOut />
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
             <Route path="/app" element={<p>the app</p>} />
           </Routes>
         </AuthProvider>
@@ -107,6 +109,76 @@ it('keeps a person signed in while the server does not answer, and says so', asy
     const asked = getMe.mock.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(getMe.mock.calls.length).toBe(asked);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Another person signed in on another tab since; this tab logged out and was sent here.
+it('does not open the app for the token it finds when told so in its address', async () => {
+  await open('others-token', '/login?elsewhere=1');
+  expect(getMe).not.toHaveBeenCalled();
+  expect(screen.queryByText('the app')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+});
+
+it('keeps that through the register page and back', async () => {
+  await open('others-token', '/login?elsewhere=1');
+  fireEvent.click(screen.getByRole('link', { name: 'Create one' }));
+  await settle();
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
+  expect(screen.queryByText('the app')).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: 'Sign in' }));
+  await settle();
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  expect(screen.queryByText('the app')).toBeNull();
+});
+
+it('still lets the person sign in on that page', async () => {
+  await open('others-token', '/login?elsewhere=1');
+  login.mockResolvedValue({ access_token: 'mine', token_type: 'bearer' });
+  await signIn();
+  expect(changePerson).toHaveBeenCalledWith('mine');
+});
+
+it('opens the app on the plain sign-in page as before', async () => {
+  await open('token', '/login');
+  expect(screen.getByText('the app')).toBeInTheDocument();
+});
+
+it('ends on the sign-in page, not on a spinner, when the token is refused', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => 'token' });
+  getMe.mockRejectedValue({ response: { status: 401 } });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/app/documents']}>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  await settle();
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+});
+
+it('gives the waiting screen a Log out that needs no server', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('localStorage', { getItem: () => 'token' });
+    getMe.mockRejectedValue({ response: { status: 502 } });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/app/elsewhere']}>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(changePerson).toHaveBeenCalledWith(null);
   } finally {
     vi.useRealTimers();
   }

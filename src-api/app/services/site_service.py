@@ -3,9 +3,37 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.site import Site
+
+
+class AddressTaken(Exception):
+    """The address /<username> is somebody else's portfolio."""
+
+    def __init__(self, username: str):
+        super().__init__(username)
+        self.username = username
+
+    def __str__(self) -> str:
+        return (
+            f"The address /{self.username} already belongs to another portfolio. "
+            "Choose another username in Settings."
+        )
+
+
+async def _taken_by_another(db: AsyncSession, user_id: uuid.UUID, username: str) -> bool:
+    """Whether /<username> is the portfolio of somebody else.
+
+    A username can be freed (its owner chose another) while their portfolio stays at the
+    old address; a portfolio keeps the address it was first made with. A site made for the
+    new owner of the name would be written into that portfolio's folder.
+    """
+    result = await db.execute(
+        select(Site.id).where(Site.type == "portfolio", Site.output_path == username, Site.user_id != user_id)
+    )
+    return result.first() is not None
 
 
 def generate_slug() -> str:
@@ -25,6 +53,21 @@ def is_portfolio_stale(
     return profile_updated_at > site_generated_at
 
 
+async def _requeue(db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str) -> Site:
+    existing.theme = theme
+    existing.profile_id = profile_id
+    existing.status = "queued"
+    existing.error_message = None
+    await db.commit()
+    await db.refresh(existing)
+    return existing
+
+
+async def _own_portfolio(db: AsyncSession, user_id: uuid.UUID) -> Site | None:
+    result = await db.execute(select(Site).where(Site.user_id == user_id, Site.type == "portfolio"))
+    return result.scalar_one_or_none()
+
+
 async def create_portfolio_site(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -32,20 +75,17 @@ async def create_portfolio_site(
     username: str,
     theme: str,
 ) -> Site:
-    """Create or re-queue a portfolio site for generation."""
-    result = await db.execute(
-        select(Site).where(Site.user_id == user_id, Site.type == "portfolio")
-    )
-    existing = result.scalar_one_or_none()
+    """Create or re-queue a portfolio site for generation.
 
+    Raises AddressTaken when /<username> is another person's portfolio. A person whose
+    own portfolio exists, at whatever address, regenerates it there.
+    """
+    existing = await _own_portfolio(db, user_id)
     if existing:
-        existing.theme = theme
-        existing.profile_id = profile_id
-        existing.status = "queued"
-        existing.error_message = None
-        await db.commit()
-        await db.refresh(existing)
-        return existing
+        return await _requeue(db, existing, profile_id, theme)
+
+    if await _taken_by_another(db, user_id, username):
+        raise AddressTaken(username)
 
     site = Site(
         user_id=user_id,
@@ -57,7 +97,17 @@ async def create_portfolio_site(
         output_path=username,
     )
     db.add(site)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Two requests at the same moment: the other one made the row first. Whose is it?
+        await db.rollback()
+        existing = await _own_portfolio(db, user_id)
+        if existing:
+            return await _requeue(db, existing, profile_id, theme)
+        if await _taken_by_another(db, user_id, username):
+            raise AddressTaken(username) from None
+        raise
     await db.refresh(site)
     return site
 
@@ -70,7 +120,13 @@ async def create_targeted_site(
     username: str,
     theme: str,
 ) -> Site:
-    """Create a targeted site for generation."""
+    """Create a targeted site for generation.
+
+    Raises AddressTaken when /<username> is another person's portfolio: the site would be
+    written inside that portfolio's folder.
+    """
+    if await _taken_by_another(db, user_id, username):
+        raise AddressTaken(username)
     slug = generate_slug()
     site = Site(
         user_id=user_id,

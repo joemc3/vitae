@@ -78,6 +78,8 @@ export interface Experience {
   current?: boolean | null;
   description?: string | null;
   highlights?: string[] | null;
+  /** Set by hand on the Profile page. Entries with the same value are one company. Never shown. */
+  employer_group?: string | null;
 }
 
 export interface Education {
@@ -148,6 +150,11 @@ export interface ProfileData {
 export interface ProfileResponse {
   id: string;
   data: ProfileData;
+  /**
+   * Indexes into data.experience: companies in the order to show, positions inside a company in
+   * the order to show. Missing from an older API.
+   */
+  experience_groups?: number[][];
   guidance: string | null;
   generated_at: string | null;
   created_at: string;
