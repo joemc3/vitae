@@ -7,6 +7,7 @@ import type {
   UserResponse,
   UsernameRequest,
   UsernameResponse,
+  SavedUsernameResponse,
   DocumentResponse,
   ProfileResponse,
   ProfileData,
@@ -86,6 +87,11 @@ export async function getMe(): Promise<UserResponse> {
   return res.data;
 }
 
+export async function getUsername(): Promise<SavedUsernameResponse> {
+  const res = await api.get<SavedUsernameResponse>('/api/auth/username');
+  return res.data;
+}
+
 export async function setUsername(data: UsernameRequest): Promise<UsernameResponse> {
   const res = await api.put<UsernameResponse>('/api/auth/username', data);
   return res.data;
@@ -94,7 +100,8 @@ export async function setUsername(data: UsernameRequest): Promise<UsernameRespon
 // Documents
 export async function getDocuments(statusFilter?: string): Promise<DocumentResponse[]> {
   const params = statusFilter ? { status_filter: statusFilter } : {};
-  const res = await api.get<DocumentResponse[]>('/api/documents', { params });
+  // A request that hangs would hold the page's polling up.
+  const res = await api.get<DocumentResponse[]>('/api/documents', { params, timeout: 10_000 });
   return res.data;
 }
 

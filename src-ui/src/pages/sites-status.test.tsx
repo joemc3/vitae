@@ -95,4 +95,17 @@ describe('Sites page, through one generation', () => {
     expect(screen.getByText('Failed')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Visit/ })).toBeNull();
   });
+
+  it('offers no theme preview while that does not work', async () => {
+    getSites.mockResolvedValue([]);
+    renderPage();
+    await pass(0);
+    for (const open of ['Generate Portfolio', 'Generate Targeted']) {
+      fireEvent.click(screen.getByRole('button', { name: open }));
+      expect(screen.getByRole('button', { name: 'Generate' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Preview/ })).toBeNull();
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      await pass(0);
+    }
+  });
 });

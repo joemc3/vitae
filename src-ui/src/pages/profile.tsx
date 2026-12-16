@@ -212,7 +212,12 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {synthesizing && <p className="mt-3 text-sm text-muted-foreground">{synthStatus}</p>}
+            {synthesizing && (
+              <div role="status" className="mt-4 flex items-center gap-2 text-sm font-medium">
+                <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                <span>{synthStatus}</span>
+              </div>
+            )}
             {synthError && <p className="mt-3 text-sm text-destructive">{synthError}</p>}
 
             {configuredProviders.length === 0 && (

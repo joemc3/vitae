@@ -170,6 +170,8 @@ src-generator/
 
 ## Preview System
 
+> Does not work yet, and its buttons in the admin app are hidden: see "Theme preview in the admin app" in `docs/future-work.md`. `generate.js` keeps this route out of the published folder.
+
 The admin UI's theme gallery renders live previews by POSTing to `/api/preview`, which writes rendered HTML that the generator's `app/preview/[id]/` route serves back via an unguessable ID. See `src-api/app/routers/preview.py` for the server side and `src-ui/src/components/PreviewModal.tsx` for the client.
 
 ## Adding a Theme

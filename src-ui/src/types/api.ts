@@ -35,6 +35,11 @@ export interface UsernameResponse {
   username: string;
 }
 
+// GET /api/auth/username: null while none is set.
+export interface SavedUsernameResponse {
+  username: string | null;
+}
+
 // Documents
 export interface DocumentResponse {
   id: string;

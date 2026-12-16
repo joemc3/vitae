@@ -28,4 +28,4 @@ class UsernameRequest(BaseModel):
 
 
 class UsernameResponse(BaseModel):
-    username: str
+    username: str | None

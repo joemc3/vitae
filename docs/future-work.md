@@ -40,6 +40,14 @@ This file is the canonical list. If the repo ever goes public, anything worth su
 - **Trigger to pick up:** First time a bad deploy breaks invited users badly enough to need pre-flight validation, or the user base grows beyond people who tolerate breakage.
 - **Rough scope:** Either a second VPS (clean separation, cost), or a sibling stack on the same VPS (`vitae-staging-*` containers, separate Postgres volume, `staging.vitae.2524.cloud` host, branch-triggered deploys from a `staging` branch).
 
+## Features
+
+### Theme preview in the admin app
+- **Why deferred:** Its window shows no page, and the cause turned out to be several faults, not one (found in December 2026, by reading the code; only the redirect and the 500 were seen). Until it is built, its two buttons on the Sites page are hidden (`PREVIEW_WORKS` in `src-ui/src/pages/sites.tsx`). The API endpoints and the generator's preview route are still there.
+- **Today's behavior:** `GET /api/preview/:id` does not follow the generator's redirect to the address with a slash. Behind that, `next dev` answers 500: with `output: 'export'` it refuses every id that `generateStaticParams` does not name. The page would also come without its styles and scripts (it asks for `/_next/...` at the admin app's address, where nothing passes it on) and without the photo (its address needs a sign-in that a frame does not send). The preview server is never stopped, and the data written for a preview is never deleted.
+- **Trigger to pick up:** Someone wants to see a theme with their own content before generating.
+- **Rough scope:** A generator mode without `export` for previews; a route that serves the preview's own files; the photo put in the data; an end to the server when it is idle and to the data when the window closes.
+
 ## Quality
 
 ### Phase 4 — End-to-end testing

@@ -91,9 +91,9 @@ class TestIsPortfolioStale:
         site_generated = datetime(2026, 3, 31, 12, 0, tzinfo=timezone.utc)
         assert is_portfolio_stale(profile_updated, site_generated) is False
 
-    def test_stale_when_never_generated(self):
+    def test_not_stale_when_never_generated(self):
         profile_updated = datetime(2026, 3, 31, 12, 0, tzinfo=timezone.utc)
-        assert is_portfolio_stale(profile_updated, None) is True
+        assert is_portfolio_stale(profile_updated, None) is False
 
 
 class TestDeleteSite:

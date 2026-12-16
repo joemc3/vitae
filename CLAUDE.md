@@ -147,6 +147,7 @@ make tidy                                 # Stop and remove this repo's dev cont
 - `GET /api/profile` — Get current synthesized profile
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
+- `GET /api/auth/username` — Read the username, or `null` when none is set (JWT required; read from the database, unlike `/me`, which answers from the token alone)
 - `PUT /api/auth/username` — Set/update username (JWT required)
 - `POST /api/job-postings` — Create/save job posting (JWT required)
 - `POST /api/job-postings/from-url` — Scrape URL, LLM extract, return draft (JWT required)

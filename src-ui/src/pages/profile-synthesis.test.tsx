@@ -85,4 +85,20 @@ describe('Profile page synthesis', () => {
     expect(screen.getByText(/connection closed/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Synthesize Profile/ })).toBeEnabled();
   });
+
+  it('shows a working indicator with the status while a first profile is made, and not after', () => {
+    renderPage();
+    expect(screen.queryByRole('status')).toBeNull();
+    chooseModel(/claude-sonnet-5-5 \(anthropic\)/);
+    fireEvent.click(screen.getByRole('button', { name: /Synthesize Profile/ }));
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Starting...');
+    expect(status.querySelector('svg.animate-spin')).not.toBeNull();
+
+    const onEvent = synthesizeProfile.mock.calls[0][1] as OnEvent;
+    act(() => onEvent('status', { message: 'Reading documents' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Reading documents');
+    act(() => onEvent('error', { message: 'Synthesis failed.' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });

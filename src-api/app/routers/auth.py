@@ -73,6 +73,21 @@ async def get_me(current_user: dict = Depends(get_current_user)):
     return UserResponse(id=current_user["id"], email=current_user["email"])
 
 
+@router.get("/username", response_model=UsernameResponse)
+async def get_username(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    # Read from the database, unlike /me, which answers from the token alone.
+    user = await db.get(User, uuid.UUID(current_user["id"]))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+        )
+    return UsernameResponse(username=user.username)
+
+
 @router.put("/username", response_model=UsernameResponse)
 async def set_username(
     request: UsernameRequest,

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { loadPortfolioData } from './lib/loadPortfolioData';
 
 import { jetbrainsMono, inter as onyxInter } from './themes/onyx/fonts';
@@ -19,6 +20,12 @@ import JadeTargeted from './themes/jade/targeted';
 import { inter as quartzInter, interBody as quartzInterBody } from './themes/quartz/fonts';
 import QuartzPortfolio from './themes/quartz/portfolio';
 import QuartzTargeted from './themes/quartz/targeted';
+
+// The tab and search results show the person's name. Without one the layout's title stays.
+export function generateMetadata(): Metadata {
+  const name = loadPortfolioData().profile?.fullName?.trim();
+  return name ? { title: name } : {};
+}
 
 export default function Home() {
   const data = loadPortfolioData();
