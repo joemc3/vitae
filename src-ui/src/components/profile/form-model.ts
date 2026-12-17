@@ -220,7 +220,7 @@ const CONFLICT_BASICS =
 const CONFLICT_ENTRY = 'The list was loaded again. Your typed text is kept.';
 const CONFLICT_MOVED = 'The list was loaded again. Your typed text is kept, and saving changes this entry where it is now.';
 const CONFLICT_GONE =
-  'The entry you were editing was removed in the meantime. Saving adds your text back as a new entry; what is stored stays.';
+  'The entry you were editing was changed or removed in the meantime. Saving adds your text as a new entry; what is stored stays.';
 const CONFLICT_CHANGED =
   'This entry was changed somewhere else. Its stored text is shown beside the fields you changed. Saving replaces it with what you typed.';
 
@@ -253,11 +253,26 @@ export function afterConflict(def: AnySection, f: FormState, stored: unknown, de
     if (found >= 0) {
       return { ...f, ...done, base: list, index: found, target: list[found], notice: `${detail} ${found === f.index ? CONFLICT_ENTRY : CONFLICT_MOVED}` };
     }
-    // Changed in place: the list is as long as the one the form opened with, and the entry at the
-    // form's place is none of the entries that list had, so it is the edited one, changed elsewhere.
+    // Changed in place: the list is as long as the one the form opened with, every other place is
+    // unchanged, the entry at the form's place is none of the old entries, and it still shares a
+    // non-empty field text with the entry the form opened with. Anything else (another entry put
+    // there, the list replaced) is not the edited entry, and the text is added as a new one.
     const old = listOf(f.base);
     const at = f.index;
-    if (at !== null && at >= 0 && at < list.length && list.length === old.length && !old.some((e) => sameEntry(def, e, list[at]))) {
+    const shares = (e: Entry) =>
+      shownFields(def).some(([name, spec]) => {
+        const text = textOf(spec, f.seed[name]);
+        return typeof text === 'string' && text.trim() !== '' && textOf(spec, e[name]) === text;
+      });
+    if (
+      at !== null &&
+      at >= 0 &&
+      at < list.length &&
+      list.length === old.length &&
+      list.every((e, i) => i === at || sameEntry(def, e, old[i])) &&
+      !old.some((e) => sameEntry(def, e, list[at])) &&
+      shares(list[at])
+    ) {
       const now = list[at];
       const touched = new Set(touchedFields(def, f));
       const draft = { ...f.draft };

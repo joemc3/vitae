@@ -104,6 +104,19 @@ async def test_a_truncated_picture_is_422_and_nothing_is_stored(client, folders)
     assert list((folders / "uploads").rglob("*.png")) == []
 
 
+@pytest.mark.parametrize("mode,made_as,sent_as", [("CMYK", "JPEG", "image/png"), ("LA", "PNG", "image/jpeg")])
+async def test_a_readable_picture_in_a_mode_its_type_cannot_hold_is_stored(client, mode, made_as, sent_as):
+    person = await new_person(client, None)
+    await client.post("/api/profile", headers=person.headers, json={"name": "Jane Example"})
+    buf = io.BytesIO()
+    Image.new(mode, (60, 40)).save(buf, format=made_as)
+    answer = await client.post(
+        "/api/profile/photo", headers=person.headers, files={"file": ("me.img", buf.getvalue(), sent_as)}
+    )
+    assert answer.status_code == 200, answer.text
+    assert (await client.get("/api/profile", headers=person.headers)).json()["photo_path"]
+
+
 async def test_the_photo_is_served_no_store_and_only_to_its_person(client):
     person = await new_person(client, None)
     other = await new_person(client, None)

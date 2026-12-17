@@ -20,7 +20,7 @@ from tests.integration.site_stack import (  # noqa: F401  (fixtures)
 KEY = "AIzaInventedKeyForTests0000"
 
 
-def provider_answers(monkeypatch, status=None, error=None):
+def provider_answers(monkeypatch, status=None, error=None, body=None):
     """httpx.AsyncClient.get answers with `status`, or raises `error`; records the addresses asked."""
     asked = []
     real_get = httpx.AsyncClient.get
@@ -32,7 +32,7 @@ def provider_answers(monkeypatch, status=None, error=None):
         if error is not None:
             raise error
         request = httpx.Request("GET", url)
-        return httpx.Response(status, request=request, json={"data": []})
+        return httpx.Response(status, request=request, json={"data": []} if body is None else body)
 
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     return asked
@@ -81,6 +81,35 @@ async def test_the_status_refusal_does_not_log_the_address(client, monkeypatch, 
     assert response.status_code == 502
     assert KEY not in response.text and KEY not in caplog.text
     assert "Gemini" in caplog.text or "gemini" in caplog.text
+
+
+async def test_gemini_refusing_the_key_with_a_400_says_the_key_was_not_accepted(client, monkeypatch, caplog):
+    person = await new_person(client, profile=None)
+    await client.post("/api/settings/api-keys", headers=person.headers, json={"provider": "gemini", "api_key": KEY})
+    body = {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT",
+                      "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}
+    provider_answers(monkeypatch, 400, body=body)
+    with caplog.at_level("DEBUG"):
+        response = await client.get("/api/settings/models/gemini", headers=person.headers)
+    assert response.status_code == 502
+    assert "did not accept the API key" in response.json()["detail"]
+    assert "API key not valid" not in response.text and "API key not valid" not in caplog.text
+    assert KEY not in response.text and KEY not in caplog.text
+
+
+async def test_ollama_answering_with_an_error_is_not_called_unreachable(client, monkeypatch):
+    person = await new_person(client, profile=None)
+    real_get = httpx.AsyncClient.get
+
+    async def get(self, url, **kwargs):
+        if "/api/tags" in str(url):
+            return httpx.Response(500, request=httpx.Request("GET", url))
+        return await real_get(self, url, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    response = await client.get("/api/settings/models/ollama", headers=person.headers)
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Ollama could not give its list of models right now. Try again later."
 
 
 @pytest.mark.parametrize("path", ["general", "targeted"])

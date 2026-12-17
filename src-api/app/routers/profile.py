@@ -9,7 +9,6 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
-from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -30,7 +29,7 @@ from app.schemas.profile import (
 from app.services import profile_refiner, profile_service, section_rules
 from app.services.employers import group_indexes
 from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
-from app.services.photo_service import delete_photo, resize_photo, save_photo, validate_photo
+from app.services.photo_service import PhotoUnreadable, delete_photo, resize_photo, save_photo, validate_photo
 from app.services.profile_synthesizer import synthesize_profile
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
@@ -400,7 +399,7 @@ async def upload_photo(
     data = await file.read()
     try:
         resized = resize_photo(data, file.content_type or "image/jpeg")
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except PhotoUnreadable:
         # Cut short, damaged or not an image at all: nothing is stored.
         raise HTTPException(
             status_code=422,

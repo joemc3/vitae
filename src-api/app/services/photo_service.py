@@ -33,21 +33,32 @@ def validate_photo(content_type: str, size: int) -> None:
         raise ValueError(f"File size {size} bytes exceeds maximum of {MAX_SIZE_BYTES} bytes.")
 
 
-def resize_photo(data: bytes, content_type: str) -> bytes:
-    """Resize image so longest dimension is at most MAX_DIMENSION. Returns bytes."""
-    img = Image.open(BytesIO(data))
-    if img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
+class PhotoUnreadable(Exception):
+    """The bytes are not an image that can be opened and decoded (damaged, cut short, not an image)."""
 
-    w, h = img.size
-    if max(w, h) > MAX_DIMENSION:
-        if w >= h:
-            new_w = MAX_DIMENSION
-            new_h = int(h * MAX_DIMENSION / w)
-        else:
-            new_h = MAX_DIMENSION
-            new_w = int(w * MAX_DIMENSION / h)
-        img = img.resize((new_w, new_h), Image.LANCZOS)
+
+def resize_photo(data: bytes, content_type: str) -> bytes:
+    """Resize image so longest dimension is at most MAX_DIMENSION. Returns bytes.
+
+    Raises PhotoUnreadable when the image cannot be opened or decoded; a readable image is
+    always saved (any mode is converted to RGB or greyscale first)."""
+    try:
+        img = Image.open(BytesIO(data))
+        img.load()
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+
+        w, h = img.size
+        if max(w, h) > MAX_DIMENSION:
+            if w >= h:
+                new_w = MAX_DIMENSION
+                new_h = int(h * MAX_DIMENSION / w)
+            else:
+                new_h = MAX_DIMENSION
+                new_w = int(w * MAX_DIMENSION / h)
+            img = img.resize((new_w, new_h), Image.LANCZOS)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
+        raise PhotoUnreadable(type(e).__name__) from None
 
     buf = BytesIO()
     fmt = MIME_TO_FORMAT.get(content_type, "JPEG")

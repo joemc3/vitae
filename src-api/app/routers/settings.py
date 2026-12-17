@@ -38,6 +38,21 @@ MODEL_LIST_URLS = {
 }
 
 
+def _key_refused(provider: str, response: httpx.Response) -> bool:
+    """Gemini answers a wrong key with HTTP 400 whose error says API_KEY_INVALID. The body is
+    only looked at, never logged or passed on."""
+    if provider != "gemini" or response.status_code != 400:
+        return False
+    try:
+        error = response.json().get("error", {})
+        if error.get("status") == "API_KEY_INVALID":
+            return True
+        details = error.get("details", [])
+        return any(isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID" for d in details)
+    except Exception:
+        return False
+
+
 def _model_list_sentence(provider: str, code: int | None) -> str:
     """A plain sentence for a model list the provider would not give. Never the exception's
     text: for Gemini it holds the address, and the address holds the key."""
@@ -168,6 +183,9 @@ async def list_models(
                     for m in data.get("models", [])
                 ]
                 return ModelListResponse(provider=provider, models=models)
+        except httpx.HTTPStatusError as e:
+            logger.warning("Model list from ollama failed: HTTP %s", e.response.status_code)
+            raise HTTPException(status_code=502, detail=_model_list_sentence("ollama", 500))
         except Exception as e:
             logger.warning("Model list from ollama failed: %s", type(e).__name__)
             raise HTTPException(status_code=502, detail=_model_list_sentence("ollama", None))
@@ -215,7 +233,8 @@ async def list_models(
     except httpx.HTTPStatusError as e:
         # Only the provider and the status are logged: the Gemini address carries the key.
         logger.warning("Model list from %s failed: HTTP %s", provider, e.response.status_code)
-        raise HTTPException(status_code=502, detail=_model_list_sentence(provider, e.response.status_code))
+        code = 401 if _key_refused(provider, e.response) else e.response.status_code
+        raise HTTPException(status_code=502, detail=_model_list_sentence(provider, code))
     except Exception as e:
         logger.warning("Model list from %s failed: %s", provider, type(e).__name__)
         raise HTTPException(status_code=502, detail=_model_list_sentence(provider, None))

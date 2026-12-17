@@ -110,10 +110,58 @@ describe('A section changed somewhere else', () => {
     save(f);
     await settle();
     const g = screen.getByRole('form');
-    expect(within(g).getByText(/was removed in the meantime/)).toBeInTheDocument();
+    expect(within(g).getByText(/was changed or removed in the meantime\. Saving adds your text as a new entry; what is stored stays\./)).toBeInTheDocument();
     save(g);
     await settle();
     expect((fake.section('education') as Education[]).length).toBe(3);
+  });
+
+  describe('when another entry stands where the edited one was', () => {
+    const other = (n: string): Education => ({ institution: `Other ${n} College`, degree: `Dip ${n}` });
+    const typedFallback = async (stored: Education[], base: Education[] | null) => {
+      if (base) fake.setSection('education', base);
+      cleanup();
+      renderProfile({ ...FULL, education: base ?? edu });
+      await screen.findByText('Basics');
+      const title = `Edit ${(base ?? edu)[0].degree} at ${(base ?? edu)[0].institution}`;
+      click(title);
+      const f = form(title);
+      type(f, 'Notes', 'My own note');
+      fake.setSection('education', stored);
+      save(f);
+      await settle();
+      const g = screen.getByRole('form');
+      expect(within(g).getByText(/was changed or removed in the meantime/)).toBeInTheDocument();
+      save(g);
+      await settle();
+      return fake.section('education') as Education[];
+    };
+
+    it('an entry removed and another added at the same place: nothing is overwritten', async () => {
+      const a = edu[0];
+      const [b, c] = [other('B'), other('C')];
+      const d = other('D');
+      const now = await typedFallback([d, b, c], [a, b, c]);
+      expect(fake.calls[1].base).toEqual([d, b, c]);
+      expect(now).toHaveLength(4);
+      expect(now).toContainEqual(d);
+      expect(now).toContainEqual({ ...a, notes: 'My own note' });
+    });
+
+    it('a one-entry list replaced by a different entry', async () => {
+      const d = other('D');
+      const now = await typedFallback([d], null);
+      expect(now).toContainEqual(d);
+      expect(now).toHaveLength(2);
+    });
+
+    it('the whole list replaced by one of the same length', async () => {
+      const [b, c] = [other('B'), other('C')];
+      const [x, y, z] = [other('X'), other('Y'), other('Z')];
+      const now = await typedFallback([x, y, z], [edu[0], b, c]);
+      expect(now).toEqual(expect.arrayContaining([x, y, z]));
+      expect(now).toHaveLength(4);
+    });
   });
 
   it('when the entry was removed, adds the typed text as a new entry', async () => {
