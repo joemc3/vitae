@@ -386,8 +386,49 @@ class TestStoredGroupsFrom:
             {"company": "Northwind", "title": "Lead", "employer_group": "g"},
             {"company": "Fernhill", "title": "Junior"},
         ]
-        returned = [{"company": "Northwind Holdings", "title": "Principal"}, {"company": "Fernhill", "title": "Junior"}]
+        original[0]["start_date"] = "2021-03"
+        returned = [
+            {"company": "Northwind Holdings", "title": "Lead", "start_date": "March 2021"},
+            {"company": "Fernhill", "title": "Junior"},
+        ]
         assert employers.stored_groups_from(returned, original)[0]["employer_group"] == "g"
+
+    def _two_grouped(self):
+        return [
+            {"company": "Harbor Light", "title": "Consultant", "start_date": "2019-07", "employer_group": "a"},
+            {"company": "Contoso Ltd", "title": "Advisor", "start_date": "2016", "employer_group": "b"},
+        ]
+
+    def test_a_different_position_put_in_the_place_of_another_stands_alone(self):
+        returned = [
+            {"company": "Newco", "title": "Director", "start_date": "2026-01"},
+            {"company": "Contoso Ltd", "title": "Advisor", "start_date": "2016"},
+        ]
+        out = employers.stored_groups_from(returned, self._two_grouped())
+        assert [e.get("employer_group") for e in out] == [None, "b"]
+
+    def test_the_same_title_with_another_start_stands_alone(self):
+        returned = [
+            {"company": "Newco", "title": "Consultant", "start_date": "2026-01"},
+            {"company": "Contoso Ltd", "title": "Advisor", "start_date": "2016"},
+        ]
+        assert "employer_group" not in employers.stored_groups_from(returned, self._two_grouped())[0]
+
+    def test_a_shared_word_in_the_company_name_is_not_enough(self):
+        original = [{"company": "Harbor Light Group", "title": "Consultant", "start_date": "2019", "employer_group": "a"}]
+        returned = [{"company": "Newco Group", "title": "Director", "start_date": "2026"}]
+        assert "employer_group" not in employers.stored_groups_from(returned, original)[0]
+
+    def test_a_rename_without_a_start_date_loses_the_group(self):
+        original = [{"company": "Northwind", "title": "Lead", "employer_group": "g"}]
+        returned = [{"company": "Northwind Holdings", "title": "Lead"}]
+        assert "employer_group" not in employers.stored_groups_from(returned, original)[0]
+
+    def test_with_no_stored_list_the_model_gives_no_group(self):
+        returned = [{"company": "A", "title": "B", "employer_group": "made up"}, {"company": "C"}]
+        out = employers.stored_groups_from(returned, None)
+        assert all("employer_group" not in e for e in out)
+        assert returned[0]["employer_group"] == "made up"
 
     def test_not_at_a_place_whose_original_matched_something_else(self):
         original = [

@@ -73,7 +73,8 @@ def get_redis_settings() -> RedisSettings:
 
 
 async def startup(ctx):
-    engine = create_async_engine(settings.database_url)
+    # hide_parameters: as in database.make_engine, no profile in the text of a database error.
+    engine = create_async_engine(settings.database_url, hide_parameters=True)
     ctx["engine"] = engine
     ctx["session_factory"] = async_sessionmaker(engine, expire_on_commit=False)
     for tidy in (remove_deleted_sites, settle_published_resumes):

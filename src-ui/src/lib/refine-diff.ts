@@ -7,6 +7,7 @@
 // included, so that nothing Accept would change is missing from what is shown.
 import { SECTIONS } from '@/components/profile/section-defs';
 import { shownFields, type AnySection, type Entry, type FieldSpec } from '@/components/profile/form-model';
+import { dateRange } from '@/components/profile/format';
 import type { ProfileData } from '@/types/api';
 
 // ---------------------------------------------------------------- equality
@@ -426,6 +427,13 @@ function stayingPut(oldIndexes: number[]): boolean[] {
 
 // ---------------------------------------------------------------- sections
 
+/**
+ * What tells an entry from another of the same name: its dates, or (when it has none, or they
+ * are alike) its place in the list it stands in: `now` is the profile as it is, `other` the list
+ * it is compared with.
+ */
+export type Ident = { dates: string } | { place: number; in: 'now' | 'other' };
+
 export interface Pair {
   /** Index in the proposed list. */
   newIndex: number;
@@ -436,6 +444,8 @@ export interface Pair {
   moved: boolean;
   old: Entry | null;
   entry: Entry;
+  /** Set where another entry of the section has the same name. */
+  ident: Ident | null;
   /** changed: the fields that differ. added: every field the entry has. */
   changes: FieldChange[];
 }
@@ -443,6 +453,8 @@ export interface Pair {
 export interface Removed {
   oldIndex: number;
   entry: Entry;
+  /** Set where another entry of the section has the same name. */
+  ident: Ident | null;
   /** Every field the entry has, as removed. */
   changes: FieldChange[];
 }
@@ -459,6 +471,8 @@ export interface SectionDiff {
   changes: FieldChange[];
   /** list: every proposed entry, in the order proposed. */
   pairs: Pair[];
+  /** list: how many entries the proposed list has. */
+  total: number;
   /** list: entries that are not in the proposed list. */
   removed: Removed[];
   /** list: entries that are the same and stand where they stood. */
@@ -483,13 +497,62 @@ function defOf(key: string, proposed: unknown): Pick<AnySection, 'key' | 'title'
   };
 }
 
+/** The dates of an entry, as the section shows them. */
+function datesOf(e: Entry): string {
+  const range = dateRange(asText(e.start_date), asText(e.end_date), e.current === true);
+  return range || asText(e.date_obtained) || asText(e.date);
+}
+
+/**
+ * Where two entries of a section have the same name, every row of that name says which one it
+ * is: by its dates when they all differ, else by its place in the list. An entry is told by the
+ * list it stands in now; one that is added, by the proposal.
+ */
+function tellApart(label: (e: Entry) => string, olds: Entry[], news: Entry[], pairs: Pair[], removed: Removed[]) {
+  const count = (list: Entry[]) => {
+    const n = new Map<string, number>();
+    for (const e of list) n.set(label(e), (n.get(label(e)) ?? 0) + 1);
+    return n;
+  };
+  const twins = new Set<string>();
+  for (const list of [olds, news]) for (const [name, n] of count(list)) if (n > 1) twins.add(name);
+  if (twins.size === 0) return;
+  // Everything that has to be told apart: each entry now, and each one only the proposal has.
+  const who: { name: string; entry: Entry; place: number; in: 'now' | 'other'; set: (i: Ident) => void }[] = [];
+  const byOld = new Map<number, (i: Ident) => void>();
+  for (const p of pairs) if (p.oldIndex !== null) byOld.set(p.oldIndex, (i) => (p.ident = i));
+  for (const r of removed) byOld.set(r.oldIndex, (i) => (r.ident = i));
+  olds.forEach((entry, k) => who.push({ name: label(entry), entry, place: k + 1, in: 'now', set: byOld.get(k) ?? (() => {}) }));
+  for (const p of pairs) if (p.oldIndex === null) who.push({ name: label(p.entry), entry: p.entry, place: p.newIndex + 1, in: 'other', set: (i) => (p.ident = i) });
+  for (const name of twins) {
+    const group = who.filter((w) => w.name === name);
+    const dates = group.map((w) => datesOf(w.entry));
+    const byDates = dates.every((d) => d !== '') && new Set(dates).size === dates.length;
+    group.forEach((w, n) => w.set(byDates ? { dates: dates[n] } : { place: w.place, in: w.in }));
+  }
+}
+
+/** The sentence for a company renamed in a position that stays grouped by hand with another. */
+function stillGrouped(def: Pick<AnySection, 'key'>, was: Entry, now: Entry, news: Entry[], at: number): FieldChange | null {
+  if (def.key !== 'experience' || norm(was.employer_group) === null || !sameValue(was.employer_group, now.employer_group)) return null;
+  if (!news.some((e, k) => k !== at && sameValue(e.employer_group, now.employer_group))) return null;
+  return {
+    field: 'employer_group',
+    label: 'Grouping',
+    type: 'group',
+    old: was.employer_group,
+    new: now.employer_group,
+    sentence: 'It stays grouped by hand with other positions.',
+  };
+}
+
 /** One section as it is now against as it would be. */
 export function diffSection(key: string, now: unknown, proposed: unknown): SectionDiff {
   const def = defOf(key, proposed);
   const head = { key, title: def.title, noun: def.noun, kind: def.kind, label: def.label as (e: Entry) => string };
   if (def.kind === 'object') {
     const changes = fieldChanges(def, entryOf(now), entryOf(proposed));
-    return { ...head, changes, pairs: [], removed: [], unchanged: 0, changed: changes.length > 0 };
+    return { ...head, changes, pairs: [], total: 0, removed: [], unchanged: 0, changed: changes.length > 0 };
   }
   const olds = entryList(now);
   const news = entryList(proposed);
@@ -499,19 +562,22 @@ export function diffSection(key: string, now: unknown, proposed: unknown): Secti
   const movedAt = new Map(kept.map((p, n) => [p.j, !stays[n]]));
   const pairs: Pair[] = news.map((entry, j) => {
     const i = of[j];
-    if (i < 0) return { newIndex: j, oldIndex: null, kind: 'added', moved: false, old: null, entry, changes: fieldChanges(def, {}, entry) };
+    if (i < 0) return { newIndex: j, oldIndex: null, kind: 'added', moved: false, old: null, entry, ident: null, changes: fieldChanges(def, {}, entry) };
     const changes = fieldChanges(def, olds[i], entry);
+    const grouped = stillGrouped(def, olds[i], entry, news, j);
+    if (grouped && changes.some((c) => c.field === 'company')) changes.push(grouped);
     const moved = movedAt.get(j) === true;
     const kind = changes.length ? 'changed' : moved ? 'moved' : 'same';
-    return { newIndex: j, oldIndex: i, kind, moved, old: olds[i], entry, changes };
+    return { newIndex: j, oldIndex: i, kind, moved, old: olds[i], entry, ident: null, changes };
   });
   const used = new Set(of.filter((i) => i >= 0));
   const removed = olds
-    .map((entry, oldIndex) => ({ oldIndex, entry, changes: fieldChanges(def, entry, {}) }))
+    .map((entry, oldIndex) => ({ oldIndex, entry, ident: null, changes: fieldChanges(def, entry, {}) }))
     .filter((r) => !used.has(r.oldIndex));
   const unchanged = pairs.filter((p) => p.kind === 'same').length;
   const changed = removed.length > 0 || pairs.some((p) => p.kind !== 'same');
-  return { ...head, changes: [], pairs, removed, unchanged, changed };
+  tellApart(head.label, olds, news, pairs, removed);
+  return { ...head, changes: [], pairs, total: news.length, removed, unchanged, changed };
 }
 
 export interface Row {

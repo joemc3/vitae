@@ -146,12 +146,11 @@ async def test_no_connection_is_unavailable(monkeypatch):
     assert raised.value.kind == "unavailable"
 
 
-def test_the_provider_is_named_and_an_unknown_error_keeps_its_redacted_text():
+def test_the_provider_is_named_and_an_unknown_error_gives_a_fixed_sentence():
     assert "OpenAI did not accept the API key" in str(classify_error(litellm.AuthenticationError("x", "openai", "m"), "openai"))
     other = classify_error(Exception(f"strange {KEY}"), "anthropic", KEY)
     assert other.kind == "other"
-    assert KEY not in str(other)
-    assert "strange" in str(other)
+    assert str(other) == "Anthropic gave an error that Vitae does not know. Try again in a moment."
 
 
 def test_no_key_and_no_model_are_kinds_too():

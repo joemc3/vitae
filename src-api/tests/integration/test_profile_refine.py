@@ -6,9 +6,11 @@ answers as Anthropic's Messages API does. Needs Docker. Invented data only.
 
 import asyncio
 import copy
+import gc
 import json
 import logging
 import uuid
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import delete, func, select, text as sql_text, update
@@ -16,7 +18,10 @@ from sqlalchemy import delete, func, select, text as sql_text, update
 from app.models.profile import Profile
 from app.models.profile_version import ProfileVersion
 from app.models.user import User
+from app.routers.profile import refine_profile_endpoint, synthesize_profile_endpoint
+from app.schemas.profile import RefineRequest, SynthesizeRequest
 from app.services import profile_service, resume_service
+from app.services.profile_refiner import Proposal
 from tests.fake_messages_api import FakeMessagesApi, error, message, refusal
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     client,
@@ -105,6 +110,14 @@ async def accept(client, person, proposal):
         headers=person.headers,
         json={"base": proposal["base"], "sections": proposal["sections"]},
     )
+
+
+async def put_back(client, person, version_id, base=None):
+    """Put a version back, the way the dialog does: with the profile it compared with (the stored one unless given)."""
+    if base is None:
+        got = await client.get("/api/profile", headers=person.headers)
+        base = got.json()["data"] if got.status_code == 200 else {}
+    return await client.post(f"/api/profile/versions/{version_id}/put-back", headers=person.headers, json={"base": base})
 
 
 async def snapshot(session_factory, person) -> tuple:
@@ -387,7 +400,7 @@ async def test_accept_and_put_back_mark_resumes_stale(client, folders, session_f
         await db.execute(sql_text("UPDATE resumes SET stale = false"))
         await db.commit()
     version = (await versions_of(client, person))[0]["id"]
-    assert (await client.post(f"/api/profile/versions/{version}/put-back", headers=person.headers)).status_code == 200
+    assert (await put_back(client, person, version)).status_code == 200
     assert (await stale_of(session_factory, [resume]))[resume] is True
 
 
@@ -449,7 +462,7 @@ async def test_the_photo_guidance_and_date_of_synthesis_are_not_part_of_a_versio
     version = (await versions_of(client, person))[0]["id"]
     detail = (await client.get(f"/api/profile/versions/{version}", headers=person.headers)).json()
     assert set(detail) == {"id", "reason", "created_at", "data"}
-    await client.post(f"/api/profile/versions/{version}/put-back", headers=person.headers)
+    await put_back(client, person, version)
     after = await stored_profile(session_factory, person)
     assert (after.photo_path, after.guidance, after.generated_at) == (before.photo_path, before.guidance, before.generated_at)
     assert after.data == before.data
@@ -520,11 +533,11 @@ async def test_another_persons_version_is_not_found_and_not_put_back(client, fol
     theirs = await new_person(client)
     before = await snapshot(session_factory, theirs)
     assert (await client.get(f"/api/profile/versions/{version}", headers=theirs.headers)).status_code == 404
-    assert (await client.post(f"/api/profile/versions/{version}/put-back", headers=theirs.headers)).status_code == 404
+    assert (await put_back(client, theirs, version)).status_code == 404
     assert await versions_of(client, theirs) == []
     for unknown in (str(uuid.uuid4()), "not-an-id"):
         assert (await client.get(f"/api/profile/versions/{unknown}", headers=mine.headers)).status_code == 404
-        assert (await client.post(f"/api/profile/versions/{unknown}/put-back", headers=mine.headers)).status_code == 404
+        assert (await put_back(client, mine, unknown)).status_code == 404
     assert await snapshot(session_factory, theirs) == before
 
 
@@ -536,13 +549,13 @@ async def test_put_back_keeps_the_current_profile_first_so_it_can_be_undone(clie
     proposed = (await stored_profile(session_factory, person)).data
     first = (await versions_of(client, person))[0]["id"]
 
-    back = await client.post(f"/api/profile/versions/{first}/put-back", headers=person.headers)
+    back = await put_back(client, person, first)
     assert back.status_code == 200 and back.json()["data"]["basics"]["title"] == "Engineer"
     assert (await stored_profile(session_factory, person)).data == original
     versions = await versions_of(client, person)
     assert [v["reason"] for v in versions] == ["put_back", "refine"]
 
-    undo = await client.post(f"/api/profile/versions/{versions[0]['id']}/put-back", headers=person.headers)
+    undo = await put_back(client, person, versions[0]['id'])
     assert undo.status_code == 200
     assert (await stored_profile(session_factory, person)).data == proposed
     assert [v["reason"] for v in await versions_of(client, person)] == ["put_back", "put_back", "refine"]
@@ -553,11 +566,85 @@ async def test_putting_back_what_is_already_there_changes_and_keeps_nothing(clie
     proposal = await proposal_of(client, person, {"basics": {"title": "Staff"}}, None, api)
     await accept(client, person, proposal)
     version = (await versions_of(client, person))[0]["id"]
-    await client.post(f"/api/profile/versions/{version}/put-back", headers=person.headers)
+    await put_back(client, person, version)
     before = await snapshot(session_factory, person)
-    same = await client.post(f"/api/profile/versions/{version}/put-back", headers=person.headers)
+    same = await put_back(client, person, version)
     assert same.status_code == 200 and same.json()["data"]["basics"]["title"] == "Engineer"
     assert await snapshot(session_factory, person) == before
+
+
+async def test_put_back_needs_a_base_that_is_an_object(client, folders, session_factory, api):
+    person = await person_ready(client)
+    await accept(client, person, await proposal_of(client, person, {"basics": {"title": "Staff"}}, None, api))
+    version = (await versions_of(client, person))[0]["id"]
+    before = await snapshot(session_factory, person)
+    url = f"/api/profile/versions/{version}/put-back"
+    assert (await client.post(url, headers=person.headers)).status_code == 422
+    assert (await client.post(url, headers=person.headers, json={})).status_code == 422
+    assert (await client.post(url, headers=person.headers, json={"base": "x"})).status_code == 422
+    assert (await client.post(url, headers=person.headers, json={"base": None})).status_code == 422
+    assert await snapshot(session_factory, person) == before
+
+
+async def test_put_back_over_a_profile_that_is_not_the_one_compared_is_refused(client, folders, session_factory, api):
+    person = await person_ready(client)
+    await accept(client, person, await proposal_of(client, person, {"basics": {"title": "Staff"}}, None, api))
+    version = (await versions_of(client, person))[0]["id"]
+    shown = (await client.get("/api/profile", headers=person.headers)).json()["data"]
+    # Changed elsewhere after the dialog compared.
+    saved = await client.put(
+        "/api/profile/sections/awards",
+        headers=person.headers,
+        json={"base": PROFILE["awards"], "value": [{"title": "Prize by hand", "date": "2019"}]},
+    )
+    assert saved.status_code == 200
+    before = await snapshot(session_factory, person)
+    versions_before = await versions_of(client, person)
+    for _ in range(2):  # the same request twice ends the same way
+        refused = await put_back(client, person, version, shown)
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "Your profile was changed since this was shown. Nothing was put back."
+    assert await snapshot(session_factory, person) == before  # row, updated_at, number of versions
+    assert await versions_of(client, person) == versions_before
+    # With the profile as it is now, it goes through.
+    assert (await put_back(client, person, version)).status_code == 200
+
+
+async def test_a_put_back_that_already_is_the_version_is_a_success_whatever_the_base(client, folders, session_factory, api):
+    person = await person_ready(client)
+    await accept(client, person, await proposal_of(client, person, {"basics": {"title": "Staff"}}, None, api))
+    version = (await versions_of(client, person))[0]["id"]
+    assert (await put_back(client, person, version)).status_code == 200
+    before = await snapshot(session_factory, person)
+    again = await put_back(client, person, version, {"basics": {"name": "Somebody else"}})
+    assert again.status_code == 200 and again.json()["data"]["basics"]["title"] == "Engineer"
+    assert await snapshot(session_factory, person) == before
+
+
+async def test_a_put_back_beside_a_section_save_never_loses_the_save(client, folders, session_factory, api):
+    person = await person_ready(client)
+    await accept(client, person, await proposal_of(client, person, {"basics": {"title": "Staff"}}, None, api))
+    version = (await versions_of(client, person))[0]["id"]
+    shown = (await client.get("/api/profile", headers=person.headers)).json()["data"]
+    save = client.put(
+        "/api/profile/sections/awards",
+        headers=person.headers,
+        json={"base": PROFILE["awards"], "value": [{"title": "Prize by hand", "date": "2019"}]},
+    )
+    back, saved = await asyncio.gather(put_back(client, person, version, shown), save)
+    assert saved.status_code == 200 and back.status_code in (200, 409)
+    stored = (await stored_profile(session_factory, person)).data
+    if back.status_code == 409:
+        assert stored["awards"][0]["title"] == "Prize by hand"
+    else:
+        # Either the save came first and is in the version kept, or it came second and is on top.
+        kept = [v for v in await versions_of(client, person) if v["reason"] == "put_back"]
+        on_top = stored["awards"][0]["title"] == "Prize by hand"
+        saved_in_version = False
+        for v in kept:
+            data = (await client.get(f"/api/profile/versions/{v['id']}", headers=person.headers)).json()["data"]
+            saved_in_version = saved_in_version or data["awards"][0]["title"] == "Prize by hand"
+        assert on_top or saved_in_version
 
 
 async def test_a_person_deleted_takes_the_versions_along(client, folders, session_factory, api):
@@ -631,3 +718,136 @@ async def test_nothing_of_the_instruction_the_profile_or_the_answer_reaches_a_lo
     everything = "\n".join([*captured, *(r.getMessage() for r in caplog.records), out, err])
     assert MARKER not in everything
     assert "Profile refine failed for user" in everything  # the failures were logged, by kind
+
+
+# --- Faults no other test notices -------------------------------------------------------------
+
+
+async def test_pruning_touches_only_the_persons_own_versions_and_counts_only_theirs(client, folders, session_factory):
+    mine = await new_person(client, {"basics": {"name": "N0"}})
+    theirs = await new_person(client, {"basics": {"name": "M0"}})
+
+    async def change(person, section_name, number):
+        async with session_factory() as db:
+            await profile_service.accept_proposal(
+                db, person.id, {"basics": {"name": f"{section_name}{number - 1}"}}, {"basics": {"name": f"{section_name}{number}"}}
+            )
+
+    for number in range(1, 11):
+        await change(mine, "N", number)
+    for number in range(1, 6):  # newer than ten of mine
+        await change(theirs, "M", number)
+    for number in range(11, 22):  # mine goes over twenty
+        await change(mine, "N", number)
+    their_versions = await versions_of(client, theirs)
+    assert len(their_versions) == 5
+    assert len(await versions_of(client, mine)) == 20
+    async with session_factory() as db:
+        total = (await db.execute(select(func.count()).select_from(ProfileVersion))).scalar_one()
+    assert total == 25
+    # One more of theirs: their own count goes on from five, whatever mine are.
+    await change(theirs, "M", 6)
+    assert len(await versions_of(client, theirs)) == 6
+
+
+async def test_a_photo_address_sent_with_an_accept_is_not_stored(client, folders, session_factory):
+    for stored_photo in (None, "profile-photo/mine.png"):
+        data = {"basics": {"name": "Jane Doe", "title": "Engineer"}}
+        if stored_photo:
+            data["basics"]["photo"] = stored_photo
+        person = await new_person(client, data)
+        base = (await client.get("/api/profile", headers=person.headers)).json()["data"]
+        sent = {**base["basics"], "title": "Staff", "photo": "/evil.png"}
+        answer = await client.post(
+            "/api/profile/refine/accept", headers=person.headers, json={"base": base, "sections": {"basics": sent}}
+        )
+        assert answer.status_code == 200, answer.text
+        stored = (await stored_profile(session_factory, person)).data["basics"]
+        assert stored["title"] == "Staff"
+        assert stored.get("photo") == stored_photo
+
+
+async def test_an_unexpected_errors_own_words_are_not_logged_or_sent(client, folders, session_factory, api, caplog):
+    person = await person_ready(client)
+
+    async def breaks(*args, **kwargs):
+        raise RuntimeError(f"{MARKER}-words of the error")
+
+    caplog.set_level(logging.DEBUG)
+    with patch("app.routers.profile.profile_refiner.propose", breaks):
+        answer = await ask(client, person)
+    found = events(answer.text)
+    assert found[-1][0] == "error" and "unexpected problem" in found[-1][1]["message"]
+    assert MARKER not in caplog.text and MARKER not in answer.text
+    assert "RuntimeError" in caplog.text  # the type is
+
+
+async def test_keepalive_comments_come_while_the_ai_call_runs(client, folders, session_factory, api):
+    person = await person_ready(client)
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.3)
+        return Proposal(sections={}, note=None)
+
+    with patch("app.routers.profile.SSE_KEEPALIVE_SECONDS", 0.05), patch("app.routers.profile.profile_refiner.propose", slow):
+        answer = await ask(client, person)
+    assert ": keepalive\n\n" in answer.text
+    assert answer.headers["x-accel-buffering"] == "no"
+    assert events(answer.text)[-1][0] == "proposal"
+
+
+async def _read_until_waiting(stream) -> None:
+    """The statuses, then the first keepalive: the AI call is running."""
+    seen = ""
+    while ": keepalive" not in seen:
+        seen += await anext(stream)
+
+
+async def test_the_ai_call_is_cancelled_when_the_client_leaves(client, folders, session_factory, api):
+    person = await person_ready(client)
+    cancelled = asyncio.Event()
+
+    async def never(*args, **kwargs):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async with session_factory() as db:
+        with patch("app.routers.profile.SSE_KEEPALIVE_SECONDS", 0.05), patch("app.routers.profile.profile_refiner.propose", never):
+            response = await refine_profile_endpoint(
+                RefineRequest(provider="anthropic", instruction="Make me a Staff Engineer."), db=db, current_user={"id": str(person.id)}
+            )
+            await _read_until_waiting(response.body_iterator)
+            assert not cancelled.is_set()
+            await response.body_iterator.aclose()  # what the server does when the client has gone
+    assert cancelled.is_set()
+
+
+async def test_a_call_that_fails_as_the_client_leaves_leaves_no_never_retrieved_error(
+    client, folders, session_factory, api, caplog
+):
+    person = await person_ready(client)
+
+    async def fails_soon(*args, **kwargs):
+        await asyncio.sleep(0.2)
+        raise RuntimeError(f"{MARKER}-words of the error")
+
+    caplog.set_level(logging.DEBUG)
+    for endpoint, call, request in (
+        ("refine", refine_profile_endpoint, RefineRequest(provider="anthropic", instruction="Make me a Staff Engineer.")),
+        ("synthesize", synthesize_profile_endpoint, SynthesizeRequest(provider="anthropic")),
+    ):
+        target = "profile_refiner.propose" if endpoint == "refine" else "synthesize_profile"
+        async with session_factory() as db:
+            with patch("app.routers.profile.SSE_KEEPALIVE_SECONDS", 0.05), patch(f"app.routers.profile.{target}", fails_soon):
+                response = await call(request, db=db, current_user={"id": str(person.id)})
+                await _read_until_waiting(response.body_iterator)
+                await asyncio.sleep(0.4)  # the call has failed; the client is still there, then leaves
+                await response.body_iterator.aclose()
+        del response
+        gc.collect()
+        await asyncio.sleep(0)
+    assert "never retrieved" not in caplog.text
+    assert MARKER not in caplog.text

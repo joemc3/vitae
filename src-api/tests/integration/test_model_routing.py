@@ -347,7 +347,8 @@ async def test_synthesis_failure_is_sent_and_logged_without_key_or_document_text
     lines = [r.getMessage() for r in caplog.records if r.name == "app.routers.profile"]
     assert len(lines) == 1, lines
     assert "Profile synthesis failed" in lines[0]
-    assert "Incorrect API key provided" in lines[0]
+    assert "OpenAI gave an error that Vitae does not know" in lines[0]  # none of the provider's words
+    assert "Incorrect API key provided" not in lines[0]
     assert "sk-stand-in" not in lines[0]
     assert "Jane Doe" not in lines[0]
 

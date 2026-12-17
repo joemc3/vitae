@@ -16,7 +16,7 @@ import { SECTIONS } from '@/components/profile/section-defs';
 import { useProfileForms } from '@/contexts/profile-forms-context';
 import { useRefine } from '@/contexts/refine-context';
 import { useSynthesis } from '@/contexts/synthesis-context';
-import { getProfileVersion, getProfileVersions, putBackVersion } from '@/services/api';
+import { getProfile, getProfileVersion, getProfileVersions, putBackVersion } from '@/services/api';
 import { profileChanged } from '@/lib/profile-changed';
 import { diffProfile } from '@/lib/refine-diff';
 import type { ProfileData, ProfileVersion } from '@/types/api';
@@ -35,6 +35,7 @@ const whenText = (iso: string) => {
 };
 
 const UNKNOWN = 'It is not known whether this was put back. Putting it back again is safe.';
+const NO_PROFILE = 'Your profile could not be loaded just now, so what would change cannot be shown. Close this and try again.';
 const NOT_PUT_BACK = 'The version could not be put back. Nothing was changed.';
 
 // The profile as it was before each change the app made to it, newest first. Putting one back
@@ -43,13 +44,16 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
   const queryClient = useQueryClient();
   const { hasOpen } = useProfileForms();
   const { synthesizing } = useSynthesis();
-  const { accepting } = useRefine();
+  const { accepting, saved, clearSaved } = useRefine();
   const list = useQuery({ queryKey: ['profile-versions'], queryFn: getProfileVersions, retry: false });
 
   const [open, setOpen] = useState<ProfileVersion | null>(null);
   const [putting, setPutting] = useState(false);
   const [problem, setProblem] = useState('');
   const [doubt, setDoubt] = useState(false);
+  // The profile is being loaded again, or could not be: the comparison on the screen may not be the stored profile.
+  const [reloading, setReloading] = useState(false);
+  const [reloadFailed, setReloadFailed] = useState(false);
   const [done, setDone] = useState<'' | 'put' | 'doubt'>('');
   const confirmation = useRef<HTMLParagraphElement>(null);
   // Radix gives focus back to the button that opened the dialog; after a success it goes to the confirmation.
@@ -74,6 +78,25 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
     if (done) confirmation.current?.focus();
   }, [done]);
 
+  // A proposal accepted after a put back: "That version was put back" is no longer the last thing done.
+  useEffect(() => {
+    if (saved) setDone('');
+  }, [saved]);
+
+  // Look at the stored profile again, so that the comparison in the open dialog is the true one.
+  const reload = async () => {
+    setReloading(true);
+    setReloadFailed(false);
+    try {
+      // Asked directly: a refetch that is already retrying after a failure would be joined, and slow.
+      queryClient.setQueryData(['profile'], await getProfile());
+    } catch {
+      setReloadFailed(true);
+    } finally {
+      setReloading(false);
+    }
+  };
+
   const why = synthesizing
     ? 'Putting a version back is off while a new profile is being made.'
     : hasOpen
@@ -87,6 +110,7 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
     setOpen(null);
     setProblem('');
     setDoubt(false);
+    setReloadFailed(false);
   };
 
   const putBack = async () => {
@@ -94,9 +118,11 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
     setPutting(true);
     setProblem('');
     try {
-      const profile = await putBackVersion(open.id);
+      // What the dialog compared with: the server puts the version back only if that is still stored.
+      const profile = await putBackVersion(open.id, current);
       queryClient.setQueryData(['profile'], profile);
       profileChanged(queryClient);
+      clearSaved();
       focusConfirmation.current = true;
       setDone(doubt ? 'doubt' : 'put');
       setOpen(null);
@@ -110,6 +136,9 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
         profileChanged(queryClient);
       } else {
         setProblem(typeof detailText === 'string' ? detailText : NOT_PUT_BACK);
+        // The profile is another one by now (409), or the version is gone after an answer that was
+        // lost (404): look again, so that the comparison shown is the true one.
+        if (response.status === 409 || (response.status === 404 && doubt)) await reload();
       }
     } finally {
       setPutting(false);
@@ -216,6 +245,12 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
               <AlertDescription>{problem}</AlertDescription>
             </Alert>
           )}
+          {reloading && <p className="text-sm text-muted-foreground">Loading your profile again...</p>}
+          {reloadFailed && !reloading && !alreadyDone && (
+            <Alert variant="destructive">
+              <AlertDescription>{NO_PROFILE}</AlertDescription>
+            </Alert>
+          )}
           {why && <p className="text-sm text-muted-foreground">{why}</p>}
 
           <DialogFooter>
@@ -223,7 +258,7 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
               {alreadyDone ? 'Close' : 'Cancel'}
             </Button>
             {!alreadyDone && (
-              <Button onClick={putBack} disabled={putting || !!why || !diff || nothing}>
+              <Button onClick={putBack} disabled={putting || reloading || reloadFailed || !!why || !diff || nothing}>
                 Put this version back
               </Button>
             )}

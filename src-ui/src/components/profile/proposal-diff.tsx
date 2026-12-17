@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import {
   rowsOf,
   type FieldChange,
+  type Ident,
   type LineChange,
   type ProfileDiff,
   type Row,
@@ -174,10 +175,18 @@ function OneSided({ changes, side, words }: { changes: FieldChange[]; side: Side
   );
 }
 
+// Which of several entries of one name this is.
+function identText(ident: Ident, words: Words): string {
+  if ('dates' in ident) return ident.dates;
+  return `number ${ident.place} in ${ident.in === 'now' ? 'your profile now' : words.otherName}`;
+}
+
 function EntryRow({ row, diff, words }: { row: Row; diff: SectionDiff; words: Words }) {
   const entry = row.pair?.entry ?? row.removed!.entry;
   const changes = row.pair?.changes ?? row.removed!.changes;
   const name = diff.label(entry);
+  const ident = row.pair?.ident ?? row.removed?.ident ?? null;
+  const pair = row.pair;
   return (
     <li className="space-y-2 rounded-md border p-3" data-row={row.type}>
       <div className="flex flex-wrap items-center gap-2">
@@ -190,7 +199,18 @@ function EntryRow({ row, diff, words }: { row: Row; diff: SectionDiff; words: Wo
           </Badge>
         )}
         <span className="text-sm font-medium">{name}</span>
+        {ident && <span className="text-sm text-muted-foreground">({identText(ident, words)})</span>}
       </div>
+      {row.type === 'added' && pair && (
+        <p className="text-sm text-muted-foreground">
+          Place {pair.newIndex + 1} of {diff.total} in {words.otherName}.
+        </p>
+      )}
+      {row.type === 'changed' && pair?.moved && (
+        <p className="text-sm text-muted-foreground">
+          Also in another place in the list: {(pair.oldIndex ?? 0) + 1} now, {pair.newIndex + 1} in {words.otherName}.
+        </p>
+      )}
       {row.type === 'added' && <OneSided changes={changes} side="other" words={words} />}
       {row.type === 'removed' && <OneSided changes={changes} side="now" words={words} />}
       {row.type === 'changed' && <ChangedFields changes={changes} words={words} />}

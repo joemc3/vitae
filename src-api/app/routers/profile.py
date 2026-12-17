@@ -19,6 +19,7 @@ from app.schemas.profile import (
     ProfileResponse,
     ProfileVersionDetail,
     ProfileVersionSummary,
+    PutBackRequest,
     RefineAcceptRequest,
     RefineRequest,
     SectionUpdate,
@@ -37,6 +38,22 @@ logger = logging.getLogger(__name__)
 # sends an SSE comment this often so that no proxy on the way (the UI's nginx,
 # the reverse proxy in front of it) closes the connection as idle.
 SSE_KEEPALIVE_SECONDS = 15.0
+
+
+async def _end(task: asyncio.Task | None) -> None:
+    """The stream is over (it ended, or the client went away): do not leave the AI call running.
+
+    A call still running is cancelled and let finish unwinding before the request's database
+    session closes. One that has already failed is awaited too, so that its error is retrieved:
+    left alone, asyncio logs "Task exception was never retrieved" with the error's text, which
+    may hold the person's words.
+    """
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
 
 
 def profile_response(profile) -> ProfileResponse:
@@ -166,12 +183,7 @@ async def synthesize_profile_endpoint(
             logger.error("Profile synthesis failed for user %s: %s", user_id, reason)
             yield _sse_event("error", {"message": reason if isinstance(e, ValueError) else f"Synthesis failed: {reason}"})
         finally:
-            # The client went away mid-synthesis: do not leave the AI call running.
-            if task is not None and not task.done():
-                task.cancel()
-                # Let it finish unwinding before the request's database session closes.
-                with contextlib.suppress(BaseException):
-                    await task
+            await _end(task)
 
     return StreamingResponse(
         event_stream(),
@@ -183,6 +195,7 @@ async def synthesize_profile_endpoint(
 
 NO_PROFILE_TO_CHANGE = "There is no profile to change yet."
 PROPOSAL_STALE = "Your profile was changed since this was proposed. Nothing was saved."
+PUT_BACK_STALE = "Your profile was changed since this was shown. Nothing was put back."
 REFINE_FAILED = "The change could not be proposed because of an unexpected problem. Nothing was changed. Try again."
 
 
@@ -242,11 +255,7 @@ async def refine_profile_endpoint(
             logger.error("Profile refine failed for user %s: %s", user_id, type(e).__name__)
             yield _sse_event("error", {"message": REFINE_FAILED})
         finally:
-            # The client went away mid-request: do not leave the AI call running.
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(BaseException):
-                    await task
+            await _end(task)
 
     return StreamingResponse(
         event_stream(),
@@ -319,15 +328,18 @@ async def get_version_endpoint(
 @router.post("/versions/{version_id}/put-back", response_model=ProfileResponse)
 async def put_back_endpoint(
     version_id: str,
+    body: PutBackRequest,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
     user_id = uuid.UUID(current_user["id"])
     version = await _own_version(db, user_id, version_id)
     try:
-        profile = await profile_service.put_back(db, user_id, version)
+        profile = await profile_service.put_back(db, user_id, version, body.base)
     except profile_service.ProfileMissing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NO_PROFILE_TO_CHANGE)
+    except profile_service.PutBackConflict:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PUT_BACK_STALE)
     return profile_response(profile)
 
 

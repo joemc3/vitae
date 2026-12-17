@@ -141,6 +141,12 @@ class RefineAcceptRequest(BaseModel):
     sections: Any = None
 
 
+class PutBackRequest(BaseModel):
+    """The profile the page compared the version with, in the shape of `ProfileResponse.data`."""
+
+    base: dict[str, Any]
+
+
 class ProfileVersionSummary(BaseModel):
     id: str
     reason: str  # what replaced this version: refine, synthesize or put_back

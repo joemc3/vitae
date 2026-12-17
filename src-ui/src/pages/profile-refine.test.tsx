@@ -8,11 +8,13 @@ import { renderProfile } from '@/test/profile-harness';
 import { FULL } from '@/test/profile-fixture';
 import {
   acceptRefinement,
+  conflictOnPutBack,
   fake,
   getProfile,
   getProfileVersion,
   getProfileVersions,
   putBackVersion,
+  PUT_BACK_CONFLICT,
   refineProfile,
   synthesizeProfile,
 } from '@/test/fake-api';
@@ -547,7 +549,8 @@ describe('Earlier versions', () => {
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Put this version back' }));
     await settle();
-    expect(putBackVersion).toHaveBeenCalledWith('v2');
+    // It says what the dialog compared with, so that a change made elsewhere is not replaced unseen.
+    expect(putBackVersion).toHaveBeenCalledWith('v2', FULL);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(/Wrote dependable systems\./)).toBeInTheDocument();
     await settle();
@@ -614,6 +617,139 @@ describe('Earlier versions', () => {
       'It is not known whether this was put back. Putting it back again is safe.'
     );
     expect(within(dialog).getByRole('button', { name: 'Put this version back' })).toBeEnabled();
+  });
+
+  // The dialog is open on `older`; `then` runs once it shows the comparison.
+  async function openDialog() {
+    getProfileVersions.mockResolvedValue(versions);
+    detail();
+    await start();
+    await screen.findByText('Earlier versions');
+    fireEvent.click(putButtons()[0]);
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('region', { name: 'Basics' });
+    return dialog;
+  }
+  const pressPut = (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole('button', { name: 'Put this version back' }));
+  const elsewhere = () => fake.setSection('basics', { ...FULL.basics, summary: 'Changed in another tab.' });
+
+  it('on 409 shows the sentence, loads the profile again, and then sends what the dialog now compares', async () => {
+    const dialog = await openDialog();
+    elsewhere();
+    putBackVersion.mockImplementation(conflictOnPutBack(older));
+    const loads = fake.loads;
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(putBackVersion).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(PUT_BACK_CONFLICT);
+    expect(fake.loads).toBe(loads + 1);
+    // The comparison is the true one now: it is the other tab's text that goes.
+    expect(dialog.querySelector('del')).toHaveTextContent('Changed in another tab.');
+    pressPut(dialog);
+    await settle();
+    expect(putBackVersion).toHaveBeenCalledTimes(2);
+    expect((putBackVersion.mock.calls[1][1] as ProfileData).basics?.summary).toBe('Changed in another tab.');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fake.data.basics?.summary).toBe(older.basics?.summary);
+  });
+
+  it('keeps the button off while the profile is loaded again, and when that fails says so', async () => {
+    const dialog = await openDialog();
+    elsewhere();
+    putBackVersion.mockImplementation(conflictOnPutBack(older));
+    fake.reloadHangs = true;
+    pressPut(dialog);
+    await settle();
+    expect(within(dialog).getByText('Loading your profile again...')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Put this version back' })).toBeDisabled();
+  });
+
+  it('leaves the button off when the profile cannot be loaded again, and sends nothing', async () => {
+    const dialog = await openDialog();
+    elsewhere();
+    putBackVersion.mockImplementation(conflictOnPutBack(older));
+    fake.reloadFails = true;
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(within(dialog).getByText(/Your profile could not be loaded just now/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Put this version back' })).toBeDisabled();
+    expect(putBackVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('after an answer that was lost and a 404 (the version is gone), loads the profile again and says it was done', async () => {
+    const dialog = await openDialog();
+    fake.reloadFails = true; // the page cannot see that it was written
+    putBackVersion.mockImplementation(async () => {
+      fake.data = structuredClone(older);
+      throw new Error('Network Error');
+    });
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('It is not known whether this was put back.');
+    fake.reloadFails = false;
+    putBackVersion.mockRejectedValue({ response: { status: 404, data: { detail: 'There is no such earlier version.' } } });
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(within(dialog).getByText('That version is now your profile.')).toBeInTheDocument();
+    expect(within(dialog).queryByText('There is no such earlier version.')).toBeNull();
+  });
+
+  it('after an answer that was lost and a 404, keeps the sentence when the profile is not that version', async () => {
+    const dialog = await openDialog();
+    putBackVersion.mockRejectedValueOnce(new Error('Network Error'));
+    pressPut(dialog);
+    await settle();
+    putBackVersion.mockRejectedValue({ response: { status: 404, data: { detail: 'There is no such earlier version.' } } });
+    const loads = fake.loads;
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(fake.loads).toBeGreaterThan(loads);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('There is no such earlier version.');
+  });
+
+  it('takes "changed as proposed" away when a version is put back, and "put back" away when a proposal is accepted', async () => {
+    getProfileVersions.mockResolvedValue(versions);
+    detail();
+    await start();
+    await screen.findByText('Earlier versions');
+    ask();
+    emit('proposal', proposal());
+    acceptRefinement.mockImplementation(async () => {
+      fake.data = { ...structuredClone(FULL), basics: { ...FULL.basics, summary: 'Designs dependable systems.' } };
+      return getProfile();
+    });
+    click('Accept');
+    await settle();
+    expect(screen.getByText(/Your profile was changed as proposed/)).toBeInTheDocument();
+
+    fireEvent.click(putButtons()[0]);
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('region', { name: 'Basics' });
+    putBackVersion.mockImplementation(async () => {
+      fake.data = structuredClone(older);
+      return getProfile();
+    });
+    pressPut(dialog);
+    await settle();
+    await settle();
+    expect(screen.getByText(/That version was put back\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Your profile was changed as proposed/)).toBeNull();
+
+    ask('Again');
+    emit('proposal', proposal({ basics: { ...older.basics, summary: 'Designs again.' } }));
+    acceptRefinement.mockImplementation(async () => {
+      fake.data = { ...structuredClone(older), basics: { ...older.basics, summary: 'Designs again.' } };
+      return getProfile();
+    });
+    click('Accept');
+    await settle();
+    expect(screen.getByText(/Your profile was changed as proposed/)).toBeInTheDocument();
+    expect(screen.queryByText(/That version was put back\./)).toBeNull();
   });
 
   it('is off while a form is open, a synthesis runs or an Accept is on its way', async () => {

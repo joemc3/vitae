@@ -28,6 +28,8 @@ interface RefineValue {
   stop: () => void;
   discard: () => void;
   accept: () => void;
+  /** Take the confirmation of an accepted proposal away (it is no longer true). */
+  clearSaved: () => void;
 }
 
 const RefineContext = createContext<RefineValue | null>(null);
@@ -177,6 +179,8 @@ export function RefineProvider({ children }: { children: React.ReactNode }) {
       });
   }, [queryClient]);
 
+  const clearSaved = useCallback(() => setSaved(''), []);
+
   const value = useMemo(
     () => ({
       instruction,
@@ -194,8 +198,9 @@ export function RefineProvider({ children }: { children: React.ReactNode }) {
       stop,
       discard,
       accept,
+      clearSaved,
     }),
-    [instruction, running, status, error, proposal, asked, accepting, acceptError, acceptProblem, saved, ask, stop, discard, accept]
+    [instruction, running, status, error, proposal, asked, accepting, acceptError, acceptProblem, saved, ask, stop, discard, accept, clearSaved]
   );
   return <RefineContext.Provider value={value}>{children}</RefineContext.Provider>;
 }

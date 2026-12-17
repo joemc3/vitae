@@ -266,7 +266,8 @@ def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods
         return field in entry and entry[field] not in known.get(field, ())
 
     if section == "basics":
-        if not entry.get("name") and known.get("name"):
+        # A stored name that is itself blank is no name: a change to another field is not refused.
+        if not entry.get("name") and any(v.strip() for v in known.get("name", ())):
             problem("name", msg=MSG_NAME)
         if new("email") and not _is_email(entry["email"]):
             problem("email", msg=MSG_EMAIL)

@@ -9,6 +9,7 @@ import type {
   UsernameResponse,
   SavedUsernameResponse,
   DocumentResponse,
+  ProfileData,
   ProfileResponse,
   SynthesizeRequest,
   RefineRequest,
@@ -422,10 +423,12 @@ export async function getProfileVersion(id: string): Promise<ProfileVersionDetai
   return res.data;
 }
 
-export async function putBackVersion(id: string): Promise<ProfileResponse> {
+// `base` is the profile the dialog compared with: the server puts the version back only when that
+// is still what is stored (409 otherwise), so a change made elsewhere is never replaced unseen.
+export async function putBackVersion(id: string, base: ProfileData): Promise<ProfileResponse> {
   const res = await api.post<ProfileResponse>(
     `/api/profile/versions/${encodeURIComponent(id)}/put-back`,
-    undefined,
+    { base },
     { timeout: 30_000 }
   );
   return res.data;

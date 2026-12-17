@@ -115,6 +115,16 @@ export const getProfileVersions = vi.fn(async (): Promise<ProfileVersion[]> => [
 export const getProfileVersion = vi.fn(async (_id: string): Promise<ProfileVersionDetail> => {
   throw new Error('not set');
 });
-export const putBackVersion = vi.fn(async (_id: string): Promise<ProfileResponse> => {
+// Like the server: 409 when `base` is not the stored profile, unless that already is the version.
+export const putBackVersion = vi.fn(async (_id: string, _base: ProfileData): Promise<ProfileResponse> => {
   throw new Error('not set');
 });
+export const PUT_BACK_CONFLICT = 'Your profile was changed since this was shown. Nothing was put back.';
+export function conflictOnPutBack(version: ProfileData) {
+  return async (_id: string, base: ProfileData): Promise<ProfileResponse> => {
+    if (same(fake.data, version)) return response();
+    if (!same(fake.data, base)) throw { response: { status: 409, data: { detail: PUT_BACK_CONFLICT } } };
+    fake.data = structuredClone(version);
+    return response();
+  };
+}

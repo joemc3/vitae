@@ -329,3 +329,27 @@ describe('nothing that Accept would change is missing from what is shown', () =>
     }
   });
 });
+
+describe('a grouping set by hand, when a company is renamed', () => {
+  const grouped = (company: string, group: string | null, extra = {}) => ({ company, title: 'Engineer', start_date: '2019', employer_group: group, ...extra });
+  const sentenceOf = (now: unknown[], proposed: unknown[]) =>
+    diffSection('experience', now, proposed).pairs.flatMap((p) => p.changes.filter((c) => c.type === 'group').map((c) => c.sentence));
+
+  it('says it stays grouped with other positions when the company changes and the group is the same', () => {
+    const now = [grouped('Harbor Light', 'g'), grouped('Contoso', 'g', { title: 'Advisor' })];
+    const proposed = [grouped('Harbor Light Group', 'g'), grouped('Contoso', 'g', { title: 'Advisor' })];
+    expect(sentenceOf(now, proposed)).toEqual(['It stays grouped by hand with other positions.']);
+  });
+
+  it('says nothing when no other proposed position has the group, or the company is not what changed', () => {
+    const now = [grouped('Harbor Light', 'g'), grouped('Contoso', 'g')];
+    expect(sentenceOf(now, [grouped('Newco', 'g')])).toEqual([]);
+    expect(sentenceOf(now, [grouped('Harbor Light', 'g', { title: 'Director' }), grouped('Contoso', 'g')])).toEqual([]);
+    expect(sentenceOf([grouped('Harbor Light', ' ')], [grouped('Newco', ' '), grouped('Contoso', ' ')])).toEqual([]);
+  });
+
+  it('does not by itself make an entry changed', () => {
+    const same = [grouped('Harbor Light', 'g'), grouped('Contoso', 'g')];
+    expect(diffSection('experience', same, structuredClone(same)).changed).toBe(false);
+  });
+});

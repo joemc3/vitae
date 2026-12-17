@@ -131,8 +131,10 @@ class TestComplete:
             patch("app.services.llm_service.litellm") as mock_litellm,
         ):
             mock_litellm.acompletion = AsyncMock(side_effect=Exception("API rate limit exceeded"))
-            with pytest.raises(LLMError, match="API rate limit exceeded"):
+            # An error of no known kind: a fixed sentence, none of its words.
+            with pytest.raises(LLMError, match="Anthropic gave an error that Vitae does not know") as raised:
                 await complete("anthropic/claude-sonnet-4-20250514", messages, user_id, mock_db)
+            assert "rate limit" not in str(raised.value)
 
     @pytest.mark.asyncio
     async def test_none_content_raises_llm_error(self):
@@ -225,9 +227,10 @@ class TestStream:
             patch("app.services.llm_service.litellm") as mock_litellm,
         ):
             mock_litellm.acompletion = AsyncMock(side_effect=Exception("Connection failed"))
-            with pytest.raises(LLMError, match="Connection failed"):
+            with pytest.raises(LLMError, match="Anthropic gave an error that Vitae does not know") as raised:
                 async for _ in stream("anthropic/claude-sonnet-4-20250514", messages, user_id, mock_db):
                     pass
+            assert "Connection failed" not in str(raised.value)
 
 
 class TestLitellmModel:

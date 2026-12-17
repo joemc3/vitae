@@ -282,6 +282,12 @@ def _proposal_sections(base: object, sections: object) -> dict[str, section_rule
     return prepared
 
 
+def _is_base(stored: dict, base: object) -> bool:
+    """Every section of the stored profile equals `base`, as a page showed it."""
+    base = base if isinstance(base, dict) else {}
+    return all(section_rules.same_section(name, stored.get(name), base.get(name)) for name in SECTIONS)
+
+
 async def accept_proposal(db: AsyncSession, user_id: uuid.UUID, base: object, sections: object) -> Profile:
     """Store what a proposal changed, if the profile is still the one it was made from.
 
@@ -297,9 +303,8 @@ async def accept_proposal(db: AsyncSession, user_id: uuid.UUID, base: object, se
         composed = {name: section_rules.compose(prep, old.get(name)) for name, prep in prepared.items()}
         if all(section_rules.same_section(name, old.get(name), value) for name, value in composed.items()):
             return old
-        for name in SECTIONS:
-            if not section_rules.same_section(name, old.get(name), (base or {}).get(name)):
-                raise ProposalConflict()
+        if not _is_base(old, base):
+            raise ProposalConflict()
         for name, value in composed.items():
             old[name] = value
         return old
@@ -324,11 +329,26 @@ async def get_version(db: AsyncSession, user_id: uuid.UUID, version_id: uuid.UUI
     return result.scalar_one_or_none()
 
 
-async def put_back(db: AsyncSession, user_id: uuid.UUID, version: ProfileVersion) -> Profile:
+class PutBackConflict(Exception):
+    """The stored profile is neither the one the page compared with nor already the version."""
+
+
+async def put_back(db: AsyncSession, user_id: uuid.UUID, version: ProfileVersion, base: object) -> Profile:
     """The version's data becomes the profile; the profile it replaces is kept first.
 
-    When the profile already is that data, nothing is kept and nothing changes. Photo,
-    guidance and the date of the last synthesis are not part of a version and stay.
+    `base` is the profile the page compared the version with: when the stored profile is
+    another one by now, PutBackConflict and nothing is written (the check is made under the
+    row's lock). When the profile already is that data, nothing is kept and nothing changes,
+    whatever `base` is, so an answer that was lost can be asked for again. Photo, guidance
+    and the date of the last synthesis are not part of a version and stay.
     """
     data = copy.deepcopy(version.data)
-    return await write_profile(db, user_id, lambda old: data, keep="put_back")
+
+    def replace(old: dict) -> dict:
+        if data == old:
+            return old
+        if not _is_base(old, base):
+            raise PutBackConflict()
+        return data
+
+    return await write_profile(db, user_id, replace, keep="put_back")

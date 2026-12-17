@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator
@@ -12,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.api_key import APIKey
 from app.services.encryption_service import decrypt
+
+logger = logging.getLogger(__name__)
 
 
 # LiteLLM 1.83.0 reads Anthropic's stop reasons through this table. It lacks two, which then
@@ -152,27 +155,40 @@ _TOO_LONG = re.compile(
 )
 _LEADING_NOISE = re.compile(r"^litellm\.\w+:\s*(?:\w+ - )?")
 MAX_PROVIDER_WORDS = 200
-MAX_OTHER_TEXT = 500
 
 
 def provider_name(provider: str) -> str:
     return _PROVIDER_NAMES.get(provider, provider)
 
 
-def _error_body(text: str) -> tuple[str | None, str | None]:
-    """The type and message of a provider's JSON error inside LiteLLM's text, if there is one."""
+def _error_body(text: str) -> dict:
+    """The `error` object of a provider's JSON error inside LiteLLM's text, or {} when there is none."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
-        return None, None
+        return {}
     try:
         data = json.loads(text[start : end + 1])
     except ValueError:
-        return None, None
+        return {}
     error = data.get("error") if isinstance(data, dict) else None
-    if not isinstance(error, dict):
-        return None, None
-    kind, message = error.get("type"), error.get("message")
-    return (kind if isinstance(kind, str) else None), (message if isinstance(message, str) else None)
+    return error if isinstance(error, dict) else {}
+
+
+def _answer_codes(e: Exception) -> dict:
+    """The type and code in the provider's own answer, where it was kept: LiteLLM's message
+    for OpenAI holds the sentence only, but the error it came from carries the answer's
+    `error` object as its `body`."""
+    for source in (e, e.__cause__, e.__context__):
+        body = getattr(source, "body", None)
+        if isinstance(body, dict):
+            error = body.get("error") if isinstance(body.get("error"), dict) else body
+            return {field: error[field] for field in ("type", "code") if isinstance(error.get(field), str)}
+    return {}
+
+
+def _text_of(error: dict, field: str) -> str | None:
+    value = error.get(field)
+    return value if isinstance(value, str) else None
 
 
 def _exception_class(name: str) -> type:
@@ -180,10 +196,17 @@ def _exception_class(name: str) -> type:
     return getattr(litellm_exceptions, name, type("Missing" + name, (), {}))
 
 
-def _kind_of(e: Exception, text: str, body_type: str | None, body_message: str | None) -> tuple[str, bool]:
+def _declined_by_moderation(error: dict, message: str | None) -> bool:
+    """OpenRouter's 403 for input a moderation check flagged: a `metadata` with the reasons."""
+    metadata = error.get("metadata")
+    return isinstance(metadata, dict) and "reasons" in metadata and "moderation" in (message or "").lower()
+
+
+def _kind_of(e: Exception, text: str, error: dict) -> tuple[str, bool]:
     """(kind, forbidden). LiteLLM turns some statuses it has no class for (402, 403 on
     Anthropic, 422) into a connection error with status 500, so the provider's own error
     type decides first, then LiteLLM's class, then the words."""
+    body_type, body_message = _text_of(error, "type"), _text_of(error, "message")
     said = body_message or text
     credit = bool(_CREDIT.search(said))
     if isinstance(e, _exception_class("Timeout")) or body_type == "timeout_error":
@@ -199,8 +222,15 @@ def _kind_of(e: Exception, text: str, body_type: str | None, body_message: str |
     if isinstance(e, _exception_class("ContextWindowExceededError")) or body_type == "request_too_large":
         return "too_long", False
     if isinstance(e, _exception_class("RateLimitError")) or body_type == "rate_limit_error":
+        # OpenAI's own code says which kind of 429 it is; its words may mention a payment
+        # method in a plain requests-per-minute answer. Anthropic's are read by the words.
+        codes = {body_type, _text_of(error, "code")}
+        if "insufficient_quota" in codes:
+            return "no_credit", False
+        if "rate_limit_exceeded" in codes:
+            return "too_many", False
         return ("no_credit" if credit else "too_many"), False
-    if isinstance(e, _exception_class("ContentPolicyViolationError")):
+    if isinstance(e, _exception_class("ContentPolicyViolationError")) or _declined_by_moderation(error, body_message):
         return "declined", False
     if isinstance(e, _exception_class("BadRequestError")) or body_type == "invalid_request_error":
         if credit:
@@ -225,11 +255,15 @@ def classify_error(e: Exception, provider: str, api_key: str | None = None) -> L
     """What LiteLLM raised, as an LLMError with a sentence a person can act on.
 
     Nothing the provider said is passed on except, for a request it refused, a short
-    redacted piece of its own words after the sentence.
+    redacted piece of its own words after the sentence. An error that is none of the kinds
+    gets a fixed sentence. The log gets the error's class and HTTP status, never its text.
     """
     text = redact(str(e), api_key)
-    body_type, body_message = _error_body(text)
-    kind, forbidden = _kind_of(e, text, body_type, body_message)
+    error = {**_answer_codes(e), **_error_body(text)}
+    kind, forbidden = _kind_of(e, text, error)
+    status = getattr(e, "status_code", None)
+    logger.warning("LLM call failed (%s): %s%s", kind, type(e).__name__, f", HTTP {status}" if status else "")
+    body_message = _text_of(error, "message")
     name = provider_name(provider)
     if kind == "key_refused":
         if forbidden:
@@ -264,7 +298,7 @@ def classify_error(e: Exception, provider: str, api_key: str | None = None) -> L
         words = " ".join(_LEADING_NOISE.sub("", body_message or text).split())[:MAX_PROVIDER_WORDS]
         sentence = f"{name} did not accept the request."
         return LLMError(f"{sentence} It said: {words}" if words else sentence, kind)
-    return LLMError(text[:MAX_OTHER_TEXT], "other")
+    return LLMError(f"{name} gave an error that Vitae does not know. Try again in a moment.", "other")
 
 
 CUT_OFF = "The AI's answer was cut off at its output limit before it finished."
