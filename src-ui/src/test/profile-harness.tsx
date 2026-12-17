@@ -2,6 +2,8 @@ import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
+import { RefineProvider } from '@/contexts/refine-context';
+import { MemoryRouter } from 'react-router-dom';
 import ProfilePage from '@/pages/profile';
 import { fake } from '@/test/fake-api';
 import type { ProfileData } from '@/types/api';
@@ -17,7 +19,11 @@ export function renderProfile(data?: ProfileData, personId = 'person-1') {
     <QueryClientProvider client={queryClient}>
       <SynthesisProvider>
         <ProfileFormsProvider personId={id}>
-          <ProfilePage />
+          <RefineProvider key={id}>
+            <MemoryRouter>
+              <ProfilePage />
+            </MemoryRouter>
+          </RefineProvider>
         </ProfileFormsProvider>
       </SynthesisProvider>
     </QueryClientProvider>

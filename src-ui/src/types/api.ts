@@ -162,6 +162,37 @@ export interface ProfileResponse {
   photo_path: string | null;
 }
 
+export interface RefineRequest {
+  /** The provider whose model, as chosen in Settings, answers. */
+  provider: string;
+  instruction: string;
+}
+
+/** What the AI proposes: whole sections, to be stored only when accepted. Nothing is saved by asking. */
+export interface RefineProposal {
+  /** The profile as it was when the request came in. */
+  base: ProfileData;
+  /** Only the sections that differ from `base`, each complete. */
+  sections: Record<string, unknown>;
+  note: string | null;
+}
+
+export interface RefineAcceptRequest {
+  base: ProfileData;
+  sections: Record<string, unknown>;
+}
+
+/** An earlier version of the profile; `reason` is what replaced it. */
+export interface ProfileVersion {
+  id: string;
+  reason: 'refine' | 'synthesize' | 'put_back' | string;
+  created_at: string;
+}
+
+export interface ProfileVersionDetail extends ProfileVersion {
+  data: ProfileData;
+}
+
 export interface SynthesizeRequest {
   /** The provider whose model, as chosen in Settings, to synthesize with. */
   provider: string;

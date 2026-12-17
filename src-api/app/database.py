@@ -9,7 +9,10 @@ from app.config import settings
 def make_engine(url: str) -> AsyncEngine:
     # pre_ping: a database restart leaves the pool holding dead connections, and
     # without it each one fails a request before it is replaced.
-    return create_async_engine(url, echo=(settings.log_level == "debug"), pool_pre_ping=True)
+    # hide_parameters: SQLAlchemy puts the bound values in the text of a database error, and
+    # uvicorn logs that text at any log level; a profile written when the database fails
+    # would then be in the log.
+    return create_async_engine(url, echo=(settings.log_level == "debug"), pool_pre_ping=True, hide_parameters=True)
 
 
 engine = make_engine(settings.database_url)

@@ -3,6 +3,7 @@ import { useProfile } from '@/hooks/use-profile';
 import { PhotoUpload } from '@/components/PhotoUpload';
 import { useApiKeyStatuses } from '@/hooks/use-settings';
 import { useSynthesis } from '@/contexts/synthesis-context';
+import { useRefine } from '@/contexts/refine-context';
 import { useProfileForms } from '@/contexts/profile-forms-context';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -27,16 +28,22 @@ import {
 import { Sparkles, FileText, Loader2 } from 'lucide-react';
 import { ProfileSection } from '@/components/profile/profile-section';
 import { SECTIONS } from '@/components/profile/section-defs';
+import { RefineCard } from '@/components/profile/refine-card';
+import { EarlierVersions } from '@/components/profile/earlier-versions';
 
 export default function ProfilePage() {
   const { data: profile, isLoading, error } = useProfile();
   const { hasOpen } = useProfileForms();
   const { data: apiKeyStatuses } = useApiKeyStatuses();
   const { synthesizing, status: synthStatus, error: synthError, start } = useSynthesis();
+  const { running: asking, accepting } = useRefine();
   // The provider whose chosen model (Settings) to synthesize with.
-  const [selectedProvider, setSelectedProvider] = useState('');
+  const [chosenProvider, setSelectedProvider] = useState('');
 
   const configuredProviders = apiKeyStatuses?.filter((s) => s.is_set && s.selected_model) || [];
+  // With one model set up there is nothing to choose: it is the one.
+  const selectedProvider = chosenProvider || (configuredProviders.length === 1 ? configuredProviders[0].provider : '');
+  const refining = asking || accepting;
 
   const [confirming, setConfirming] = useState(false);
   const handleSynthesize = () => {
@@ -151,8 +158,8 @@ export default function ProfilePage() {
           </Select>
           <Button
             onClick={() => setConfirming(true)}
-            disabled={!selectedProvider || synthesizing || hasOpen}
-            aria-describedby={hasOpen ? 'resynth-why' : undefined}
+            disabled={!selectedProvider || synthesizing || hasOpen || refining}
+            aria-describedby={hasOpen ? 'resynth-why' : refining ? 'resynth-refine-why' : undefined}
           >
             <Sparkles className="mr-2 h-4 w-4" />
             Re-synthesize
@@ -163,6 +170,14 @@ export default function ProfilePage() {
       {hasOpen && (
         <p id="resynth-why" className="text-sm text-muted-foreground">
           Re-synthesize is off while a form is open. Save or cancel it first: it replaces the whole profile.
+        </p>
+      )}
+
+      {refining && !hasOpen && (
+        <p id="resynth-refine-why" className="text-sm text-muted-foreground">
+          {accepting
+            ? 'Re-synthesize is off while a proposal is being saved.'
+            : 'Re-synthesize is off while a proposal is being made.'}
         </p>
       )}
 
@@ -178,6 +193,8 @@ export default function ProfilePage() {
         </Alert>
       )}
 
+      <RefineCard provider={selectedProvider} models={configuredProviders.length} />
+
       <PhotoUpload photoPath={profile?.photo_path ?? null} />
 
       {SECTIONS.map((def) => (
@@ -189,6 +206,8 @@ export default function ProfilePage() {
         />
       ))}
 
+      {data && <EarlierVersions current={data} />}
+
       <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent>
           <DialogHeader>
@@ -197,6 +216,9 @@ export default function ProfilePage() {
               This replaces your whole profile, including what you changed by hand.
             </DialogDescription>
           </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            The profile you have now is kept under &quot;Earlier versions&quot; at the foot of this page.
+          </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirming(false)}>
               Cancel

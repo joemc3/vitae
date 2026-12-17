@@ -266,7 +266,8 @@ def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods
         return field in entry and entry[field] not in known.get(field, ())
 
     if section == "basics":
-        if not entry.get("name") and known.get("name"):
+        # A stored name that is itself blank is no name: a change to another field is not refused.
+        if not entry.get("name") and any(v.strip() for v in known.get("name", ())):
             problem("name", msg=MSG_NAME)
         if new("email") and not _is_email(entry["email"]):
             problem("email", msg=MSG_EMAIL)
@@ -456,3 +457,19 @@ def compose(prep: Prepared, stored: object) -> object:
                     item[GROUP_FIELD] = wanted
         out.append(item)
     return out
+
+
+def describe_problem(section: str, problem: dict) -> str:
+    """One refused field in words: where, then the sentence. Never the text that was typed.
+
+    `loc` is [index, field] for a list section (the index is of the proposed list) and
+    [field] for basics. A place under "base" is the caller's own data and is named as such.
+    """
+    loc = [p for p in problem.get("loc", []) if p != "base"]
+    place = section
+    if section not in DICT_SECTIONS and loc and isinstance(loc[0], int):
+        place += f", entry {loc[0] + 1}"
+        loc = loc[1:]
+    if loc:
+        place += f", {loc[0]}"
+    return f"{place}: {problem.get('msg', '')}"

@@ -2,7 +2,7 @@
 // section save as the real one does (base must be what is stored, or the value already is), and
 // can be told to fail in the ways a network does.
 import { vi } from 'vitest';
-import type { ProfileData, ProfileResponse } from '@/types/api';
+import type { ProfileData, ProfileResponse, ProfileVersion, ProfileVersionDetail } from '@/types/api';
 
 type Plan =
   | { kind: 'lost' }
@@ -107,3 +107,24 @@ export const synthesizeProfile = vi.fn((): (() => void) => () => {});
 export const isLeaving = () => fake.leaving;
 export const uploadPhoto = vi.fn();
 export const deletePhoto = vi.fn();
+
+// Refinement and earlier versions: the tests set what comes back (see the refine tests).
+export const refineProfile = vi.fn((): (() => void) => () => {});
+export const acceptRefinement = vi.fn();
+export const getProfileVersions = vi.fn(async (): Promise<ProfileVersion[]> => []);
+export const getProfileVersion = vi.fn(async (_id: string): Promise<ProfileVersionDetail> => {
+  throw new Error('not set');
+});
+// Like the server: 409 when `base` is not the stored profile, unless that already is the version.
+export const putBackVersion = vi.fn(async (_id: string, _base: ProfileData): Promise<ProfileResponse> => {
+  throw new Error('not set');
+});
+export const PUT_BACK_CONFLICT = 'Your profile was changed since this was shown. Nothing was put back.';
+export function conflictOnPutBack(version: ProfileData) {
+  return async (_id: string, base: ProfileData): Promise<ProfileResponse> => {
+    if (same(fake.data, version)) return response();
+    if (!same(fake.data, base)) throw { response: { status: 409, data: { detail: PUT_BACK_CONFLICT } } };
+    fake.data = structuredClone(version);
+    return response();
+  };
+}

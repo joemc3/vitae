@@ -118,6 +118,11 @@ def test_a_name_that_was_there_cannot_be_emptied_but_one_that_was_not_is_fine():
     assert prepare("basics", {"title": "T"}, {"title": "T2"}).cleaned == {"title": "T2"}
 
 
+def test_a_stored_name_that_is_blank_is_no_name_so_another_field_can_change():
+    assert prepare("basics", {"name": "", "title": "T"}, {"name": "", "title": "T2"}).cleaned["title"] == "T2"
+    assert prepare("basics", {"name": "  ", "title": "T"}, {"name": "  ", "title": "T2"}).cleaned["title"] == "T2"
+
+
 # --- Addresses, email --------------------------------------------------------------------------
 
 

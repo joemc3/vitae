@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
+import { RefineProvider } from '@/contexts/refine-context';
 import ProfilePage from '@/pages/profile';
 import * as api from '@/services/api';
 
@@ -41,7 +42,9 @@ function renderPage() {
     <QueryClientProvider client={new QueryClient()}>
       <SynthesisProvider>
         <ProfileFormsProvider personId="person-1">
-          <ProfilePage />
+          <RefineProvider>
+            <ProfilePage />
+          </RefineProvider>
         </ProfileFormsProvider>
       </SynthesisProvider>
     </QueryClientProvider>
@@ -113,7 +116,7 @@ describe('Profile page synthesis', () => {
       <QueryClientProvider client={client}>
         <SynthesisProvider>
           <ProfileFormsProvider personId="person-1">
-            {page ? <ProfilePage /> : <p>another page</p>}
+            <RefineProvider>{page ? <ProfilePage /> : <p>another page</p>}</RefineProvider>
           </ProfileFormsProvider>
         </SynthesisProvider>
       </QueryClientProvider>
