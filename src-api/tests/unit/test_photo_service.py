@@ -128,10 +128,15 @@ class TestResizePhotoModes:
         out = resize_photo(self._bytes("LA", "PNG"), "image/jpeg")
         assert Image.open(BytesIO(out)).format == "JPEG"
 
-    def test_a_truncated_png_is_unreadable(self):
+    def test_a_truncated_png_is_unreadable(self, monkeypatch):
         from app.services.photo_service import PhotoUnreadable
 
-        from PIL import Image
+        from PIL import Image, ImageFile
+
+        # WeasyPrint sets this for the whole process when imported (only the worker does, inside
+        # the resume renderer); an earlier test in the same run may have imported it. The API
+        # process never does, so this is what an upload meets.
+        monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)
 
         buf = BytesIO()
         Image.effect_noise((200, 200), 80).convert("RGB").save(buf, format="PNG")
