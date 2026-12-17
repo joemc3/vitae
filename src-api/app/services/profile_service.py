@@ -245,6 +245,30 @@ async def save_section(db: AsyncSession, user_id: uuid.UUID, section: str, base:
     return await write_profile(db, user_id, replace)
 
 
+class ProfileExists(Exception):
+    """A profile already exists, so one is not started by hand."""
+
+
+async def create_by_hand(db: AsyncSession, user_id: uuid.UUID, name: object) -> Profile:
+    """Start a profile with only a name. Never replaces one: `expected=None` means no profile.
+
+    The name goes through the rules of the basics section, so the same sentences come back
+    as from saving that section. Two requests at the same moment: one wins the row, the
+    other is told a profile exists.
+    """
+    prepared = section_rules.prepare("basics", {}, {"name": name})
+    basics = section_rules.compose(prepared, {})
+    if not isinstance(basics.get("name"), str) or not basics["name"].strip():
+        # The basics form lets a name be left blank only when none is stored; here there is none.
+        raise section_rules.SectionRefused([{"loc": ["name"], "msg": section_rules.MSG_NAME}])
+    try:
+        return await write_profile(
+            db, user_id, lambda old: {"basics": basics}, create=True, expected=None
+        )
+    except ProfileChanged:
+        raise ProfileExists()
+
+
 # --- A proposal from the text box, and the versions ----------------------------------------
 
 

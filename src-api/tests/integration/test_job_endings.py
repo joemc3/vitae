@@ -36,6 +36,7 @@ from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     new_person,
     new_site,
     session_factory,
+    set_model,
     stand_in_build,
 )
 from tests.integration.test_public_files import new_resume, resume_stand_ins  # noqa: F401
@@ -206,6 +207,7 @@ async def create_via(client, person, kind: str):
     if kind == "site":
         return await client.post("/api/sites/portfolio", headers=person.headers, json={"theme": "minimal"})
     if kind == "resume":
+        await set_model(client, person)
         return await client.post(
             "/api/resumes/general", headers=person.headers, json={"theme": "plain", "page_target": 1}
         )

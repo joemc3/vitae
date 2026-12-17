@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
 import { RefineProvider } from '@/contexts/refine-context';
+import { MemoryRouter } from 'react-router-dom';
 import ProfilePage from '@/pages/profile';
 import * as api from '@/services/api';
 
@@ -43,7 +44,9 @@ function renderPage() {
       <SynthesisProvider>
         <ProfileFormsProvider personId="person-1">
           <RefineProvider>
-            <ProfilePage />
+            <MemoryRouter>
+              <ProfilePage />
+            </MemoryRouter>
           </RefineProvider>
         </ProfileFormsProvider>
       </SynthesisProvider>
@@ -116,7 +119,7 @@ describe('Profile page synthesis', () => {
       <QueryClientProvider client={client}>
         <SynthesisProvider>
           <ProfileFormsProvider personId="person-1">
-            <RefineProvider>{page ? <ProfilePage /> : <p>another page</p>}</RefineProvider>
+            <RefineProvider><MemoryRouter>{page ? <ProfilePage /> : <p>another page</p>}</MemoryRouter></RefineProvider>
           </ProfileFormsProvider>
         </SynthesisProvider>
       </QueryClientProvider>

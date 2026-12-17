@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +27,9 @@ class Site(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     output_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    # Targeted sites only: true when a model tailored it, false when it was built from the whole
+    # profile because no model was set up. Null for a portfolio and for sites made before this.
+    tailored: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

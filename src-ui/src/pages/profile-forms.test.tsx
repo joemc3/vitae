@@ -72,7 +72,7 @@ describe('A section changed somewhere else', () => {
     expect(screen.queryByRole('form')).toBeNull();
   });
 
-  it('when the entry itself was changed, says that saving adds a new entry and leaves what is stored', async () => {
+  it('when the entry itself was changed elsewhere, keeps editing it in place with the stored text beside the typed', async () => {
     click('Edit BSc at Fabrikam University');
     const f = form('Edit BSc at Fabrikam University');
     type(f, 'Notes', 'My own note');
@@ -80,13 +80,40 @@ describe('A section changed somewhere else', () => {
     save(f);
     await settle();
     const g = screen.getByRole('form');
-    expect(within(g).getByText(/changed or removed in the meantime\. Saving adds your text as a new entry; what is stored stays\./)).toBeInTheDocument();
+    expect(within(g).getByText(/This entry was changed somewhere else\. Its stored text is shown beside the fields you changed\. Saving replaces it with what you typed\./)).toBeInTheDocument();
+    expect(within(g).getByLabelText('Degree')).toHaveValue('MSc');
     save(g);
     await settle();
-    const value = fake.calls[1].value as Education[];
-    expect(value).toHaveLength(2);
-    expect(value[0]).toEqual({ ...edu[0], notes: 'My own note' });
-    expect(value[1]).toEqual({ ...edu[0], degree: 'MSc' });
+    expect(fake.calls[1].base).toEqual([{ ...edu[0], degree: 'MSc' }]);
+    expect(fake.section('education')).toEqual([{ ...edu[0], degree: 'MSc', notes: 'My own note' }]);
+  });
+
+  it('shows the stored text beside a field both changed, and saves the typed text in place', async () => {
+    click('Edit BSc at Fabrikam University');
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'Mine');
+    fake.setSection('education', [{ ...edu[0], notes: 'Theirs' }]);
+    save(f);
+    await settle();
+    const g = screen.getByRole('form');
+    expect(within(g).getByText(/Theirs/)).toBeInTheDocument();
+    save(g);
+    await settle();
+    expect(fake.section('education')).toEqual([{ ...edu[0], notes: 'Mine' }]);
+  });
+
+  it('when the entry was changed and the list also grew, adds the typed text as a new entry', async () => {
+    click('Edit BSc at Fabrikam University');
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'My own note');
+    fake.setSection('education', [{ ...edu[0], degree: 'MSc' }, { institution: 'Hooli College', degree: 'MA' }]);
+    save(f);
+    await settle();
+    const g = screen.getByRole('form');
+    expect(within(g).getByText(/was removed in the meantime/)).toBeInTheDocument();
+    save(g);
+    await settle();
+    expect((fake.section('education') as Education[]).length).toBe(3);
   });
 
   it('when the entry was removed, adds the typed text as a new entry', async () => {

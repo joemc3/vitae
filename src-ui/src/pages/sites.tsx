@@ -8,6 +8,7 @@ import {
 } from '@/hooks/use-sites';
 import { useJobPostings } from '@/hooks/use-job-postings';
 import { useResumes } from '@/hooks/use-resumes';
+import { useApiKeyStatuses } from '@/hooks/use-settings';
 import { ThemeGallery } from '@/components/ThemeGallery';
 import { PreviewModal } from '@/components/PreviewModal';
 import { Button } from '@/components/ui/button';
@@ -95,12 +96,22 @@ function errorText(err: unknown): string {
 // when it does (docs/future-work.md).
 const PREVIEW_WORKS: boolean = false;
 
+export const NOT_TAILORED =
+  'Not tailored to the posting: no AI model was set up, so it shows your whole profile. ' +
+  'Set up a model in Settings, then make this site again to tailor it.';
+export const NO_MODEL_FOR_TARGETED =
+  'No AI model is set up, so this site will not be tailored to the posting: it will show your whole profile. ' +
+  'Set up a model in Settings first to have it tailored.';
+
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
   // Only for a line in the portfolio dialog: a list that cannot be loaded changes nothing else.
   const { data: resumes } = useResumes();
   const offeredResumeIsOld = resumes?.find((r) => r.newest_general)?.stale === true;
+  // Whether a model is set up: only a loaded answer that says none is a reason to warn.
+  const { data: apiKeyStatuses } = useApiKeyStatuses();
+  const noModel = !!apiKeyStatuses && !apiKeyStatuses.some((s) => s.is_set && s.selected_model);
   const genPortfolio = useGeneratePortfolio();
   const genTargeted = useGenerateTargeted();
   const retryMut = useRetrySite();
@@ -265,6 +276,11 @@ export default function SitesPage() {
                           {site.error_message}
                         </p>
                       )}
+                      {site.status === 'ready' && site.type === 'targeted' && site.tailored === false && (
+                        <p className="mt-1 max-w-xs break-words text-xs text-muted-foreground">
+                          {NOT_TAILORED}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>{formatDate(site.generated_at)}</TableCell>
                     <TableCell>
@@ -392,6 +408,16 @@ export default function SitesPage() {
                   </p>
                 )}
               </div>
+              {noModel && (
+                <Alert>
+                  <AlertDescription>
+                    {NO_MODEL_FOR_TARGETED}{' '}
+                    <Link to="/app/settings" className="underline">
+                      Go to Settings
+                    </Link>
+                  </AlertDescription>
+                </Alert>
+              )}
               <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="targeted" />
             </div>
             <DialogFooter>

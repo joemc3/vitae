@@ -29,6 +29,7 @@ import { Sparkles, FileText, Loader2 } from 'lucide-react';
 import { ProfileSection } from '@/components/profile/profile-section';
 import { SECTIONS } from '@/components/profile/section-defs';
 import { RefineCard } from '@/components/profile/refine-card';
+import { StartByHand } from '@/components/profile/start-by-hand';
 import { EarlierVersions } from '@/components/profile/earlier-versions';
 
 export default function ProfilePage() {
@@ -69,7 +70,7 @@ export default function ProfilePage() {
             <FileText className="mb-3 h-10 w-10 text-muted-foreground" />
             <h3 className="mb-1 text-lg font-medium">No profile yet</h3>
             <p className="mb-4 text-sm text-muted-foreground">
-              Upload documents first, then synthesize your profile using AI.
+              Start by hand with your name, or upload documents and have a model write the profile.
             </p>
 
             {configuredProviders.length > 0 && (
@@ -105,11 +106,7 @@ export default function ProfilePage() {
             )}
             {synthError && <p className="mt-3 text-sm text-destructive">{synthError}</p>}
 
-            {configuredProviders.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                Configure an API key in Settings first.
-              </p>
-            )}
+            <StartByHand />
           </CardContent>
         </Card>
       </div>
@@ -195,7 +192,7 @@ export default function ProfilePage() {
 
       <RefineCard provider={selectedProvider} models={configuredProviders.length} />
 
-      <PhotoUpload photoPath={profile?.photo_path ?? null} />
+      <PhotoUpload profileId={profile?.id ?? null} photoPath={profile?.photo_path ?? null} />
 
       {SECTIONS.map((def) => (
         <ProfileSection

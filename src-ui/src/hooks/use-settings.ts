@@ -31,6 +31,7 @@ export function useModels(provider: string, enabled = true) {
     queryKey: ['models', provider],
     queryFn: () => api.getModels(provider),
     enabled: !!provider && enabled,
+    retry: false,
   });
 }
 

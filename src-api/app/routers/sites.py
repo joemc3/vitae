@@ -35,6 +35,7 @@ def _to_response(site, stale: bool = False) -> SiteResponse:
         public_url=public_url,
         stale=stale,
         job_posting_id=str(site.job_posting_id) if site.job_posting_id else None,
+        tailored=site.tailored,
         generated_at=site.generated_at.isoformat() if site.generated_at else None,
         created_at=site.created_at.isoformat(),
         updated_at=site.updated_at.isoformat(),

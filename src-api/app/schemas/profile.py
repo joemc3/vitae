@@ -119,6 +119,12 @@ class ProfileResponse(BaseModel):
     experience_groups: list[list[int]] = []
 
 
+class ProfileStart(BaseModel):
+    """The name a profile is started with by hand; the basics rules check it."""
+
+    name: Any = None
+
+
 class SectionUpdate(BaseModel):
     """One section as the page opened it (`base`) and as it should be saved (`value`)."""
 

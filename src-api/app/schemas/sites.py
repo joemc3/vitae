@@ -28,6 +28,7 @@ class SiteResponse(BaseModel):
     public_url: str
     stale: bool
     job_posting_id: str | None
+    tailored: bool | None = None
     generated_at: str | None
     created_at: str
     updated_at: str

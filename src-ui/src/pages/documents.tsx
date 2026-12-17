@@ -230,7 +230,11 @@ export default function DocumentsPage() {
                   <span className="text-xs text-muted-foreground">
                     {formatDate(doc.created_at)}
                   </span>
-                  <Badge variant={statusColor(doc.status)}>{doc.status}</Badge>
+                  {doc.status === 'completed' && !doc.parsed_text?.trim() ? (
+                    <Badge variant="outline">No text</Badge>
+                  ) : (
+                    <Badge variant={statusColor(doc.status)}>{doc.status}</Badge>
+                  )}
                   <Button
                     variant="ghost"
                     size="icon"

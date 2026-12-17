@@ -20,7 +20,12 @@ export function useUploadPhoto() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (file: File) => uploadPhoto(file),
-    onSuccess: () => profileChanged(queryClient),
+    onSuccess: () => {
+      profileChanged(queryClient);
+      // A new photo of the same type is stored under the same path, so the key alone would
+      // keep showing the old picture.
+      void queryClient.invalidateQueries({ queryKey: ['profile-photo'] });
+    },
   });
 }
 

@@ -123,6 +123,9 @@ function UsernameSection() {
             Save
           </Button>
         </div>
+        <p className="text-sm text-muted-foreground">
+          Capital letters become lowercase as you type.
+        </p>
         {/* An empty box must not read as "no username is set" when we do not know. */}
         {saved.isLoading && (
           <p className="text-sm text-muted-foreground">Loading your saved username...</p>
@@ -149,7 +152,16 @@ function ProviderCard({
   const { data: statuses } = useApiKeyStatuses();
   const status = statuses?.find((s) => s.provider === providerId);
   // Ask for a provider's models only once it has a key; without one the API answers 404.
-  const { data: modelList } = useModels(providerId, !!status?.is_set);
+  const { data: modelList, error: modelsError } = useModels(providerId, !!status?.is_set);
+  // The API's own sentence (what the provider said about the key, in words); a fixed one when it sent none.
+  const modelsProblem = modelsError
+    ? (modelsError as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+    : undefined;
+  const modelsProblemText =
+    modelsError &&
+    (typeof modelsProblem === 'string' && modelsProblem
+      ? modelsProblem
+      : `${providerName}'s list of models could not be loaded. Try again later.`);
   const saveKey = useSaveApiKey();
   const deleteKey = useDeleteApiKey();
   const selectModel = useSelectModel();
@@ -261,6 +273,12 @@ function ProviderCard({
             Save
           </Button>
         </div>
+      )}
+
+      {status?.is_set && !modelList && modelsProblemText && (
+        <p className="text-sm text-destructive" role="alert">
+          {modelsProblemText}
+        </p>
       )}
 
       {status?.is_set && modelList && modelList.models.length > 0 && (

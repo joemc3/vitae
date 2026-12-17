@@ -30,6 +30,7 @@ from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     new_posting,
     new_site,
     public_sites,
+    set_model,
     session_factory,
     stand_in_build,
 )
@@ -162,6 +163,7 @@ def resume_stand_ins(monkeypatch):
 
 
 async def new_resume(client, person, job_posting_id=None):
+    await set_model(client, person)
     if job_posting_id:
         body = {"job_posting_id": job_posting_id, "theme": "plain", "page_target": 1}
         response = await client.post("/api/resumes/targeted", headers=person.headers, json=body)

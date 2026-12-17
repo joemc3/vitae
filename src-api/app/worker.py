@@ -270,6 +270,7 @@ async def _generate_site(ctx, run: _SiteRun):
             await session.commit()
 
             job_posting_dict = None
+            tailored: bool | None = None
 
             # For targeted sites, tailor the profile
             if site.type == "targeted":
@@ -295,6 +296,7 @@ async def _generate_site(ctx, run: _SiteRun):
                     model = await resolve_model(session, site.user_id)
                 except NoModelConfigured:
                     model = None
+                tailored = model is not None
                 if model is not None:
                     profile_data = await tailor_profile(
                         profile_data=profile_data,
@@ -343,7 +345,7 @@ async def _generate_site(ctx, run: _SiteRun):
                 await publish_general_resume(session, site.user_id)
 
             # Success
-            await _finish_site(session, site.id, "ready", generated_at=read_at)
+            await _finish_site(session, site.id, "ready", generated_at=read_at, tailored=tailored)
             await session.commit()
             logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
