@@ -278,7 +278,7 @@ sudo docker logs vitae-api 2>&1 | grep -i "migrations applied\|Migration failed"
 sudo docker exec vitae-postgres psql -U vitae vitae -c "SELECT version_num FROM alembic_version;"
 ```
 
-The log line `Database migrations applied successfully` is written at each API start; `Migration failed:` followed by the reason means it was not, and the API keeps running on the old schema. `alembic_version` holds the revision the database is at (`012` once `profile_versions` exists).
+The log line `Database migrations applied successfully` is written at each API start; `Migration failed:` followed by the reason means it was not, and the API keeps running on the old schema. `alembic_version` holds the revision the database is at (`013` once `sites.tailored` exists; `012` brought `profile_versions`).
 
 **Take a backup of the database before a deploy that migrates.** A merge to `main` that adds a file under `src-api/migrations/versions/` migrates the production database as the new API starts. Make just the database dump, and copy the file off the VPS:
 

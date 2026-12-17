@@ -103,3 +103,42 @@ class TestDeletePhoto:
         with patch("app.services.photo_service.settings") as mock_settings:
             mock_settings.upload_dir = str(tmp_path)
             delete_photo("photos/nonexistent/profile.jpg")
+
+
+class TestResizePhotoModes:
+    """A readable image is stored whatever its mode; only an unreadable one is refused."""
+
+    @staticmethod
+    def _bytes(mode, fmt):
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new(mode, (40, 30)).save(buf, format=fmt)
+        return buf.getvalue()
+
+    def test_cmyk_sent_as_png_is_stored(self):
+        from PIL import Image
+
+        out = resize_photo(self._bytes("CMYK", "JPEG"), "image/png")
+        assert Image.open(BytesIO(out)).format == "PNG"
+
+    def test_grey_with_alpha_sent_as_jpeg_is_stored(self):
+        from PIL import Image
+
+        out = resize_photo(self._bytes("LA", "PNG"), "image/jpeg")
+        assert Image.open(BytesIO(out)).format == "JPEG"
+
+    def test_a_truncated_png_is_unreadable(self, monkeypatch):
+        from app.services.photo_service import PhotoUnreadable
+
+        from PIL import Image, ImageFile
+
+        # WeasyPrint sets this for the whole process when imported (only the worker does, inside
+        # the resume renderer); an earlier test in the same run may have imported it. The API
+        # process never does, so this is what an upload meets.
+        monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)
+
+        buf = BytesIO()
+        Image.effect_noise((200, 200), 80).convert("RGB").save(buf, format="PNG")
+        with pytest.raises(PhotoUnreadable):
+            resize_photo(buf.getvalue()[:150], "image/png")

@@ -12,8 +12,9 @@ export function AwardItem({ award, className, titleClassName, detailClassName }:
   return (
     <div className={className}>
       <h3 className={titleClassName}>{award.title}</h3>
-      {award.issuer && <span className={detailClassName}>{award.issuer}</span>}
-      {award.date && <span className={detailClassName}>{award.date}</span>}
+      {(award.issuer || award.date) && (
+        <span className={detailClassName}>{[award.issuer, award.date].filter(Boolean).join(' · ')}</span>
+      )}
       {award.description && <p>{award.description}</p>}
     </div>
   );

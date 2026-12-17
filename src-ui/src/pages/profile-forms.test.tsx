@@ -72,7 +72,7 @@ describe('A section changed somewhere else', () => {
     expect(screen.queryByRole('form')).toBeNull();
   });
 
-  it('when the entry itself was changed, says that saving adds a new entry and leaves what is stored', async () => {
+  it('when the entry itself was changed elsewhere, keeps editing it in place with the stored text beside the typed', async () => {
     click('Edit BSc at Fabrikam University');
     const f = form('Edit BSc at Fabrikam University');
     type(f, 'Notes', 'My own note');
@@ -80,13 +80,88 @@ describe('A section changed somewhere else', () => {
     save(f);
     await settle();
     const g = screen.getByRole('form');
-    expect(within(g).getByText(/changed or removed in the meantime\. Saving adds your text as a new entry; what is stored stays\./)).toBeInTheDocument();
+    expect(within(g).getByText(/This entry was changed somewhere else\. Its stored text is shown beside the fields you changed\. Saving replaces it with what you typed\./)).toBeInTheDocument();
+    expect(within(g).getByLabelText('Degree')).toHaveValue('MSc');
     save(g);
     await settle();
-    const value = fake.calls[1].value as Education[];
-    expect(value).toHaveLength(2);
-    expect(value[0]).toEqual({ ...edu[0], notes: 'My own note' });
-    expect(value[1]).toEqual({ ...edu[0], degree: 'MSc' });
+    expect(fake.calls[1].base).toEqual([{ ...edu[0], degree: 'MSc' }]);
+    expect(fake.section('education')).toEqual([{ ...edu[0], degree: 'MSc', notes: 'My own note' }]);
+  });
+
+  it('shows the stored text beside a field both changed, and saves the typed text in place', async () => {
+    click('Edit BSc at Fabrikam University');
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'Mine');
+    fake.setSection('education', [{ ...edu[0], notes: 'Theirs' }]);
+    save(f);
+    await settle();
+    const g = screen.getByRole('form');
+    expect(within(g).getByText(/Theirs/)).toBeInTheDocument();
+    save(g);
+    await settle();
+    expect(fake.section('education')).toEqual([{ ...edu[0], notes: 'Mine' }]);
+  });
+
+  it('when the entry was changed and the list also grew, adds the typed text as a new entry', async () => {
+    click('Edit BSc at Fabrikam University');
+    const f = form('Edit BSc at Fabrikam University');
+    type(f, 'Notes', 'My own note');
+    fake.setSection('education', [{ ...edu[0], degree: 'MSc' }, { institution: 'Hooli College', degree: 'MA' }]);
+    save(f);
+    await settle();
+    const g = screen.getByRole('form');
+    expect(within(g).getByText(/was changed or removed in the meantime\. Saving adds your text as a new entry; what is stored stays\./)).toBeInTheDocument();
+    save(g);
+    await settle();
+    expect((fake.section('education') as Education[]).length).toBe(3);
+  });
+
+  describe('when another entry stands where the edited one was', () => {
+    const other = (n: string): Education => ({ institution: `Other ${n} College`, degree: `Dip ${n}` });
+    const typedFallback = async (stored: Education[], base: Education[] | null) => {
+      if (base) fake.setSection('education', base);
+      cleanup();
+      renderProfile({ ...FULL, education: base ?? edu });
+      await screen.findByText('Basics');
+      const title = `Edit ${(base ?? edu)[0].degree} at ${(base ?? edu)[0].institution}`;
+      click(title);
+      const f = form(title);
+      type(f, 'Notes', 'My own note');
+      fake.setSection('education', stored);
+      save(f);
+      await settle();
+      const g = screen.getByRole('form');
+      expect(within(g).getByText(/was changed or removed in the meantime/)).toBeInTheDocument();
+      save(g);
+      await settle();
+      return fake.section('education') as Education[];
+    };
+
+    it('an entry removed and another added at the same place: nothing is overwritten', async () => {
+      const a = edu[0];
+      const [b, c] = [other('B'), other('C')];
+      const d = other('D');
+      const now = await typedFallback([d, b, c], [a, b, c]);
+      expect(fake.calls[1].base).toEqual([d, b, c]);
+      expect(now).toHaveLength(4);
+      expect(now).toContainEqual(d);
+      expect(now).toContainEqual({ ...a, notes: 'My own note' });
+    });
+
+    it('a one-entry list replaced by a different entry', async () => {
+      const d = other('D');
+      const now = await typedFallback([d], null);
+      expect(now).toContainEqual(d);
+      expect(now).toHaveLength(2);
+    });
+
+    it('the whole list replaced by one of the same length', async () => {
+      const [b, c] = [other('B'), other('C')];
+      const [x, y, z] = [other('X'), other('Y'), other('Z')];
+      const now = await typedFallback([x, y, z], [edu[0], b, c]);
+      expect(now).toEqual(expect.arrayContaining([x, y, z]));
+      expect(now).toHaveLength(4);
+    });
   });
 
   it('when the entry was removed, adds the typed text as a new entry', async () => {

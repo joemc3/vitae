@@ -188,6 +188,14 @@ describe('Documents row notes', () => {
     expect(screen.getAllByText(NO_TEXT)).toHaveLength(3);
   });
 
+  it('badges a completed document with no text "No text", and one with text "completed"', async () => {
+    getDocuments.mockResolvedValue([doc('completed', { id: 'a', parsed_text: '' }), doc('completed', { id: 'b' })]);
+    renderPage();
+    await pass(0);
+    expect(screen.getByText('No text')).toBeInTheDocument();
+    expect(screen.getAllByText('completed')).toHaveLength(1);
+  });
+
   it('does not warn on a document with text or one still processing', async () => {
     getDocuments.mockResolvedValue([doc('completed', { id: 'a' }), doc('processing', { id: 'b' })]);
     renderPage();

@@ -41,7 +41,6 @@ import {
   Trash2,
   Download,
   Loader2,
-  AlertTriangle,
 } from 'lucide-react';
 import { downloadResume } from '@/services/api';
 import type { ResumeResponse } from '@/types/resume';
@@ -176,12 +175,6 @@ export default function ResumesPage() {
           </div>
         </div>
 
-        {genError && (
-          <Alert variant="destructive">
-            <AlertDescription>{genError}</AlertDescription>
-          </Alert>
-        )}
-
         {error && (
           <Alert variant="destructive">
             <AlertDescription>Failed to load resumes.</AlertDescription>
@@ -235,6 +228,11 @@ export default function ResumesPage() {
                           </span>
                         )}
                       </div>
+                      {resume.status === 'failed' && resume.error_message && (
+                        <p className="mt-1 max-w-xs break-words text-xs text-destructive">
+                          {resume.error_message}
+                        </p>
+                      )}
                       {resume.status === 'ready' && resume.stale && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           Made before your last profile change.
@@ -275,14 +273,6 @@ export default function ResumesPage() {
                             <TooltipContent>Download PDF</TooltipContent>
                           </Tooltip>
                         )}
-                        {resume.status === 'failed' && resume.error_message && (
-                          <Tooltip>
-                            <TooltipTrigger>
-                              <AlertTriangle className="h-4 w-4 text-destructive" />
-                            </TooltipTrigger>
-                            <TooltipContent>{resume.error_message}</TooltipContent>
-                          </Tooltip>
-                        )}
                         <Button
                           variant="ghost"
                           size="icon"
@@ -308,6 +298,11 @@ export default function ResumesPage() {
                 Create a resume from your full synthesized profile.
               </DialogDescription>
             </DialogHeader>
+            {genError && (
+              <Alert variant="destructive">
+                <AlertDescription>{genError}</AlertDescription>
+              </Alert>
+            )}
             <div className="space-y-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Theme</label>
@@ -361,6 +356,11 @@ export default function ResumesPage() {
                 Create a resume tailored to a specific job posting.
               </DialogDescription>
             </DialogHeader>
+            {genError && (
+              <Alert variant="destructive">
+                <AlertDescription>{genError}</AlertDescription>
+              </Alert>
+            )}
             <div className="space-y-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Job Posting</label>

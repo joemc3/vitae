@@ -229,6 +229,18 @@ export async function getProfile(): Promise<ProfileResponse> {
   return res.data;
 }
 
+/** Starts a profile by hand with a name. 201 the profile; 409 when one exists; 422 the rules' sentences. */
+export async function startProfile(name: string): Promise<ProfileResponse> {
+  const res = await api.post<ProfileResponse>('/api/profile', { name }, { timeout: 20_000 });
+  return res.data;
+}
+
+/** The person's photo as bytes: it needs the sign-in header, so an <img src> cannot fetch it. */
+export async function getProfilePhoto(): Promise<Blob> {
+  const res = await api.get<Blob>('/api/profile/photo/file', { responseType: 'blob', timeout: 20_000 });
+  return res.data;
+}
+
 export type ProfileListSection =
   | 'experience'
   | 'skills'

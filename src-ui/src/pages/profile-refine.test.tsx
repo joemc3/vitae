@@ -522,6 +522,32 @@ describe('Earlier versions', () => {
     expect(putButtons()).toHaveLength(3);
   });
 
+  it('tells two versions of the same minute apart by their seconds', async () => {
+    getProfileVersions.mockResolvedValue([
+      { id: 'a', reason: 'refine', created_at: '2026-12-10T09:30:45Z' },
+      { id: 'b', reason: 'refine', created_at: '2026-12-10T09:30:12Z' },
+    ]);
+    await start();
+    await screen.findByText('Earlier versions');
+    const names = putButtons().map((b) => b.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it('tells versions of the same second apart by number, newest first', async () => {
+    getProfileVersions.mockResolvedValue([
+      { id: 'a', reason: 'refine', created_at: '2026-12-10T09:30:45.900Z' },
+      { id: 'b', reason: 'refine', created_at: '2026-12-10T09:30:45.100Z' },
+      { id: 'c', reason: 'synthesize', created_at: '2026-12-01T08:00:00Z' },
+    ]);
+    await start();
+    await screen.findByText('Earlier versions');
+    const names = putButtons().map((b) => b.getAttribute('aria-label') ?? '');
+    expect(new Set(names).size).toBe(3);
+    expect(names[0]).toMatch(/\(1 of 2, newest first\)$/);
+    expect(names[1]).toMatch(/\(2 of 2, newest first\)$/);
+    expect(names[2]).not.toMatch(/of 2/);
+  });
+
   it('says it cannot load the list, and leaves the rest of the page alone', async () => {
     getProfileVersions.mockRejectedValue(new Error('Network Error'));
     await start();

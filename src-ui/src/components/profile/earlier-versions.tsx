@@ -31,8 +31,25 @@ const reasonText = (reason: string) => REASON[reason] ?? 'Before a change';
 
 const whenText = (iso: string) => {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 };
+
+// Each version's label, unique in the list: versions kept in the same second are numbered,
+// newest first, so they and their Put back buttons can be told apart.
+function labelled<T extends { created_at: string }>(versions: T[]) {
+  const times = versions.map((v) => whenText(v.created_at));
+  const total = new Map<string, number>();
+  for (const t of times) total.set(t, (total.get(t) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return versions.map((v, i) => {
+    const t = times[i];
+    const n = total.get(t) ?? 1;
+    if (n === 1) return { v, label: t };
+    const k = (seen.get(t) ?? 0) + 1;
+    seen.set(t, k);
+    return { v, label: `${t} (${k} of ${n}, newest first)` };
+  });
+}
 
 const UNKNOWN = 'It is not known whether this was put back. Putting it back again is safe.';
 const NO_PROFILE = 'Your profile could not be loaded just now, so what would change cannot be shown. Close this and try again.';
@@ -181,10 +198,10 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
           </p>
         )}
         <ul className="divide-y rounded-md border">
-          {versions.map((v) => (
+          {labelled(versions).map(({ v, label }) => (
             <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
               <div className="text-sm">
-                <p className="font-medium">{whenText(v.created_at)}</p>
+                <p className="font-medium">{label}</p>
                 <p className="text-muted-foreground">{reasonText(v.reason)}</p>
               </div>
               <Button
@@ -192,7 +209,7 @@ export function EarlierVersions({ current }: { current: ProfileData }) {
                 size="sm"
                 disabled={!!why}
                 aria-describedby={why ? 'put-back-why' : undefined}
-                aria-label={`Put back the version of ${whenText(v.created_at)}`}
+                aria-label={`Put back the version of ${label}`}
                 onClick={() => {
                   setDone('');
                   setOpen(v);

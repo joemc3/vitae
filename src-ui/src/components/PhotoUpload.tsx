@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { useProfilePhoto } from '@/hooks/use-profile-photo';
 import { useUploadPhoto, useDeletePhoto } from '@/hooks/use-profile';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -6,19 +7,18 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Upload, Trash2, Loader2, User } from 'lucide-react';
 
 interface PhotoUploadProps {
+  profileId: string | null;
   photoPath: string | null;
 }
 
-export function PhotoUpload({ photoPath }: PhotoUploadProps) {
+export function PhotoUpload({ profileId, photoPath }: PhotoUploadProps) {
   const uploadMut = useUploadPhoto();
   const deleteMut = useDeletePhoto();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState('');
 
-  const photoUrl = photoPath
-    ? `${import.meta.env.VITE_API_URL || ''}/api/profile/photo/file`
-    : null;
+  const { url: photoUrl, failed: photoFailed } = useProfilePhoto(profileId, photoPath);
 
   const handleFile = useCallback(
     (file: File) => {
@@ -31,7 +31,12 @@ export function PhotoUpload({ photoPath }: PhotoUploadProps) {
         setError('Image must be under 5 MB.');
         return;
       }
-      uploadMut.mutate(file);
+      uploadMut.mutate(file, {
+        onError: (e) => {
+          const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+          setError(typeof detail === 'string' ? detail : 'The photo could not be uploaded. Try again.');
+        },
+      });
     },
     [uploadMut]
   );
@@ -116,6 +121,9 @@ export function PhotoUpload({ photoPath }: PhotoUploadProps) {
             <p className="text-xs text-muted-foreground">
               JPEG, PNG, or WebP. Max 5 MB. Drag and drop or click to upload.
             </p>
+            {photoFailed && !error && (
+              <p className="text-xs text-muted-foreground">The photo could not be loaded.</p>
+            )}
             {error && (
               <Alert variant="destructive" className="py-2">
                 <AlertDescription className="text-xs">{error}</AlertDescription>

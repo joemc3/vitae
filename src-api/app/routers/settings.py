@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 import httpx
@@ -23,6 +24,8 @@ from app.services import llm_service
 from app.services.encryption_service import decrypt, encrypt
 from app.services.llm_service import LLMError, litellm_model
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 VALID_PROVIDERS = {"anthropic", "openai", "gemini", "openrouter"}
@@ -33,6 +36,39 @@ MODEL_LIST_URLS = {
     "gemini": (None, None),
     "openrouter": ("https://openrouter.ai/api/v1/models", lambda key: {"Authorization": f"Bearer {key}"}),
 }
+
+
+def _key_refused(provider: str, response: httpx.Response) -> bool:
+    """Gemini answers a wrong key with HTTP 400 whose error says API_KEY_INVALID. The body is
+    only looked at, never logged or passed on."""
+    if provider != "gemini" or response.status_code != 400:
+        return False
+    try:
+        error = response.json().get("error", {})
+        if error.get("status") == "API_KEY_INVALID":
+            return True
+        details = error.get("details", [])
+        return any(isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID" for d in details)
+    except Exception:
+        return False
+
+
+def _model_list_sentence(provider: str, code: int | None) -> str:
+    """A plain sentence for a model list the provider would not give. Never the exception's
+    text: for Gemini it holds the address, and the address holds the key."""
+    name = llm_service.provider_name(provider)
+    if code in (401, 403):
+        return f"{name} did not accept the API key, so its models cannot be listed. Check the key, or save it again."
+    if code == 402:
+        return (
+            f"{name} says this account has no credit left or has reached a spending or usage limit. "
+            f"Check the account with {name}, then try again."
+        )
+    if code == 429:
+        return f"{name} is getting too many requests from this account. Wait a minute and try again."
+    if code is None:
+        return f"{name} could not be reached. Check the connection and try again."
+    return f"{name} could not give its list of models right now. Try again later."
 
 
 @router.post("/api-keys", response_model=APIKeySaveResponse, status_code=status.HTTP_201_CREATED)
@@ -147,8 +183,12 @@ async def list_models(
                     for m in data.get("models", [])
                 ]
                 return ModelListResponse(provider=provider, models=models)
+        except httpx.HTTPStatusError as e:
+            logger.warning("Model list from ollama failed: HTTP %s", e.response.status_code)
+            raise HTTPException(status_code=502, detail=_model_list_sentence("ollama", 500))
         except Exception as e:
-            raise HTTPException(status_code=502, detail=f"Failed to reach Ollama: {e}")
+            logger.warning("Model list from ollama failed: %s", type(e).__name__)
+            raise HTTPException(status_code=502, detail=_model_list_sentence("ollama", None))
 
     if provider not in VALID_PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unknown provider: {provider}")
@@ -191,9 +231,13 @@ async def list_models(
 
         return ModelListResponse(provider=provider, models=models)
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=502, detail=f"Provider API error: HTTP {e.response.status_code}")
+        # Only the provider and the status are logged: the Gemini address carries the key.
+        logger.warning("Model list from %s failed: HTTP %s", provider, e.response.status_code)
+        code = 401 if _key_refused(provider, e.response) else e.response.status_code
+        raise HTTPException(status_code=502, detail=_model_list_sentence(provider, code))
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch models: {e}")
+        logger.warning("Model list from %s failed: %s", provider, type(e).__name__)
+        raise HTTPException(status_code=502, detail=_model_list_sentence(provider, None))
 
 
 @router.post("/test-connection", response_model=TestConnectionResponse)

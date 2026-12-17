@@ -17,6 +17,7 @@ from app.middleware.auth import get_current_user
 from app.schemas.profile import (
     ProfileData,
     ProfileResponse,
+    ProfileStart,
     ProfileVersionDetail,
     ProfileVersionSummary,
     PutBackRequest,
@@ -28,7 +29,7 @@ from app.schemas.profile import (
 from app.services import profile_refiner, profile_service, section_rules
 from app.services.employers import group_indexes
 from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
-from app.services.photo_service import delete_photo, resize_photo, save_photo, validate_photo
+from app.services.photo_service import PhotoUnreadable, delete_photo, resize_photo, save_photo, validate_photo
 from app.services.profile_synthesizer import synthesize_profile
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
@@ -79,6 +80,26 @@ async def get_profile(
     profile = await profile_service.get_profile(db, user_id)
     if profile is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No profile exists")
+    return profile_response(profile)
+
+
+@router.post("", response_model=ProfileResponse, status_code=status.HTTP_201_CREATED)
+async def create_profile_endpoint(
+    body: ProfileStart,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Start a profile by hand, with a name. Create only: it never replaces a profile."""
+    user_id = uuid.UUID(current_user["id"])
+    try:
+        profile = await profile_service.create_by_hand(db, user_id, body.name)
+    except section_rules.SectionRefused as refused:
+        raise HTTPException(status_code=422, detail=refused.problems)
+    except profile_service.ProfileExists:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A profile already exists. Nothing was changed.",
+        )
     return profile_response(profile)
 
 
@@ -376,7 +397,14 @@ async def upload_photo(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     data = await file.read()
-    resized = resize_photo(data, file.content_type or "image/jpeg")
+    try:
+        resized = resize_photo(data, file.content_type or "image/jpeg")
+    except PhotoUnreadable:
+        # Cut short, damaged or not an image at all: nothing is stored.
+        raise HTTPException(
+            status_code=422,
+            detail="This image could not be read. It may be damaged or cut short. Try another file.",
+        )
     rel_path = save_photo(user_id, resized, file.content_type or "image/jpeg")
 
     profile.photo_path = rel_path
@@ -419,4 +447,4 @@ async def get_photo_file(
     if not full_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo file missing")
 
-    return FileResponse(str(full_path))
+    return FileResponse(str(full_path), headers={"Cache-Control": "no-store"})

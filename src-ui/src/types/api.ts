@@ -271,6 +271,9 @@ export interface SiteResponse {
   public_url: string;
   stale: boolean;
   job_posting_id: string | null;
+  // Targeted sites: false when no model was set up and the whole profile was used; null for
+  // a portfolio and for sites made before this was recorded.
+  tailored?: boolean | null;
   generated_at: string | null;
   created_at: string;
   updated_at: string;

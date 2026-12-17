@@ -94,6 +94,21 @@ async def add_people(connection) -> None:
         )
 
 
+async def add_sites(connection) -> None:
+    """A portfolio and a targeted site for the first person (invented)."""
+    user, profile = (
+        await connection.execute(text("SELECT user_id, id FROM profiles ORDER BY created_at LIMIT 1"))
+    ).one()
+    for kind, slug in (("portfolio", "jane-example"), ("targeted", "jane-example/abc123")):
+        await connection.execute(
+            text(
+                "INSERT INTO sites (id, user_id, profile_id, slug, type, theme, status, output_path) "
+                "VALUES (:id, :u, :p, :slug, :type, 'plain', 'ready', :out)"
+            ),
+            {"id": uuid.uuid4(), "u": user, "p": profile, "slug": slug, "type": kind, "out": f"sites/{slug}"},
+        )
+
+
 def test_up_and_down_with_people_and_profiles_in_the_database(database):
     alembic("upgrade", "011")
     query(database, add_people)
@@ -116,9 +131,34 @@ def test_up_and_down_with_people_and_profiles_in_the_database(database):
     assert query(database, everything) == before
     assert query(database, lambda c: _scalars(c, "SELECT version_num FROM alembic_version")) == ["011"]
 
-    alembic("upgrade", "head")  # and up again
+    alembic("upgrade", "012")  # and up again (013 adds a column to sites: its own test)
     assert query(database, exists) == (True, True)
     assert query(database, everything) == before
+
+
+def test_013_adds_and_drops_sites_tailored_and_keeps_every_site(database):
+    alembic("upgrade", "012")
+    query(database, add_people)
+    query(database, add_sites)
+    before = query(database, everything)
+    assert before["sites"][1] and len(before["sites"][1]) == 2
+    assert not query(database, lambda c: _scalars(c, TAILORED))
+
+    alembic("upgrade", "013")
+    assert query(database, lambda c: _scalars(c, TAILORED)) == ["tailored"]
+    nullable = query(
+        database,
+        lambda c: _scalars(c, "SELECT is_nullable || ':' || coalesce(column_default, 'none') FROM information_schema.columns WHERE table_name = 'sites' AND column_name = 'tailored'"),
+    )
+    assert nullable == ["YES:none"]
+    assert query(database, lambda c: _scalars(c, "SELECT tailored IS NULL FROM sites")) == [True, True]
+
+    alembic("downgrade", "012")
+    assert not query(database, lambda c: _scalars(c, TAILORED))
+    assert query(database, everything) == before
+
+
+TAILORED = "SELECT column_name FROM information_schema.columns WHERE table_name = 'sites' AND column_name = 'tailored'"
 
 
 async def _scalars(connection, sql: str) -> list:

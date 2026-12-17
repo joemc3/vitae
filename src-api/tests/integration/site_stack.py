@@ -124,6 +124,18 @@ async def new_person(client: AsyncClient, profile: dict | None = PROFILE) -> Per
     return Person(uuid.UUID(me.json()["id"]), username, headers)
 
 
+async def set_model(client: AsyncClient, person: Person) -> None:
+    """Save an invented key and choose a model, as Settings does: resumes are refused without one."""
+    saved = await client.post(
+        "/api/settings/api-keys", headers=person.headers, json={"provider": "anthropic", "api_key": "sk-ant-invented-key-0000"}
+    )
+    assert saved.status_code == 201, saved.text
+    chosen = await client.put(
+        "/api/settings/api-keys/anthropic/model", headers=person.headers, json={"model": "claude-sonnet-5-5"}
+    )
+    assert chosen.status_code == 204, chosen.text
+
+
 async def new_posting(client: AsyncClient, person: Person) -> str:
     response = await client.post(
         "/api/job-postings",

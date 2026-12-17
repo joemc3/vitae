@@ -164,10 +164,11 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 - `GET /api/settings/api-keys/:provider` — Check if API key is set
 - `DELETE /api/settings/api-keys/:provider` — Delete API key
 - `POST /api/settings/test-connection` — Test LLM provider connectivity
-- `GET /api/settings/models/:provider` — List available models from provider
+- `GET /api/settings/models/:provider` — List available models from provider (502 with a sentence by the provider's status: key not accepted, no credit, too many requests, unavailable, not reached; never the exception's text, which for Gemini carries the key; the log gets the provider and the status only; Settings shows the sentence where the model list would be)
 - `PUT /api/settings/api-keys/:provider/model` — Set selected model for provider
 - `POST /api/profile/synthesize` — Synthesize profile via LLM (SSE stream; body `{provider}`, ends with `complete` or `error`, keepalive comments while the AI call runs; replaces the whole profile, and ends with `error` and stores nothing if the profile was changed meanwhile)
 - `GET /api/profile` — Get current synthesized profile
+- `POST /api/profile` — Start a profile by hand, body `{name}`; no model needed. Create only: 201 `{basics: {name}}` in the shape of `GET`, 409 "A profile already exists. Nothing was changed." (never replaces one; through `write_profile(create=True, expected=None)`), 422 with the basics rules' `{loc, msg}` list. The empty Profile page offers it beside Synthesize and says what a model would add
 - `PUT /api/profile` — Replace profile data
 - `PATCH /api/profile` — Partial profile update (deep merge)
 - `POST /api/profile/refine` — A change asked for in plain words (SSE stream; body `{provider, instruction}`; 400 no model, 404 no profile, 422 blank or over 4,000 characters, each with a sentence as `detail`; ends with `proposal` `{base, sections, note}` or `error` `{message}`; **saves nothing**)
@@ -187,20 +188,20 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 - `PUT /api/job-postings/:id` — Update job posting (JWT required)
 - `DELETE /api/job-postings/:id` — Delete job posting (JWT required)
 - `POST /api/sites/portfolio` — Generate portfolio site (JWT required; 409 when `/<username>` is another person's portfolio, 400 without a username; a person with a portfolio regenerates it at its address, whatever their username is now)
-- `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required; the same 409)
+- `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required; the same 409). Without a model it is built from the whole profile: the worker sets `sites.tailored` false (true when tailored, null for portfolios and sites made before migration 013), and the Sites page and the dialog say it is not tailored
 - `GET /api/sites` — List all sites with stale detection (JWT required)
 - `GET /api/sites/:id` — Get site details (JWT required)
 - `POST /api/sites/:id/retry` — Run a failed site again, portfolio or targeted (JWT required; 409 unless it failed)
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
-- `POST /api/resumes/general` — Generate general resume PDF (JWT required)
-- `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required)
+- `POST /api/resumes/general` — Generate general resume PDF (JWT required; 400 "No AI model is set up. Add a key and choose a model in Settings." and no row when no model is set)
+- `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required; the same 400)
 - `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) and `newest_general` (the one a portfolio offers once it is generated) (JWT required)
 - `GET /api/resumes/:id` — Get resume details (JWT required)
 - `GET /api/resumes/:id/download` — Download resume PDF (JWT required)
 - `DELETE /api/resumes/:id` — Delete resume and PDF file (JWT required)
-- `POST /api/profile/photo` — Upload profile photo (JWT required)
+- `POST /api/profile/photo` — Upload profile photo (JWT required; 422 with a sentence and nothing stored for an image that cannot be read)
 - `DELETE /api/profile/photo` — Remove profile photo (JWT required)
-- `GET /api/profile/photo/file` — Get profile photo file (JWT required)
+- `GET /api/profile/photo/file` — Get profile photo file (JWT required; `Cache-Control: no-store`). The Profile page fetches it with the app's client (the header, never a token in an address) and shows it through a `blob:` URL (`hooks/use-profile-photo.ts`); an `<img>` pointed at the address gets 401
 - `POST /api/preview` — Start theme preview (JWT required)
 - `GET /api/preview/:id` — Get rendered preview (unguessable ID)
 - `DELETE /api/preview/:id` — Clean up preview data (JWT required)
@@ -209,7 +210,7 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 
 - Schema managed by Alembic migrations in `src-api/migrations/versions/`
 - Migrations run automatically on API startup (via `alembic upgrade head` in the lifespan hook)
-- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites`, `resumes`, `profile_versions`
+- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites` (`tailored`, migration 013), `resumes`, `profile_versions`
 
 All tables use UUID primary keys and automatic timestamps.
 

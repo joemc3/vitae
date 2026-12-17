@@ -15,6 +15,7 @@ from app.models.resume import Resume
 from app.models.user import User
 from app.schemas.resume import GeneralResumeRequest, ResumeResponse, TargetedResumeRequest
 from app.services import resume_service
+from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.public_files import publish_general_resume
 
@@ -61,6 +62,14 @@ async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
     return user, profile
 
 
+async def _require_model(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """The check the worker makes, made first: with no model the resume would only fail."""
+    try:
+        await resolve_model(db, user_id)
+    except NoModelConfigured as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.post("/general", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
 async def generate_general(
     request: GeneralResumeRequest,
@@ -70,6 +79,7 @@ async def generate_general(
 ):
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
+    await _require_model(db, user_id)
 
     resume = await resume_service.create_general_resume(
         db=db,
@@ -105,6 +115,7 @@ async def generate_targeted(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found"
         )
+    await _require_model(db, user_id)
 
     resume = await resume_service.create_targeted_resume(
         db=db,
