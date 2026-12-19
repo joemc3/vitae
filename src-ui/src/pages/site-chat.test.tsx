@@ -340,7 +340,7 @@ describe('The change', () => {
     );
     expect(chatText()).toContain('Also changed, without a colour in the page: LinkedIn: https://www.example.com/in/mirela-dunmore');
     expect(chatText()).toContain('; Location of Fenwick Works: Leeds');
-    expect(chatText()).toContain('This page does not show: Awards; Education, start date. Nothing was changed there.');
+    expect(chatText()).toContain('Left out, because this page does not show it: Awards; Education, start date.');
     expect(screen.getByText(/Also changed, without a colour/).className).toContain('break-words');
   });
 
@@ -356,7 +356,7 @@ describe('The change', () => {
     open();
     await frameDoc();
     expect(chatText()).toContain('LinkedIn: https://a.example.com');
-    expect(chatText()).toContain('This page does not show: Awards.');
+    expect(chatText()).toContain('Left out, because this page does not show it: Awards.');
     cleanup();
     const old = { ...stored.turns[0], id: 'old', unmarked: undefined, notShown: 'x' };
     sessionStorage.setItem('vitae.chat.p1.site.s1', JSON.stringify({ ...stored, turns: [old] }));
@@ -616,7 +616,7 @@ describe('The site is made from the profile all the same', () => {
     await click('Load the stored one');
     await act(async () => void fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Load the stored one' })));
     await settle();
-    expect(chatNow().turns.map((t) => t.undone)).toEqual([true, true]);
+    expect(chatNow().turns.map((t) => [t.undone, t.replaced])).toEqual([[false, true], [true, false]]);
     expect(chatNow().before).toBeNull();
     expect(chatNow().revision).toBe(5);
   });
@@ -636,18 +636,19 @@ describe('The site is made from the profile all the same', () => {
     await storedNow(client, { status: 'ready', build_from: 'profile', revision: 5, edited: false }, { revision: 5, content: { basics: { name: 'Mirela Dunmore', summary: 'Written anew.' } } as SiteContentResponse['content'] });
     const c = chatNow();
     expect(c.turns).toHaveLength(1);
-    expect(c.turns[0].undone).toBe(true);
+    expect(c.turns[0].replaced).toBe(true);
+    expect(c.turns[0].undone).toBe(false);
     expect(c.before).toBeNull();
     expect(c.revision).toBe(5);
     ask('Again');
     expect(lastCall()[1].before).toBeNull();
-    expect(lastCall()[1].turns[0].undone).toBe(true);
+    expect(lastCall()[1].turns[0].undone).toBe(false);
   });
 });
 
 describe('A text stored while the conversation was away', () => {
   const kept = (revision?: number) => ({
-    turns: [{ id: 'k1', you: 'Shorten', answer: 'Done.', check: [], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, saved: true }],
+    turns: [{ id: 'k1', you: 'Shorten', answer: 'Done.', check: [], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, replaced: false, saved: true }],
     box: '', before: { basics: { name: 'x' } }, asking: null, ...(revision === undefined ? {} : { revision }),
   });
 
@@ -658,10 +659,11 @@ describe('A text stored while the conversation was away', () => {
     open();
     await frameDoc();
     const c = chatNow();
-    expect(c.turns[0].undone).toBe(true);
+    expect(c.turns[0].replaced).toBe(true);
+    expect(c.turns[0].undone).toBe(false);
     expect(c.before).toBeNull();
     expect(c.revision).toBe(4);
-    expect(chatText()).toContain('Undone');
+    expect(chatText()).toContain('The text was replaced since.');
   });
 
   it('the same revision tells nothing', async () => {
@@ -696,7 +698,7 @@ describe('A text stored while the conversation was away', () => {
     open();
     const doc = await frameDoc();
     expect(edit(doc, 'basics.summary').textContent).toBe('Written anew.');
-    expect(chatNow().turns[0].undone).toBe(true);
+    expect(chatNow().turns[0].replaced).toBe(true);
     expect(chatNow().revision).toBe(6);
   });
 });
@@ -790,5 +792,77 @@ describe('A page that is not open', () => {
     open();
     await settle();
     expect(screen.queryByTestId('chat-panel')).toBeNull();
+  });
+});
+
+describe('Asking for the row while an answer is awaited', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('asks every 5 seconds while the answer is awaited, and stops when the request ends', async () => {
+    open();
+    await frameDoc();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    ask('Shorten');
+    const before = getSite.mock.calls.length;
+    await act(async () => void vi.advanceTimersByTime(4900));
+    expect(getSite.mock.calls.length).toBe(before);
+    await act(async () => void vi.advanceTimersByTime(200));
+    expect(getSite.mock.calls.length).toBe(before + 1);
+    await act(async () => void vi.advanceTimersByTime(5000));
+    expect(getSite.mock.calls.length).toBe(before + 2);
+    emit('error', { message: 'The model could not be reached. Nothing was changed.' });
+    const after = getSite.mock.calls.length;
+    await act(async () => void vi.advanceTimersByTime(20000));
+    expect(getSite.mock.calls.length).toBe(after);
+  });
+
+  it('stops when the page is left', async () => {
+    open();
+    await frameDoc();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    ask('Shorten');
+    await act(async () => void fireEvent.click(screen.getByText('leave')));
+    const after = getSite.mock.calls.length;
+    await act(async () => void vi.advanceTimersByTime(20000));
+    expect(getSite.mock.calls.length).toBe(after);
+  });
+
+  it('asks nothing when no answer is awaited', async () => {
+    open();
+    await frameDoc();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const before = getSite.mock.calls.length;
+    await act(async () => void vi.advanceTimersByTime(20000));
+    expect(getSite.mock.calls.length).toBe(before);
+  });
+});
+
+describe('Replaced, not undone', () => {
+  it('a text stored by another tab says the change may not be in the page, sends no undone, offers no Undo or Show it', async () => {
+    const { client } = open();
+    await frameDoc();
+    ask('Shorten');
+    await change({ basics: { name: 'Mirela Dunmore', summary: 'Short.' } });
+    await click('Save and publish');
+    await settle();
+    act(() => drafts.forget('site:s1'));
+    await storedNow(client, { status: 'ready', revision: 3 }, { revision: 3 });
+    const t = chatNow().turns[0];
+    expect(t.replaced).toBe(true);
+    expect(t.undone).toBe(false);
+    expect(chatText()).toContain('The text was replaced since. This change may not be in the page any more.');
+    expect(chatText()).not.toContain('Undone');
+    expect(within(screen.getByTestId('chat-turn')).queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(within(screen.getByTestId('chat-turn')).queryByRole('button', { name: 'Show it' })).toBeNull();
+    ask('Again');
+    expect(lastCall()[1].turns[0].undone).toBe(false);
+    expect(lastCall()[1].before).toBeNull();
+  });
+
+  it('the failed whole-profile making says so above the conversation', async () => {
+    row = baseRow({ status: 'failed', error_message: 'It broke.', chat_source: 'profile', build_from: 'profile' });
+    open();
+    await frameDoc();
+    expect(panelText()).toContain('You last asked for your whole profile, so the answers know all of it, also what this text leaves out.');
   });
 });

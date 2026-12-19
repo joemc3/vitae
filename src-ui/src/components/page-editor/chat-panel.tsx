@@ -19,7 +19,7 @@ export const PLACES = {
     row: 'xl:flex xl:items-start xl:gap-6',
     left: 'xl:flex-1',
     aside: 'mt-4 xl:sticky xl:top-6 xl:mt-0 xl:w-80 xl:shrink-0',
-    askButton: 'xl:sr-only xl:focus:not-sr-only',
+    askButton: 'xl:sr-only xl:focus:not-sr-only xl:focus:h-9 xl:focus:px-4 xl:focus:py-2',
     panel: 'xl:max-h-[calc(100vh-3rem)]',
     log: 'xl:max-h-none xl:flex-1',
   },
@@ -29,7 +29,7 @@ export const PLACES = {
     row: 'min-[1440px]:flex min-[1440px]:items-start min-[1440px]:gap-6',
     left: 'min-[1440px]:flex-1',
     aside: 'mt-4 min-[1440px]:sticky min-[1440px]:top-6 min-[1440px]:mt-0 min-[1440px]:w-80 min-[1440px]:shrink-0',
-    askButton: 'min-[1440px]:sr-only min-[1440px]:focus:not-sr-only',
+    askButton: 'min-[1440px]:sr-only min-[1440px]:focus:not-sr-only min-[1440px]:focus:h-9 min-[1440px]:focus:px-4 min-[1440px]:focus:py-2',
     panel: 'min-[1440px]:max-h-[calc(100vh-3rem)]',
     log: 'min-[1440px]:max-h-none min-[1440px]:flex-1',
   },
@@ -188,6 +188,9 @@ export function ChatPanel(p: ChatPanelProps) {
                 {(t.answer || t.changed) && <Said who="Answer" text={t.answer || 'Done.'} />}
                 {!t.changed && <p className="px-3 text-xs text-muted-foreground">Nothing was changed in the page.</p>}
                 {t.undone && <p className="text-xs font-medium text-muted-foreground">Undone</p>}
+                {t.replaced && !t.undone && (
+                  <p className="text-xs font-medium text-muted-foreground">The text was replaced since. This change may not be in the page any more.</p>
+                )}
                 {t.removed.length > 0 && <p className="break-words text-sm">Removed: {t.removed.join('; ')}</p>}
                 {t.renamed.length > 0 && <p className="break-words text-sm">Renamed: {t.renamed.map((r) => `${r.from} is now ${r.to}`).join('; ')}</p>}
                 {t.unmarked.length > 0 && (
@@ -195,7 +198,7 @@ export function ChatPanel(p: ChatPanelProps) {
                 )}
                 {t.notShown.length > 0 && (
                   <p className="break-words text-sm [overflow-wrap:anywhere]">
-                    This page does not show: {t.notShown.join('; ')}. Nothing was changed there.
+                    Left out, because this page does not show it: {t.notShown.join('; ')}.
                   </p>
                 )}
                 {t.check.length > 0 && (
@@ -203,7 +206,7 @@ export function ChatPanel(p: ChatPanelProps) {
                     Check this, it is neither in {p.checkWords} nor in what you wrote: {t.check.join('; ')}
                   </p>
                 )}
-                {t.changed && !t.undone && (t.canShow || t.canUndo) && (
+                {t.changed && !t.undone && !t.replaced && (t.canShow || t.canUndo) && (
                   <div className="flex flex-wrap gap-2">
                     {t.canShow && (
                       <Button type="button" variant="outline" size="sm" onClick={p.onShow}>

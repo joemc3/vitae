@@ -16,7 +16,7 @@ A site is public, so this part is stricter than a resume's:
 Nothing here logs or echoes the message, the draft or the answer.
 """
 
-from app.services import content_rules, employers, section_rules, site_printed
+from app.services import content_rules, employers, output_refiner, section_rules, site_printed
 from app.services.output_refiner import (
     _LABELS,
     _NAME_FIELD,
@@ -29,7 +29,7 @@ from app.services.output_refiner import (
 )
 from app.services.refiner_core import RefineFailed, Wrong
 
-MAX_UNMARKED = 8
+MAX_UNMARKED = 12
 MAX_UNMARKED_VALUE = 120
 
 SYSTEM_PROMPT = """You change the text of a finished personal website as its owner asks, in a conversation. You receive, each inside its own tags: <source>, what may be used about the owner, as JSON in the form of a profile; <posting>, only for a site made for one job: the job's title, company, description and requirements; <facts>, today's date, the kind of site, its theme, where <source> is from and what the page shows and what it does not show; <before_last_change>, only when there is one: the sections your newest change touched, as they were before it; <draft>, the site's text as it stands now, as JSON; <conversation>, the earlier messages and your answers; and, last, <message>, what the owner asks now.
@@ -68,7 +68,7 @@ Rules:
 - The photo, the theme, the titles and the order of the sections and the address of the site cannot be changed here; say so when asked.
 - The site's language stays as it is unless the owner asks for another.
 
-The note: always, in the language of the message, one or two short plain sentences to the owner ("Shortened three highlights at Moss & Co."): what you changed, or why nothing was changed, or the answer to a question. No praise, no markdown. Nothing is public until the owner saves, so do not say that it is. If the owner gave you a fact that is not in <source>, you may say once in the conversation that it is only on this site, and, when <source> is the profile, that adding it to the profile keeps it for the next one.
+The note: always, in the language of the message, one or two short plain sentences to the owner ("Made the summary two sentences."): what you changed, or why nothing was changed, or the answer to a question. No praise, no markdown. Nothing is public until the owner saves, so do not say that it is. If the owner gave you a fact that is not in <source>, you may say once in the conversation that it is only on this site, and, when <source> is the profile, that adding it to the profile keeps it for the next one.
 
 Answer with one JSON object and nothing else:
 
@@ -130,6 +130,27 @@ def _key(section: str, entry: object) -> tuple | None:
     return parts if any(parts) else None
 
 
+def _start(entry: object):
+    """The start date as it is compared: parsed, or its normalised words; None when there is none."""
+    if not isinstance(entry, dict):
+        return None
+    text = content_rules._scalar(entry.get("start_date"))
+    return (employers.parse_date(text) or employers.normalise_text(text) or None) if text else None
+
+
+def _in_common(new: dict, old: dict) -> bool:
+    """Whether two entries share a filled text or a line: only then may the place pair them. A place
+    name or an end date says nothing: two jobs in one town are two jobs."""
+    for name, value in new.items():
+        if name in ("employer_group", "current", "location", "end_date"):
+            continue
+        mine = {_plain(t) for t in content_rules._lines(value)} - {""}
+        theirs = {_plain(t) for t in content_rules._lines(old.get(name))} - {""}
+        if mine & theirs:
+            return True
+    return _start(new) is not None and _start(new) == _start(old)
+
+
 def pair(section: str, entries: list, draft: list, before: list | None = None) -> list[tuple[dict | None, str | None]]:
     """For each of `entries` (an answer's or a candidate's: anything a list may hold) the entry it
     stands for, one to one: first in `draft` by its naming fields, then by the first alone when
@@ -149,6 +170,16 @@ def pair(section: str, entries: list, draft: list, before: list | None = None) -
             j = next((j for j, other in enumerate(draft_keys) if j not in taken and other == key), None)
             if j is not None:
                 take(i, j)
+    # Second: the same place and the same start date (a position whose title was reworded).
+    for i, entry in enumerate(entries):
+        place, start = keys[i][0] if keys[i] else "", _start(entry)
+        if found[i][1] is None and place and start:
+            j = next(
+                (j for j, other in enumerate(draft) if j not in taken and draft_keys[j] and draft_keys[j][0] == place and _start(other) == start),
+                None,
+            )
+            if j is not None:
+                take(i, j)
     if len(_NAMING[section][0]) > 1:
         left = [i for i in range(len(entries)) if found[i][1] is None and keys[i] and keys[i][0]]
         spare = [j for j in range(len(draft)) if j not in taken and draft_keys[j] and draft_keys[j][0]]
@@ -160,7 +191,10 @@ def pair(section: str, entries: list, draft: list, before: list | None = None) -
                 take(i, theirs[0])
     if len(entries) == len(draft):
         for i in range(len(entries)):
-            if found[i][1] is None and i not in taken and isinstance(entries[i], dict) and isinstance(draft[i], dict):
+            if (
+                found[i][1] is None and i not in taken and isinstance(entries[i], dict) and isinstance(draft[i], dict)
+                and _in_common(entries[i], draft[i])
+            ):
                 take(i, i)
     earlier = [e for e in before or []]
     earlier_keys = [_key(section, e) for e in earlier]
@@ -226,8 +260,11 @@ def _current_of(entry: dict, mate: dict | None) -> None:
 
     False where the draft has none is no change. A position without an end that was current stays
     so, unless the answer says false or gives an end. An end that is a real date and differs from
-    the draft's ends it.
+    the draft's ends it. With another start date it is another position, also at the same company,
+    and has to say by itself that it is current.
     """
+    if mate and _start(entry) is not None and _start(entry) != _start(mate):
+        mate = None
     if "current" not in entry:
         said_false = said_true = False
     else:
@@ -373,6 +410,11 @@ def _cut(value: str) -> str:
     return value if len(value) <= MAX_UNMARKED_VALUE else value[:MAX_UNMARKED_VALUE]
 
 
+def _present(entry: dict) -> bool:
+    """The page prints "Present" for it: current, with no end date."""
+    return entry.get("current") is True and not entry.get("end_date")
+
+
 def unmarked(case: Case, old: dict, tidy: dict, sections: dict) -> list[str]:
     """Texts naming what the answer changed that the page shows without a mark: the new value.
 
@@ -401,7 +443,16 @@ def unmarked(case: Case, old: dict, tidy: dict, sections: dict) -> list[str]:
                     else:
                         called = entry.get(_NAME_FIELD[section]) or entry.get("title") or entry.get("name") or "an entry"
                         found.append(f"Address of {_cut(called)}: {_cut(new)}")
-    return found[:MAX_UNMARKED]
+    if "experience" in sections:
+        was = old.get("experience") or []
+        for entry, (mate, _) in zip(sections["experience"], pair("experience", sections["experience"], was)):
+            now, before = _present(entry), mate is not None and _present(mate)
+            name = entry.get("company") or entry.get("title") or "a position"
+            if now and not before:
+                found.append(f"End date of {_cut(name)}: Present")
+            elif before and not now and not entry.get("end_date"):
+                found.append(f"End date of {_cut(name)}: no longer Present")
+    return output_refiner.capped(found, MAX_UNMARKED)
 
 
 SITE = Description(

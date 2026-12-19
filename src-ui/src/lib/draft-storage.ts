@@ -131,11 +131,12 @@ function parseTurn(v: unknown): Turn | null {
   if (!isStrings(check) || !isStrings(removed)) return null;
   if (!Array.isArray(renamed) || !renamed.every((r) => isObject(r) && typeof r.from === 'string' && typeof r.to === 'string')) return null;
   if (typeof changed !== 'boolean' || typeof undone !== 'boolean' || typeof saved !== 'boolean') return null;
+  const replaced = v.replaced === true;
   // Lists an older page did not know: missing, or not a list of texts, is empty.
   const unmarked = isStrings(v.unmarked) ? v.unmarked : [];
   const notShown = isStrings(v.notShown) ? v.notShown : [];
   return {
-    id, you, answer, check, removed, renamed: renamed.map((r) => ({ from: r.from as string, to: r.to as string })), unmarked, notShown, changed, undone, saved,
+    id, you, answer, check, removed, renamed: renamed.map((r) => ({ from: r.from as string, to: r.to as string })), unmarked, notShown, changed, undone, replaced, saved,
   };
 }
 

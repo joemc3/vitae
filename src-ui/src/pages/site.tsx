@@ -107,6 +107,9 @@ const INTRO = 'Say what should be different. Nothing is stored or public until y
 const EXAMPLES_PORTFOLIO = ['Make the summary two sentences', 'Leave out the oldest job', 'Shorten the highlights of my latest job'];
 const EXAMPLES_TARGETED = ['Make the summary two sentences', 'Put what fits this job best first', 'Leave out the oldest job'];
 const NOT_KNOWN_FROM = "It is not known any more what this site's text was made from. The answers know only this text and what you write.";
+const WHOLE_PROFILE = 'You last asked for your whole profile, so the answers know all of it, also what this text leaves out.';
+/** Milliseconds: how often the row is asked for while an answer is awaited. A test may shorten it. */
+export const ROW_WHILE_ASKING_MS = 5000;
 const POSTING_GONE = 'The job posting was deleted, so the answers do not know it.';
 
 // What the person cannot type in the page, and where it is changed instead. A targeted site shows no location.
@@ -162,6 +165,15 @@ function SiteView({ id }: { id: string }) {
     changedMeanwhile: SITE_CHANGED_MEANWHILE,
     blocked: making,
   });
+  // While an answer is awaited the row is asked for now and then: another tab may press Regenerate, and
+  // only a row that is in progress is polled otherwise.
+  const rowRef = useRef(site.refetch);
+  rowRef.current = site.refetch;
+  useEffect(() => {
+    if (!editor.asking) return;
+    const timer = setInterval(() => void rowRef.current(), ROW_WHILE_ASKING_MS);
+    return () => clearInterval(timer);
+  }, [editor.asking]);
   const panel = useRef<HTMLElement>(null);
   const messageBox = useRef<HTMLTextAreaElement>(null);
   // The cursor does not go back into the page while the person is in the panel.
@@ -322,6 +334,7 @@ function SiteView({ id }: { id: string }) {
   const standing = [
     ...(s.chat_source === 'text' ? [NOT_KNOWN_FROM] : []),
     ...(targeted && postingGone ? [POSTING_GONE] : []),
+    ...(s.chat_source === 'profile' && s.status === 'failed' && s.build_from === 'profile' ? [WHOLE_PROFILE] : []),
   ];
 
   // Publishes the stored text as it is: what Save sends when nothing was changed.

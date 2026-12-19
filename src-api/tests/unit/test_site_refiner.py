@@ -312,10 +312,20 @@ def test_a_targeted_page_has_no_position_location_to_name_and_values_are_cut():
     assert len(change.unmarked[0]) == len("Address of Oven Log: ") + 120
 
 
-def test_at_most_eight_texts_of_unmarked():
-    many = [{"name": f"Project {i}", "url": f"https://p{i}.example.com"} for i in range(12)]
-    change = run({"projects": many}, message="Add the projects https://example.com " + " ".join(f"p{i}.example.com" for i in range(12)))
-    assert len(change.unmarked) == 8
+def test_a_long_unmarked_list_ends_with_how_many_more():
+    many = [{"name": f"Project {i}", "url": f"https://p{i}.example.com"} for i in range(15)]
+    change = run({"projects": many}, message="Add the projects " + " ".join(f"p{i}.example.com" for i in range(15)))
+    assert len(change.unmarked) == 12 and change.unmarked[-1] == "and 4 more" and change.unmarked[0].startswith("Address of Project 0")
+    twelve = run({"projects": many[:12]}, message=" ".join(f"p{i}.example.com" for i in range(12)))
+    assert len(twelve.unmarked) == 12 and not twelve.unmarked[-1].startswith("and ")
+
+
+def test_a_long_check_list_has_addresses_first_and_ends_with_how_many_more():
+    names = ["Alpha", "Bravo", "Cobalt", "Delta", "Ember", "Fjord", "Garnet", "Hazel", "Indigo", "Jade"]
+    langs = [{"language": n} for n in names]
+    change = run({"languages": langs, "basics": {"website": "https://stray.example.com"}})
+    assert len(change.check) == 8 and change.check[0] == "Address: https://stray.example.com"
+    assert change.check[-1] == "and 4 more" and change.check[1] == "Languages: Alpha"
 
 
 # --- addresses ---------------------------------------------------------------------------------
@@ -377,7 +387,7 @@ def test_numbers_in_the_summary_count_and_dates_of_a_certification_do_not():
     change = run({"basics": {"summary": "Plans rail timetables, cutting delays by 38%."}})
     assert change.check == ["the number 38%"]
     assert run({"basics": {"summary": "Plans rail timetables, for ten years."}}).check == []
-    cert = {**DRAFT["certifications"][0], "date_obtained": "2019-05", "expiration": "2029-05"}
+    cert = {**DRAFT["certifications"][0], "date_obtained": "2019-05", "expiration": "2021-05"}
     assert run({"certifications": [cert]}).check == []
     credential = {**DRAFT["certifications"][0], "credential_id": "RS-9912"}
     assert run({"certifications": [credential]}).check == ["the number 9912"]
@@ -465,9 +475,11 @@ def test_entries_are_paired_one_to_one_by_name_then_company_then_place():
     twins = [{"company": "Quay Rail", "title": "A"}, {"company": "Quay Rail", "title": "B"}]
     assert pair("experience", [{"company": "Quay Rail", "title": "C"}, {"company": "Larch", "title": "D"}], twins)[0][0] is twins[0]
     assert pair("experience", [{"company": "Larch", "title": "D"}], twins) == [(None, None)]
-    # By place, only when the lists are as long as one another; and each of the draft's serves once.
+    # By place, only when the lists are as long and the two have something in common; each of the draft's serves once.
     renamed = pair("experience", [{"company": "Larch", "title": "D"}, {"company": "Quay Rail", "title": "B"}], twins)
-    assert [m["title"] for m, _ in renamed] == ["A", "B"]
+    assert [m["title"] if m else None for m, _ in renamed] == [None, "B"]
+    shared = pair("experience", [{"company": "Larch", "title": "A", "start_date": "2001"}, {"company": "Quay Rail", "title": "B"}], twins)
+    assert shared[0][0] is twins[0]
     assert pair("experience", [{"company": "Quay Rail", "title": "A"}, {"company": "Quay Rail", "title": "A"}], twins)[1][0] is twins[1]
     # `before` is a second pool, by the naming fields only.
     before = [{"company": "Larch", "title": "D", "description": "old"}]
@@ -481,3 +493,98 @@ def test_a_value_that_stands_nowhere_else_in_the_resume_and_the_site_tables_agre
             continue
         assert section in output_refiner._NAMING and section in output_refiner._LABELS, section
     assert site_printed.not_shown("onyx", "portfolio")["experience"] == ("description",)
+
+
+# --- after the review ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("other", [
+    {"company": "Reed", "title": "Miller", "start_date": "2001", "location": "Leeds"},  # the same town says nothing
+    {"company": "Moss", "title": "Baker", "start_date": "2010", "location": "Leeds"},  # an earlier job at the same company
+])
+def test_another_position_does_not_become_a_current_one(other):
+    draft = {"basics": {"name": "Bram Okonkwo"}, "experience": [
+        {"company": "Moss", "title": "Head Baker", "start_date": "2018", "current": True, "location": "Leeds"}]}
+    change = check_answer(answer({"experience": [other]}), case(draft=content_rules.shape("site", draft)), SITE)
+    assert "current" not in change.sections["experience"][0]
+
+
+def test_a_position_that_replaces_another_inherits_nothing():
+    draft = {"basics": {"name": "Bram Okonkwo"}, "experience": [
+        {"company": "Moss", "title": "Head Baker", "start_date": "2018", "current": True, "description": "Bakes.", "location": "Leeds"}]}
+    change = check_answer(
+        answer({"experience": [{"company": "Reed", "title": "Miller", "start_date": "2001"}]}),
+        case(draft=content_rules.shape("site", draft)), SITE,
+    )
+    entry = change.sections["experience"][0]
+    assert "current" not in entry and "description" not in entry and "location" not in entry
+
+
+def test_positions_with_other_titles_pair_by_company_and_start_date_and_keep_current():
+    draft = {"basics": {"name": "Bram Okonkwo"}, "experience": [
+        {"company": "Moss", "title": "Head Baker", "start_date": "2018", "current": True, "description": "Bakes.", "location": "Leeds"},
+        {"company": "Moss", "title": "Baker", "start_date": "2014", "end_date": "2018", "description": "Bread."},
+        {"company": "Reed", "title": "Miller", "start_date": "2001", "end_date": "2013"}]}
+    change = check_answer(
+        answer({"experience": [
+            {"company": "Moss", "title": "Chefboulanger", "start_date": "2018", "location": "Leeds"},
+            {"company": "Moss", "title": "Boulanger", "start_date": "2014", "end_date": "2018"}]}),
+        case(draft=content_rules.shape("site", draft)), SITE,
+    )
+    first, second = change.sections["experience"]
+    assert first["current"] is True and first["description"] == "Bakes." and second["description"] == "Bread."
+    assert change.not_shown == []
+
+
+def test_present_coming_or_going_is_named_in_unmarked():
+    first, second = DRAFT["experience"]
+    gone = {k: v for k, v in first.items() if k != "current"}
+    change = run({"experience": [{**gone, "current": False}, second]})
+    assert "End date of Quay Rail: no longer Present" in change.unmarked
+    later = {**second, "current": True, "end_date": None}
+    change = run({"experience": [first, later]})
+    assert "End date of Brindle Freight: Present" in change.unmarked
+    new = {"company": "Larch Lines", "title": "Intern", "current": True}
+    assert "End date of Larch Lines: Present" in run({"experience": [first, second, new]}, message="Add Larch Lines Intern").unmarked
+    ended = run({"experience": [{**first, "end_date": "2025-06"}, second]})
+    assert not [u for u in ended.unmarked if u.startswith("End date")]
+
+
+def test_an_address_that_always_was_there_is_not_named():
+    draft = json.loads(json.dumps(DRAFT))
+    draft["projects"][0]["url"] = "https://en.wikipedia.org/wiki/Loaf_(bread)"
+    change = check_answer(
+        answer({"projects": [{**draft["projects"][0], "description": "A log, shorter."}, draft["projects"][1]]}),
+        case(draft=content_rules.shape("site", draft)), SITE,
+    )
+    assert change.check == []
+    from_source = run({"projects": [{**DRAFT["projects"][0], "url": "https://x.example.com/a_(b)"}, DRAFT["projects"][1]]},
+                      source={**SOURCE, "projects": [{"name": "Z", "url": "https://x.example.com/a_(b)"}]})
+    assert from_source.check == []
+
+
+def test_an_issuer_or_title_holding_the_posting_company_is_named():
+    cert = {**DRAFT["certifications"][0], "issuer": "Acme Rockets Academy"}
+    change = run({"certifications": [cert]}, posting=POSTING)
+    assert change.check == ["Certifications: Rail Safety, Acme Rockets Academy"]
+    assert run({"certifications": [cert]}, posting=POSTING, message="The issuer was Acme Rockets Academy").check == []
+    assert run({"certifications": [cert]}).check == []  # no posting
+    title = {**DRAFT["experience"][1], "title": "Lead at Acme Rockets"}
+    named = run({"experience": [DRAFT["experience"][0], title]}, posting=POSTING).check
+    assert any("Lead at Acme Rockets" in c for c in named)
+    award = run({"awards": [{**DRAFT["awards"][0], "issuer": "Acme Rockets"}]}, posting=POSTING).check
+    assert award == ["Awards: Planner of the Year, Acme Rockets"]
+
+
+def test_an_invented_year_in_a_date_is_named_and_a_known_one_is_not():
+    new = {"company": "Larch Lines", "title": "Intern", "start_date": "2001-07", "end_date": "2005-06"}
+    change = run({"experience": [*DRAFT["experience"], new]}, message="Add Larch Lines Intern")
+    assert "the date 2001-07" in change.check and "the date 2005-06" in change.check
+    other_way = {**DRAFT["experience"][1], "start_date": "2014-06"}  # 2014 is in the draft
+    assert not [c for c in run({"experience": [DRAFT["experience"][0], other_way]}).check if c.startswith("the date")]
+    assert not [c for c in run({"experience": [*DRAFT["experience"], new]}, message="Larch Lines Intern 2001 to 2005").check if c.startswith("the date")]
+
+
+def test_the_sites_prompt_example_has_no_name_in_it_and_the_resumes_is_unchanged():
+    assert "Made the summary two sentences." in SITE.system_prompt and "Moss & Co." not in SITE.system_prompt
+    assert "Shortened three bullets at Moss & Co." in output_refiner.SYSTEM_PROMPT

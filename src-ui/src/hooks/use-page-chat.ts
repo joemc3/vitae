@@ -233,7 +233,7 @@ export function usePageChat({ kind, id, editor, provider, beside, call, changedM
       if (!applied.ok) return fail(applied.why === 'changed' ? changedMeanwhile : UNREADABLE);
       const { paths, removed } = applied.changed ? changesBetween(shape, applied.before, applied.after) : { paths: [], removed: [] };
       const turn: Turn = {
-        id: newTurnId(), you: message, answer: note, check, removed, renamed, unmarked, notShown, changed: applied.changed, undone: false, saved: false,
+        id: newTurnId(), you: message, answer: note, check, removed, renamed, unmarked, notShown, changed: applied.changed, undone: false, replaced: false, saved: false,
       };
       if (applied.changed) chats.froms.set(turn.id, { from: applied.before, after: applied.after });
       const was = isObject(applied.before) ? applied.before : {};

@@ -120,6 +120,11 @@ _LABELS = {
     "volunteer": "Volunteer work",
     "languages": "Languages",
 }
+# Where a company of the posting must not turn up unsaid: (section, field).
+_FROM_POSTING = (
+    ("certifications", "issuer"), ("awards", "issuer"), ("publications", "venue"), ("projects", "role"),
+    ("volunteer", "role"), ("experience", "title"),
+)
 _DATE_FIELDS = frozenset({"start_date", "end_date", "date", "date_obtained", "expiration"})
 _BASICS_CHECKED = ("name", "email", "phone", "linkedin", "website")
 
@@ -551,6 +556,13 @@ def _shares_a_field(new: dict, old: dict, name_field: str) -> bool:
     return False
 
 
+def capped(texts: list[str], limit: int) -> list[str]:
+    """At most `limit` texts; a longer list ends with how many more there are."""
+    if len(texts) <= limit:
+        return texts
+    return [*texts[: limit - 1], f"and {len(texts) - limit + 1} more"]
+
+
 def _address_key(text: str) -> str:
     """An address as it is compared: no scheme, no `www.`, no closing slash, no case."""
     text = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", text.strip().casefold())
@@ -682,21 +694,47 @@ def _what_nobody_said(
         value = basics_new.get(key)
         if isinstance(value, str) and value != basics_old.get(key) and _alnum(value) not in compact:
             add(f"{key.capitalize()}: {value}")
+    addresses: list[str] = []
     if description.addresses:
         known_addresses = _addresses_in(known_text)
+        for content in others:  # an address that always was there counts whole, however it is written
+            for section, key in description.addresses:
+                value = content.get(section) if isinstance(content, dict) else None
+                for entry in [value] if isinstance(value, dict) else [e for e in value or [] if isinstance(e, dict)]:
+                    if isinstance(entry.get(key), str):
+                        known_addresses.add(_address_key(entry[key]))
         for section, key in description.addresses:
             value = changed.get(section)
             entries = [value] if isinstance(value, dict) else [e for e in value or [] if isinstance(e, dict)]
             for entry in entries:
                 address = entry.get(key)
-                if isinstance(address, str) and _address_key(address) not in known_addresses:
-                    add(f"Address: {address}")
+                text = " ".join(f"Address: {address}".split())[:MAX_CHECK_LENGTH] if isinstance(address, str) else ""
+                if text and _address_key(address) not in known_addresses and text not in addresses:
+                    addresses.append(text)
+    # The posting's company inside an issuer, a venue or a role that nobody said: the posting's words leaked in.
+    if posting_company and f" {posting_company} " not in haystack:
+        for section, key in _FROM_POSTING:
+            for entry in changed.get(section) or []:
+                value = entry.get(key) if isinstance(entry, dict) else None
+                if isinstance(value, str) and f" {posting_company} " in f" {_plain(value)} ":
+                    first = entry.get(_NAME_FIELD[section]) if section != "experience" else entry.get("title")
+                    other = value if section != "experience" else entry.get("company")
+                    add(f"{_LABELS[section]}: " + ", ".join(t for t in (first, other) if t))
+    # A year that stands in no known text: a date that was made up. Years only, so that another way to
+    # write a known date is no alarm.
+    known_years = set(re.findall(r"(?<!\d)\d{4}(?!\d)", known_text))
+    for section, value in changed.items():
+        for entry in value if isinstance(value, list) else []:
+            for key in _DATE_FIELDS:
+                date = entry.get(key) if isinstance(entry, dict) else None
+                if isinstance(date, str) and set(re.findall(r"(?<!\d)\d{4}(?!\d)", date)) - known_years:
+                    add(f"the date {date}")
     shown: list[dict] = []
     for pair in renamed:
         one = {"from": " ".join(pair["from"].split())[:MAX_CHECK_LENGTH], "to": " ".join(pair["to"].split())[:MAX_CHECK_LENGTH]}
         if one not in shown:
             shown.append(one)
-    return found[:MAX_CHECKS], shown[:MAX_RENAMED]
+    return capped([*addresses, *found], MAX_CHECKS), shown[:MAX_RENAMED]
 
 
 def _checked_as_resume(kind: str, old: dict, candidate: dict, new_sections: dict) -> dict:

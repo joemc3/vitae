@@ -32,6 +32,8 @@ export interface Turn {
   changed: boolean;
   /** Taken back: by undo, or because the draft was thrown away. */
   undone: boolean;
+  /** Another text was stored since: the change may or may not be in the page now, it is not known. */
+  replaced: boolean;
   /** Stored by a save. */
   saved: boolean;
 }
@@ -101,7 +103,7 @@ export const turnsForRequest = (chat: Chat) => chat.turns.slice(-MAX_SENT).map((
 /** The newest change's old sections, unless that change was taken back (the draft has them again). */
 export function beforeForRequest(chat: Chat): Record<string, unknown> | null {
   const newest = [...chat.turns].reverse().find((t) => t.changed);
-  return newest && !newest.undone ? chat.before : null;
+  return newest && !newest.undone && !newest.replaced ? chat.before : null;
 }
 
 interface DraftLike {
@@ -122,7 +124,7 @@ export function reconcile(turns: Turn[], draft: DraftLike | undefined, froms: Re
   let changed = false;
   const next = turns.map((t) => {
     const step = froms.get(t.id);
-    if (!t.changed || !step) return t;
+    if (!t.changed || !step || t.replaced) return t;
     const undone = draft.now !== step.after && !draft.undo.includes(step.after);
     if (undone === t.undone) return t;
     changed = true;
@@ -134,25 +136,27 @@ export function reconcile(turns: Turn[], draft: DraftLike | undefined, froms: Re
 /** Whether Undo under this answer is offered: it is the newest step of the draft. */
 export function canUndoTurn(turn: Turn, draft: DraftLike | undefined, froms: ReadonlyMap<string, Step>): boolean {
   const step = froms.get(turn.id);
-  return !!draft && turn.changed && !turn.undone && !!step && draft.now === step.after && draft.undo[draft.undo.length - 1] === step.from;
+  return !!draft && turn.changed && !turn.undone && !turn.replaced && !!step && draft.now === step.after && draft.undo[draft.undo.length - 1] === step.from;
 }
 
 /** The reason a save gives: a change from the conversation, not stored yet, is in it. */
-export const saveReason = (turns: Turn[]): 'chat' | 'edit' => (turns.some((t) => t.changed && !t.undone && !t.saved) ? 'chat' : 'edit');
+export const saveReason = (turns: Turn[]): 'chat' | 'edit' => (turns.some((t) => t.changed && !t.undone && !t.replaced && !t.saved) ? 'chat' : 'edit');
 
 /** The changes that are in the draft now: what a save sends. */
-export const inEffectIds = (turns: Turn[]): Set<string> => new Set(turns.filter((t) => t.changed && !t.undone).map((t) => t.id));
+export const inEffectIds = (turns: Turn[]): Set<string> => new Set(turns.filter((t) => t.changed && !t.undone && !t.replaced).map((t) => t.id));
 
 /** A save stored the draft: a change is saved as it is now, true when it is in what was stored, false when it was undone. */
 export function markSaved(turns: Turn[], inEffect: ReadonlySet<string>): Turn[] {
-  if (!turns.some((t) => t.changed && t.saved !== inEffect.has(t.id))) return turns;
-  return turns.map((t) => (t.changed && t.saved !== inEffect.has(t.id) ? { ...t, saved: inEffect.has(t.id) } : t));
+  const moves = (t: Turn) => t.changed && !t.replaced && t.saved !== inEffect.has(t.id);
+  if (!turns.some(moves)) return turns;
+  return turns.map((t) => (moves(t) ? { ...t, saved: inEffect.has(t.id) } : t));
 }
 
 /** The draft was thrown away (Discard, Load the stored one): a change is there only when it was saved. */
 export function afterThrownAway(turns: Turn[]): Turn[] {
-  if (!turns.some((t) => t.changed && t.undone === t.saved)) return turns;
-  return turns.map((t) => (t.changed && t.undone === t.saved ? { ...t, undone: !t.saved } : t));
+  const moves = (t: Turn) => t.changed && !t.replaced && t.undone === t.saved;
+  if (!turns.some(moves)) return turns;
+  return turns.map((t) => (moves(t) ? { ...t, undone: !t.saved } : t));
 }
 
 /**
@@ -160,7 +164,8 @@ export function afterThrownAway(turns: Turn[]): Turn[] {
  * making): no change here is in the page now. `revision` is the stored text that stands now, when known.
  */
 export function afterReplaced(chat: Chat, revision?: number): Chat {
-  const turns = chat.turns.some((t) => t.changed && !t.undone) ? chat.turns.map((t) => (t.changed && !t.undone ? { ...t, undone: true } : t)) : chat.turns;
+  const live = (t: Turn) => t.changed && !t.undone && !t.replaced;
+  const turns = chat.turns.some(live) ? chat.turns.map((t) => (live(t) ? { ...t, replaced: true } : t)) : chat.turns;
   const same = turns === chat.turns && chat.before === null;
   const numbered = revision !== undefined && chat.turns.length > 0 && chat.revision !== revision;
   if (same && !numbered) return chat;

@@ -58,7 +58,7 @@ The decisions marked **SETTLED** were settled on 2026-12-18 as this plan recomme
 `services/refiner_core.py` is taken out of `profile_refiner.py`: building the tagged message, taking the answer apart, the one retry, the failures. The profile box goes on using it, with its own prompt and its tests unchanged. Two descriptions plug in:
 
 - **resume**: the sections of `content_rules.py`, the answer through `content_rules.normalise`, then checked by `content_rules.check`. `normalise` drops what it does not know without a word, so an entry or a field that says something and would be dropped is sent back first; and what is wrong in the draft itself is not held against the answer. A new position at the company of the posting, of which the person never spoke, is sent back too. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
-- **site** (`services/site_refiner.py`): the profile's ten sections, checked by `content_rules.check_site` with the draft as the base, so that only what the answer changed is checked. In the profile's box a stored section that does not fit the rules ends the request at once; here it must not. Two more lists come with `change`: `unmarked` (what changed, can be seen on the page and has no mark there, so it cannot be tinted: the LinkedIn address, a position's location, the address of a project or a publication) and `not_shown` (what the answer wanted to change and this page does not show: that is left out of `sections`, and said).
+- **site** (`services/site_refiner.py`): the profile's ten sections, checked by `content_rules.check_site` with the draft as the base, so that only what the answer changed is checked. In the profile's box a stored section that does not fit the rules ends the request at once; here it must not. Two more lists come with `change`: `unmarked` (what changed, can be seen on the page and has no mark there, so it cannot be tinted: the LinkedIn address, a position's location, the address of a project or a publication, "Present" coming or going) and `not_shown` (what the answer wanted to change and this page does not show: that is left out of `sections`, and said).
 
 `employer_group` is stripped before and given back after (`employers.stored_groups_from` against the draft). `basics.photo` is never sent.
 
@@ -99,7 +99,7 @@ Leaves `main` with: the same beside a site. Needs C1, E5 and D2; no migration. F
 
 | The row | The source |
 |---|---|
-| no choice of documents | the profile as it is now |
+| no choice of documents | the profile as it is now; also beside an older text made from documents, when the person asked for the whole profile since and that making failed: their last word counts, and the panel says it |
 | a choice, and what was read from the documents (`source_read_at`) | `sites.source`, also when the making then failed and the text is an older one: it never holds more than the person chose last |
 | a choice, and nothing read (a making that failed, or an older text published or put back) | **only the site's last saved text.** Nobody knows from what it was made. The profile is not sent: the person chose documents so that the rest stays away, and a site is public. The panel says so before the first message |
 
@@ -108,7 +108,7 @@ Leaves `main` with: the same beside a site. Needs C1, E5 and D2; no migration. F
 - [x] The site's description and prompt, with what the page shows and does not show per theme and kind (`site_printed`, drawn and compared by a test).
 - [x] An address in an answer becomes a link on a public page: it has to be a web address (a project's too, which `section_rules` does not know), and one that nobody said, or that only the posting has, is named under the answer.
 - [x] One hook for both kinds (`use-page-chat.ts`). While an edit is being published the page can be typed in and a question can be asked; Save waits.
-- [x] A site can be made anew beside an open conversation, which a resume cannot: while an answer is awaited those buttons are off; a making begun elsewhere ends the request; after a new making the turns no longer say that their change is in the page. The conversation remembers the revision it speaks of.
+- [x] A site can be made anew beside an open conversation, which a resume cannot: while an answer is awaited those buttons are off; a making begun elsewhere ends the request; after a new making, or a text saved in another tab, the turns no longer say that their change is in the page (nor that it was undone: it may still be there). The conversation remembers the revision it speaks of.
 - [x] A posting that was deleted: the chat works without it, and the panel says so.
 - [x] The panel stands beside the page from 1440 px of window: with less the page would show its phone layout.
 - [x] Tests and walk as in C1, with a portfolio and a targeted site; after Save and publish the public page shows the change. `make check`, review, pull request. Update `CLAUDE.md`.

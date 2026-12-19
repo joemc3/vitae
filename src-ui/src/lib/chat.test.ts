@@ -5,7 +5,7 @@ import {
 } from './chat';
 
 const turn = (id: string, extra: Partial<Turn> = {}): Turn => ({
-  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, saved: false, ...extra,
+  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, replaced: false, saved: false, ...extra,
 });
 
 describe('the box', () => {
@@ -136,7 +136,8 @@ describe('the revision the turns speak of', () => {
   it('tells the changed turns undone, forgets the old sections and takes the number when the stored text is newer', () => {
     const c = chatAt(1, [turn('a'), turn('b', { changed: false }), turn('c', { undone: true })]);
     const next = tellRevision(c, 2);
-    expect(next.turns.map((t) => t.undone)).toEqual([true, false, true]);
+    expect(next.turns.map((t) => t.replaced)).toEqual([true, false, false]);
+    expect(next.turns.map((t) => t.undone)).toEqual([false, false, true]);
     expect(next.before).toBeNull();
     expect(next.revision).toBe(2);
     // A second look at it changes nothing.
@@ -149,5 +150,23 @@ describe('the revision the turns speak of', () => {
     expect(afterReplaced(emptyChat, 7)).toBe(emptyChat);
     const done = { ...chatAt(7), before: null, turns: [turn('a', { undone: true })] };
     expect(afterReplaced(done, 7)).toBe(done);
+  });
+});
+
+describe('a replaced turn', () => {
+  const replaced = turn('r', { replaced: true });
+  it('is told by afterReplaced and tellRevision, never as undone, and stays out of every count', () => {
+    const c = { ...emptyChat, turns: [turn('a'), turn('b', { undone: true })], before: { x: 1 }, revision: 1 };
+    const next = tellRevision(c, 2);
+    expect(next.turns.map((t) => [t.undone, t.replaced])).toEqual([[false, true], [true, false]]);
+    expect(turnsForRequest(next)[0].undone).toBe(false);
+    expect(inEffectIds([replaced]).size).toBe(0);
+    expect(saveReason([replaced])).toBe('edit');
+    expect(markSaved([replaced], new Set())).toEqual([replaced]);
+    expect(afterThrownAway([replaced])).toEqual([replaced]);
+    expect(beforeForRequest({ ...emptyChat, turns: [replaced], before: { x: 1 } })).toBeNull();
+    const froms = new Map<string, Step>([['r', { from: 1, after: 2 }]]);
+    expect(reconcile([replaced], { now: 9, undo: [] }, froms)).toEqual([replaced]);
+    expect(canUndoTurn(replaced, { now: 2, undo: [1] }, froms)).toBe(false);
   });
 });

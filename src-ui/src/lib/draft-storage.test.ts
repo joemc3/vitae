@@ -96,7 +96,7 @@ describe('draft storage', () => {
 });
 
 describe('conversation storage', () => {
-  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, saved: false });
+  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, replaced: false, saved: false });
   const chat = (n = 1, box = '') => ({ turns: Array.from({ length: n }, (_, i) => turn(`t${i}`)), box, before: { summary: 'x' }, asking: null });
 
   it('keeps a conversation under a prefix of its own, apart from the drafts', () => {
