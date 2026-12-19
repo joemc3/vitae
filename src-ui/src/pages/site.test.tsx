@@ -169,6 +169,8 @@ describe('Site page', () => {
       await settle();
       expect(screen.getByText(/Making this site\. This page opens by itself when it is ready\./)).toBeInTheDocument();
       expect(getContent).not.toHaveBeenCalled();
+      // Visitors still see the page made before.
+      expect(screen.getByRole('link', { name: /Visit/ })).toBeInTheDocument();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100);
       });
@@ -187,7 +189,7 @@ describe('Site page', () => {
     renderAt();
     await settle();
     expect(screen.getByText('The build failed.')).toBeInTheDocument();
-    expect(screen.getByText('This is the text from before the last try. Visitors still see the page made then.')).toBeInTheDocument();
+    expect(screen.getByText('Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one.')).toBeInTheDocument();
     expect(frame()).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Visit/ })).toBeInTheDocument();
     getSite.mockResolvedValue(site({ status: 'queued' }));
@@ -203,7 +205,7 @@ describe('Site page', () => {
     await settle();
     expect(screen.queryByRole('link', { name: /Visit/ })).toBeNull();
     expect(iframe()).toBeNull();
-    expect(screen.queryByText(/before the last try/)).toBeNull();
+    expect(screen.queryByText(/last page that was made/)).toBeNull();
   });
 
   it('a portfolio made before its text was kept says what to do, and Regenerate uses its theme', async () => {
@@ -299,6 +301,14 @@ describe('When something cannot be loaded', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await settle();
     expect(frame()).toBeInTheDocument();
+  });
+
+  it('a text that is refused says why', async () => {
+    getSite.mockResolvedValue(site());
+    viewSite.mockRejectedValueOnce({ response: { status: 422, data: { detail: [{ loc: [], msg: 'The content is too long.' }] } } });
+    renderAt();
+    await settle();
+    expect(screen.getByText('The content is too long.')).toBeInTheDocument();
   });
 
   it('a page that cannot be drawn has the sentence and Try again', async () => {

@@ -113,6 +113,19 @@ describe.each(THEMES)('%s', (theme) => {
       });
     });
 
+    it('has every text of an entry inside the element that says which entry it is', async () => {
+      const root = parse(await draw(theme, kind, true));
+      root.querySelectorAll('[data-edit]').forEach((span) => {
+        const [section, index, field] = (span.getAttribute('data-edit') as string).split('.');
+        if (section === 'basics') return;
+        // A company's heading belongs to the company, which holds its positions.
+        const heading = field === 'company' && span.closest('[data-item]')?.getAttribute('data-item') === section;
+        if (heading) expect(span.closest('[data-company]')?.getAttribute('data-company')?.split(' ')).toContain(index);
+        else expect(span.closest('[data-item]')?.getAttribute('data-item')).toBe(`${section}.${index}`);
+        expect(span.closest(`[data-item="${section}"]`), `${section} has no section`).not.toBeNull();
+      });
+    });
+
     it('has every text of the data that it shows inside a mark', async () => {
       const root = parse(await draw(theme, kind, true));
       root.querySelectorAll('[data-edit]').forEach((span) => (span.textContent = '\u0000'));
@@ -312,7 +325,7 @@ describe('the document', () => {
     expect(quartz).toContain('quartz-theme');
     expect(quartz).toContain('family=Inter:wght@400..700');
     expect(render(dataFor('nonsense', 'portfolio')).out).toContain('onyx-theme');
-    expect(render(dataFor('nonsense', 'portfolio')).out).toContain('JetBrains+Mono');
+    expect(render(dataFor('nonsense', 'portfolio')).out).toContain('family=Inter');
   });
 
   it('fails with the kind and the place of the error, never its words', () => {
@@ -357,6 +370,8 @@ describe('fonts', () => {
       const weights = /weight: \[([^\]]*)\]/.exec(match[2])?.[1].split(',').map((w) => w.trim().replace(/'/g, ''));
       found[variable] = weights ? { family, weights } : { family };
     }
+    // What a public page makes of Onyx's heading: see edit-view/fonts.ts.
+    if (theme === 'onyx' && found.heading.family === 'JetBrains Mono') return { heading: found.body, body: found.body };
     return { heading: found.heading, body: found.body };
   }
 

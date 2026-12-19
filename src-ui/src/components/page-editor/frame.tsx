@@ -386,6 +386,7 @@ export function PageFrame(props: PageFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const cleanup = useRef<(() => void) | null>(null);
   const [height, setHeight] = useState(0);
+  const [attached, setAttached] = useState(false);
   const [refused, setRefused] = useState(false);
 
   const latest = useRef(props);
@@ -826,6 +827,7 @@ export function PageFrame(props: PageFrameProps) {
       observer.observe(root);
     }
     void d.fonts?.ready.then(measureNow);
+    setAttached(true);
 
     // What was asked of the editing before the document was there.
     putPhoto(d, latest.current.photo);
@@ -985,7 +987,8 @@ export function PageFrame(props: PageFrameProps) {
         scrolling="no"
         aria-busy={frozen || props.waiting || undefined}
         className={`block w-full border-0 bg-white transition-opacity${frozen || props.waiting ? ' opacity-70' : ''}`}
-        style={{ height: height || undefined, minHeight: height ? undefined : 400 }}
+        // Until the listeners are on it, a press on a link would open its address in the frame.
+        style={{ height: height || undefined, minHeight: height ? undefined : 400, pointerEvents: attached ? undefined : 'none' }}
       />
     </>
   );

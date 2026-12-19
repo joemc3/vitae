@@ -30,7 +30,9 @@ import { ArrowLeft, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 // The server's own sentence when it gave one, else ours.
 function sentence(err: unknown, fallback: string): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === 'string' && detail ? detail : fallback;
+  // A refused text comes with a list of places, each with its sentence.
+  const first = Array.isArray(detail) ? (detail[0] as { msg?: unknown } | undefined)?.msg : detail;
+  return typeof first === 'string' && first ? first : fallback;
 }
 
 function statusOf(err: unknown): number | undefined {
@@ -117,7 +119,8 @@ function SiteView({ id }: { id: string }) {
   const heading = targeted ? (s.job_posting_title ?? 'Targeted site') : 'Portfolio';
   const edited = content.data?.edited;
   const finished = s.status === 'ready' || s.status === 'failed';
-  const canVisit = s.status === 'ready' || (s.status === 'failed' && !!s.generated_at);
+  // Once made, its page stays public: while it is made again, and when that fails.
+  const canVisit = s.status === 'ready' || !!s.generated_at;
   const textProblem = (content.data ? null : content.error) ?? (view.data ? null : view.error);
   const busy = again.isPending || regenerate.isPending;
 
@@ -215,7 +218,7 @@ function SiteView({ id }: { id: string }) {
             Retry
           </Button>
           {s.has_content && (
-            <p className="text-sm text-muted-foreground">This is the text from before the last try. Visitors still see the page made then.</p>
+            <p className="text-sm text-muted-foreground">Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one.</p>
           )}
         </div>
       )}

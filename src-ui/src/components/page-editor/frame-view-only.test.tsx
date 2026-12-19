@@ -38,6 +38,13 @@ describe('PageFrame that only shows', () => {
     expect(d.getElementById('vitae-editor-style')).toBeNull();
   });
 
+  it('takes no press until its links are stopped', () => {
+    render(<PageFrame html={GOOD} title="Site" />);
+    expect(frame().style.pointerEvents).toBe('none');
+    loaded(frame());
+    expect(frame().style.pointerEvents).toBe('');
+  });
+
   it('takes its height from the document again when the window changes it', async () => {
     render(<PageFrame html={GOOD} title="Site" />);
     const d = loaded(frame());

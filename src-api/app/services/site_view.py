@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 DRAW_SECONDS = 10
 # The server is small: three renderers at a time in one API process, the rest wait their turn.
 AT_ONCE = 3
+# A full page needs about 64 MB; a draft that needs far more ends with the sentence for a failure.
+MEMORY_MB = 256
 
 COULD_NOT_DRAW = "The page could not be drawn. Try again."
 
@@ -65,6 +67,7 @@ async def _run(payload: bytes) -> tuple[int | None, bytes, bytes]:
     try:
         process = await asyncio.create_subprocess_exec(
             "node",
+            f"--max-old-space-size={MEMORY_MB}",
             str(Path(settings.site_view_dir) / "render.mjs"),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -95,21 +98,26 @@ async def draw(
     The log gets the site's id and the renderer's one line (its class and place in the
     code, never a message that could quote the text), nothing else from what it printed.
     """
-    data = transform_profile_for_generator(
-        profile_data=content,
-        theme=site.theme,
-        site_type=site.type,
-        job_posting=job_posting,
-        has_resume=has_resume,
-        photo=PHOTO_STAND_IN if has_photo else None,
-        paths=True,
-    )
-    payload = json.dumps({"data": data, "policy": VIEW_POLICY}).encode()
+    theme, site_type = site.theme, site.type
+
+    def payload() -> bytes:
+        data = transform_profile_for_generator(
+            profile_data=content,
+            theme=theme,
+            site_type=site_type,
+            job_posting=job_posting,
+            has_resume=has_resume,
+            photo=PHOTO_STAND_IN if has_photo else None,
+            paths=True,
+        )
+        return json.dumps({"data": data, "policy": VIEW_POLICY}).encode()
 
     try:
         async with asyncio.timeout(DRAW_SECONDS):
             async with _place():
-                code, stdout, stderr = await _run(payload)
+                # In a thread: a draft of very many entries takes seconds, and every other
+                # request would wait for it.
+                code, stdout, stderr = await _run(await asyncio.to_thread(payload))
     except TimeoutError:
         logger.error(f"Site {site.id}: the page was not drawn within {DRAW_SECONDS} s")
         raise DrawFailed("too long") from None

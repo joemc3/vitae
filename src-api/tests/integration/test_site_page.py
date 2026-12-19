@@ -32,6 +32,7 @@ from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     db_url,
     folders,
     new_person,
+    new_posting,
     new_site,
     session_factory,
     set_model,
@@ -343,6 +344,18 @@ def words_of(html: str) -> set[str]:
     return set(re.findall(r"[a-z]+-[a-z_]+-\d+ Quillon", re.sub(r"<[^>]+>", " ", unescape(text))))
 
 
+def public_fonts(page: Path, root: Path) -> dict[str, str]:
+    """The family each of the two font variables has on a built page: the last rule for one of its classes wins."""
+    html = page.read_text()
+    classes = set(re.search(r'<body><div class="([^"]*)"', html).group(1).split())
+    css = "".join((root / link.lstrip("/")).read_text() for link in re.findall(r'<link rel="stylesheet" href="([^"]+)"', html))
+    found = {}
+    for name, variable, family in re.findall(r'\.(__variable_\w+)\{--font-(heading|body):"?([^",}]+)', css):
+        if name in classes:
+            found[variable] = re.sub(r"^__|_[0-9a-f]{6}$", "", family).replace("_", " ")
+    return found
+
+
 @pytest.mark.parametrize("targeted", [False, True])
 async def test_the_view_of_an_untouched_site_shows_every_text_its_public_page_shows(
     client, session_factory, folders, real_build, real_renderer, monkeypatch, targeted
@@ -368,6 +381,10 @@ async def test_the_view_of_an_untouched_site_shows_every_text_its_public_page_sh
     drawn = await client.post(f"/api/sites/{site['id']}/view", headers=person.headers, json={"content": content})
     assert drawn.status_code == 200
     assert sorted(public - words_of(drawn.json()["html"])) == []
+
+    fonts = public_fonts(folders / "output" / stored.output_path / "index.html", folders / "output")
+    assert set(fonts) == {"heading", "body"}
+    assert dict(re.findall(r"--font-(heading|body):'([^']+)'", drawn.json()["html"])) == fonts
 
 
 async def test_a_script_in_every_text_comes_out_escaped(client, session_factory, folders, real_renderer, monkeypatch):
@@ -415,6 +432,7 @@ async def test_making_a_site_again_keeps_the_address_and_the_old_text_as_a_versi
     first = {"basics": {"name": "Marigold Thistlewood", "title": "Keeper"}}
     second = {"basics": {"name": "Marigold Thistlewood", "title": "Cartographer"}}
     site_id = await tailored_site(client, session_factory, person, monkeypatch, [first, second])
+    await change(session_factory, site_id, build_from="content")  # as a saved change will leave it
     before = await row(session_factory, site_id)
     assert before.tailored is True and before.content["basics"]["title"] == "Keeper"
     app.state.arq_pool.enqueue_job.reset_mock()
@@ -566,7 +584,7 @@ async def test_a_portfolio_keeps_a_version_only_when_its_text_was_saved_by_the_p
     assert (kept.reason, kept.content["basics"]["title"]) == ("again", "Hive Surveyor")
 
 
-async def test_a_build_overtaken_by_a_new_request_stores_nothing(client, session_factory, folders, monkeypatch):
+async def test_a_build_overtaken_by_a_new_request_keeps_what_it_made_public(client, session_factory, folders, monkeypatch):
     person = await new_person(client, PERRIN)
     site_id = await built(client, session_factory, person, monkeypatch)
     await change(session_factory, site_id, content_saved_at=func.now())
@@ -589,9 +607,55 @@ async def test_a_build_overtaken_by_a_new_request_stores_nothing(client, session
         job.cancel()
         await asyncio.gather(job, return_exceptions=True)
 
+    # Its pages are public, so its text is what the app has to show; the job that waits is not touched.
     after = await row(session_factory, site_id)
     assert after.status == "queued"
-    assert (after.content, after.revision, after.content_saved_at) == (
-        before.content, before.revision, before.content_saved_at,
-    )
-    assert await versions(session_factory, site_id) == []
+    assert (after.content["basics"]["title"], after.revision, after.content_saved_at) == ("Wax Chandler", before.revision + 1, None)
+    [kept] = await versions(session_factory, site_id)
+    assert kept.content == before.content
+
+    # And when the job that waited fails, the stored text still is the public one.
+    async def broken(input_path):
+        raise RuntimeError("the build broke")
+
+    monkeypatch.setattr("app.worker.run_generator", broken)
+    await generate_site_job({"session_factory": session_factory}, site_id)
+    failed = await row(session_factory, site_id)
+    assert (failed.status, failed.content["basics"]["title"]) == ("failed", "Wax Chandler")
+
+
+async def test_what_fails_after_the_pages_are_public_leaves_their_text(client, session_factory, folders, monkeypatch):
+    person = await new_person(client, PERRIN)
+    site_id = await built(client, session_factory, person, monkeypatch)
+    changed = {**PERRIN, "basics": {**PERRIN["basics"], "title": "Wax Chandler"}}
+    assert (await client.put("/api/profile", headers=person.headers, json=changed)).status_code == 200
+
+    def broken(*args):
+        raise OSError("no room left")
+
+    monkeypatch.setattr("app.worker.publish_photo", broken)
+    assert (await client.post("/api/sites/portfolio", headers=person.headers, json={"theme": "minimal"})).status_code == 201
+    await generate_site_job({"session_factory": session_factory}, site_id)
+    after = await row(session_factory, site_id)
+    assert (after.status, after.content["basics"]["title"], after.revision) == ("failed", "Wax Chandler", 2)
+
+
+async def test_another_persons_posting_is_never_shown(client, session_factory, folders, monkeypatch):
+    other = await new_person(client, PERRIN)
+    theirs = await new_posting(client, other)
+    person = await new_person(client, PERRIN)
+    site_id = await built(client, session_factory, person, monkeypatch, targeted=True)
+    await change(session_factory, site_id, job_posting_id=uuid.UUID(theirs))
+    seen = {}
+
+    async def draw(content, site, job_posting, has_resume, has_photo):
+        seen["posting"] = job_posting
+        return "<html></html>"
+
+    monkeypatch.setattr("app.services.site_view.draw", draw)
+    one = (await client.get(f"/api/sites/{site_id}", headers=person.headers)).json()
+    [listed] = (await client.get("/api/sites", headers=person.headers)).json()
+    for answer in (one, listed):
+        assert (answer["job_posting_title"], answer["job_posting_company"]) == (None, None)
+    assert (await client.post(f"/api/sites/{site_id}/view", headers=person.headers, json={"content": {}})).status_code == 200
+    assert seen == {"posting": None}

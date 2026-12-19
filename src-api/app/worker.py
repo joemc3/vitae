@@ -248,26 +248,27 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
 
 
 async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at) -> bool:
-    """Mark the site `ready` with its new text, keeping the old text as a version when it cannot be had again.
+    """Store the text that has just become public, keeping the old one as a version when it cannot be had again.
 
-    The old text is kept when the person saved changes to it (`content_saved_at`) or when it was
-    a model's (a tailored site: another build would give another answer). A portfolio nobody
-    edited is only the profile, which has its own versions. False, and nothing stored, when the
-    row is gone or no longer `generating`: it was requested again, and that job's build counts.
+    Called as soon as the pages are in the public folder, whatever the row says by then (asked
+    for again, ended by the API): the stored text is what visitors see, or the app would show
+    one text and say it is another. The status is not touched; `_finish_site` does that. The old
+    text is kept when the person saved changes to it (`content_saved_at`) or when it was a
+    model's (a tailored site: another build would give another answer). A portfolio nobody
+    edited is only the profile, which has its own versions. False when the row is gone.
     """
     site = (
         await session.execute(
             select(Site).where(Site.id == site_id).with_for_update().execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if site is None or site.status != "generating":
+    if site is None:
         await session.rollback()
         return False
     old = site.content
     made_by_a_model = site.type == "targeted" and bool(site.tailored)
     if old is not None and old != content and (site.content_saved_at is not None or made_by_a_model):
         await output_content.keep_version(session, site, old, "again")
-    site.status = "ready"
     site.generated_at = read_at
     site.tailored = tailored
     site.content = content
@@ -398,16 +399,21 @@ async def _generate_site(ctx, run: _SiteRun):
             # Run generator
             await run_generator(input_path)
 
+            # The pages are public now: their text is stored at once, and the old one goes into a
+            # version, in one transaction that holds the row. Never held over the AI call or the
+            # build. What fails after this leaves the text that visitors see.
+            if not await _store_site_content(session, site.id, content, tailored, read_at):
+                logger.info(f"Site {run.site_id} was deleted while it was built; nothing stored")
+                return
+
             await asyncio.to_thread(publish_photo, Path(output_dir), photo_source, published_name)
             if site.type == "portfolio":
                 await publish_general_resume(session, site.user_id)
 
-            # Success: the new text goes in, and the old one into a version, in one transaction
-            # that holds the row. Locked only now, never over the AI call or the build.
-            if await _store_site_content(session, site.id, content, tailored, read_at):
-                logger.info(f"Generated site {run.site_id} at {site.output_path}")
-            else:
-                logger.info(f"Site {run.site_id} was asked for again or deleted while it was built; nothing stored")
+            # Success
+            await _finish_site(session, site.id, "ready")
+            await session.commit()
+            logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
         except Exception as e:
             logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))

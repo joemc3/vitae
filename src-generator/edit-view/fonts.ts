@@ -19,7 +19,11 @@ export interface ThemeFonts {
 
 export const FONTS: Record<string, ThemeFonts> = {
   onyx: {
-    heading: { family: 'JetBrains Mono', fallback: 'monospace' },
+    // The theme asks for JetBrains Mono, but a public page shows Inter: next/font gives Onyx's
+    // body Inter and Quartz's heading Inter one class, so the page with both styles in it sets
+    // Onyx's heading to Inter too. The view shows what visitors see. If that is ever put right
+    // in the themes, this becomes JetBrains Mono (a test of the API compares with a real build).
+    heading: { family: 'Inter', fallback: 'sans-serif' },
     body: { family: 'Inter', fallback: 'sans-serif' },
   },
   coral: {
