@@ -39,16 +39,21 @@ Two dev stacks on one machine need different ports (`DEV_*_PORT` in `.env`) and 
 - After **E1** older resumes can be opened at once, and sites keep their content. A site made before E1 was deployed has to be made once more before it can be opened or edited; the app says so, and its public page stays until then.
 - **E4** changes the Dockerfile; the deploy runs the image check before it pushes.
 
-## Open decisions each stage needs
+## The decisions, settled on 2026-12-18
 
-| Decision | Needed before |
-|---|---|
-| In the page itself, or a form beside it (editing plan, ANSWER 1) | E1 (the marks) |
-| What choosing documents means (documents plan, ANSWER 1) | D1 |
-| Chat: at once with Undo, or a yes each time; how long it is kept (chat plan, ANSWERS 1 and 2) | C1 |
-| Edits on the portfolio: the site only, or the profile (editing plan, ANSWER 2) | E5 |
-| A link already sent keeps its address when the site is edited (editing plan, ANSWER 3) | E5 |
-| A choice of documents for the portfolio too (documents plan, ANSWER 2) | D2 |
+All as the plans recommended; the plans mark each as SETTLED and say what another answer would change.
+
+| Decision | Settled | Built in |
+|---|---|---|
+| In the page itself, or a form beside it | in the page itself | E1 (the marks), E2, E3, E5 |
+| What choosing documents means | only these: what none of them says is left out, and a list names it | D1 |
+| Chat: at once, or a yes each time; how long it is kept | at once with Undo; kept in the browser tab, nothing stored or public until Save | C1 |
+| Edits on the portfolio | stay on the portfolio; the profile keeps its text | E5 |
+| A link already sent | keeps its address when the site is edited; public only after Save and publish | E5 |
+| Documents for the portfolio too | yes | D2 |
+| Regenerate and Make again | ask first, keep the old text as an earlier version, merge nothing | E4, E5 |
+| Migrations 014 and 015 | go through without a dump | E1, D1 |
+| One after another, or side by side | one after another: E1, E2, D1, E3, C1, E4, E5, D2, C2 | |
 
 ## Seeing a real model's answer without a key
 
