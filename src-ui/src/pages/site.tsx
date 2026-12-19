@@ -24,6 +24,12 @@ import { SaveBar, type SiteStatus } from '@/components/page-editor/save-bar';
 import { SiteVersions } from '@/components/page-editor/versions';
 import { formatDate } from '@/lib/format-date';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
+import { NO_MODEL, idsOf } from '@/lib/document-choice';
+import { count } from '@/lib/made-from';
+import { DocumentChoice } from '@/components/document-choice';
+import { LeftOut, MadeFromLine } from '@/components/made-from';
+import { useChoiceCanBeSent, useDropUnusable } from '@/hooks/use-documents';
+import type { ChosenDocument } from '@/types/resume';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -127,6 +133,13 @@ function SiteView({ id }: { id: string }) {
   const retry = useRetrySite();
   const regenerate = useGeneratePortfolio();
   const [asked, setAsked] = useState<Asked>(null);
+  const [checking, setChecking] = useState(false);
+  // What the dialog of Regenerate and Make again makes it from: null is the whole profile. Set when it opens.
+  const [ids, setIds] = useState<string[] | null>(null);
+  const [lastAsked, setLastAsked] = useState<ChosenDocument[] | null>(null);
+  const choosing = asked === 'again' || asked === 'regenerate';
+  const choiceOk = useChoiceCanBeSent(choosing ? ids : null, noModel);
+  const dropUnusable = useDropUnusable();
   const [problem, setProblem] = useState('');
   // What was said about a failed site is over once the site is being made or published.
   const statusBefore = useRef(s?.status);
@@ -172,7 +185,7 @@ function SiteView({ id }: { id: string }) {
   // Once made, its page stays public: while it is made again, and when that fails.
   const canVisit = s.status === 'ready' || !!s.generated_at;
   const textProblem = (stored ? null : content.error) ?? (editor.view ? null : editor.viewError);
-  const busy = again.isPending || regenerate.isPending || retry.isPending;
+  const busy = again.isPending || regenerate.isPending || retry.isPending || checking;
   // What follows a save or a put back of this visit: said in the bar, not on a page that was only opened.
   const visited = editor.saved || putBack;
   const siteStatus: SiteStatus = {
@@ -183,29 +196,48 @@ function SiteView({ id }: { id: string }) {
     show: publishingNow || (visited && (s.status === 'failed' || (s.status === 'ready' && !rowBehind))),
   };
 
-  const start = (what: Exclude<Asked, null>) => {
+  const start = (what: Exclude<Asked, null>, row = s) => {
     setProblem('');
+    // The last choice as the row says it now; a retry has no choice of its own.
+    setLastAsked(row.documents_asked ?? null);
+    setIds(idsOf(row.documents_asked));
     setAsked(what);
   };
   const run = async (what: Exclude<Asked, null>) => {
     setProblem('');
     try {
-      if (what === 'again') await again.mutateAsync(s.id);
+      // What the dialog shows is what is sent; without a dialog it is the whole profile.
+      const sent = asked === what ? ids : null;
+      if (what === 'again') await again.mutateAsync({ id: s.id, document_ids: sent });
       else if (what === 'retry') await retry.mutateAsync(s.id);
-      else await regenerate.mutateAsync({ theme: s.theme });
+      else await regenerate.mutateAsync({ theme: s.theme, document_ids: sent });
       setAsked(null);
     } catch (err) {
       setProblem(sentence(err, 'This could not be done. Nothing was changed.'));
+      if (asked === what && ids) await dropUnusable(setIds);
     }
   };
-  // Regenerating a portfolio is asked about only when it would replace what the person changed.
-  const regenerateNow = () => (!edited && !unsaved ? void run('regenerate') : start('regenerate'));
+  // Regenerating a portfolio is asked about when it would replace what the person changed, and always
+  // when the last choice was documents: what it is made from is shown before it is sent.
+  // Without a dialog nothing shows it, so the row is read again first: another tab may have chosen documents.
+  const regenerateNow = async () => {
+    if (edited || unsaved || s.documents_asked) return start('regenerate');
+    setProblem('');
+    setChecking(true);
+    const now = await site.refetch();
+    setChecking(false);
+    if (now.isError || !now.data) setProblem(sentence(now.error, 'This could not be done. Nothing was changed.'));
+    else if (now.data.documents_asked || now.data.edited) start('regenerate', now.data);
+    else await run('regenerate');
+  };
 
   // The posting is gone: the server retries such a site from its text, which replaces nothing.
   const postingGone = targeted && !s.job_posting_id;
   // A failed site whose saved text never became public: Retry would write the text anew.
   const savedNotPublic = s.status === 'failed' && s.edited && s.build_from === 'profile';
   const retryReplaces = savedNotPublic && !postingGone;
+  // "from your profile" follows the choice: a failed making says which documents it was.
+  const fromWhat = s.documents?.length ? `the ${count(s.documents.length)} you chose` : 'your profile';
 
   // Publishes the stored text as it is: what Save sends when nothing was changed.
   const publishText = async () => {
@@ -258,6 +290,15 @@ function SiteView({ id }: { id: string }) {
                 : 'Changes here are on this site only. Your profile stays as it is.'}
             </p>
           )}
+          <MadeFromLine
+            documents={s.documents}
+            status={s.status}
+            buildFrom={s.build_from}
+            className="text-sm text-muted-foreground"
+          />
+          {!making && !(s.status === 'failed' && s.build_from === 'profile') && s.documents && s.documents.length > 0 && (
+            <LeftOut entries={s.left_out} noun="site" className="text-sm" />
+          )}
           {s.status === 'ready' && s.stale && !targeted && (
             <p className="text-sm text-muted-foreground">{STALE_PORTFOLIO}</p>
           )}
@@ -267,7 +308,7 @@ function SiteView({ id }: { id: string }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {s.status === 'ready' && s.stale && !targeted && s.has_content && (
-            <Button variant="outline" disabled={busy} onClick={regenerateNow}>
+            <Button variant="outline" disabled={busy} onClick={() => void regenerateNow()}>
               <RefreshCw className="mr-2 h-4 w-4" />
               Regenerate
             </Button>
@@ -297,7 +338,7 @@ function SiteView({ id }: { id: string }) {
       {making && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Making this site. This page opens by itself when it is ready.
+          {s.step === 'reading' ? 'Reading your documents.' : 'Making this site.'} This page opens by itself when it is ready.
         </p>
       )}
 
@@ -329,7 +370,7 @@ function SiteView({ id }: { id: string }) {
                 : s.edited && postingGone
                   ? 'This is the text as you last saved it. Visitors may still see an older page. Press Retry to publish it.'
                   : s.edited
-                    ? 'This is the text as you last saved it. Visitors may still see an older page. Publish this text, or press Retry to have it written anew from your profile.'
+                    ? `This is the text as you last saved it. Visitors may still see an older page. Publish this text, or press Retry to have it written anew from ${fromWhat}.`
                     : s.build_from === 'content'
                       ? 'Visitors may still see an older page. Press Retry to publish this text, or change it here and publish it.'
                       : postingGone
@@ -350,7 +391,7 @@ function SiteView({ id }: { id: string }) {
               : 'This site was made before its text was kept. Regenerate it once to open it here.'}
           </p>
           {!postingGone && (
-            <Button disabled={busy} onClick={() => (targeted ? start('again') : regenerateNow())}>
+            <Button disabled={busy} onClick={() => (targeted ? start('again') : void regenerateNow())}>
               <RefreshCw className="mr-2 h-4 w-4" />
               {targeted ? 'Make again' : 'Regenerate'}
             </Button>
@@ -461,21 +502,33 @@ function SiteView({ id }: { id: string }) {
       )}
 
       <Dialog open={asked !== null} onOpenChange={(open) => !open && !busy && setAsked(null)}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{asked === 'again' ? 'Make this site again?' : asked === 'retry' ? 'Try this site again?' : 'Regenerate this site?'}</DialogTitle>
             <DialogDescription>
-              Its text is written anew from your profile as it is now.
+              {asked === 'retry'
+                ? `Its text is written anew from ${fromWhat}${s.documents?.length ? '' : ' as it is now'}.`
+                : choosing && ids !== null
+                  ? 'Its text is written anew from the documents you tick, with your name, your contact details and the corrections in your profile.'
+                  : 'Its text is written anew from your profile as it is now.'}
               {asked === 'again' &&
                 ' The address stays the same, and visitors see the present page until the new one is ready.'}
             </DialogDescription>
           </DialogHeader>
-          {asked === 'again' && noModel && <p className="text-sm">{NO_MODEL_FOR_TARGETED}</p>}
+          {choosing && (
+            <DocumentChoice
+              value={ids}
+              onChange={setIds}
+              unavailable={noModel ? NO_MODEL : undefined}
+              asked={lastAsked}
+            />
+          )}
+          {asked === 'again' && noModel && ids === null && <p className="text-sm">{NO_MODEL_FOR_TARGETED}</p>}
           {unsaved ? (
             <p className="text-sm">{UNSAVED_FIRST}</p>
           ) : edited ? (
             <p className="text-sm">The changes you made on this page are replaced. {KEPT}</p>
-          ) : asked === 'again' && s.tailored ? (
+          ) : choosing && s.tailored ? (
             <p className="text-sm">{KEPT}</p>
           ) : null}
           {problem && (
@@ -487,7 +540,7 @@ function SiteView({ id }: { id: string }) {
             <Button variant="outline" disabled={busy} onClick={() => setAsked(null)}>
               Cancel
             </Button>
-            <Button disabled={busy || unsaved} onClick={() => asked && void run(asked)}>
+            <Button disabled={busy || unsaved || (choosing && !choiceOk)} onClick={() => asked && void run(asked)}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {asked === 'again' ? 'Make again' : asked === 'retry' ? 'Retry' : 'Regenerate'}
             </Button>

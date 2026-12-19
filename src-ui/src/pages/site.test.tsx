@@ -156,7 +156,7 @@ describe('Site page', () => {
     expect(screen.getByText(/Profile updated since last generation/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx' });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -227,7 +227,7 @@ describe('Site page', () => {
     expect(getContent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'aurora' });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'aurora', document_ids: null });
   });
 
   it('a targeted site made before its text was kept says what to do, after a question', async () => {
@@ -240,7 +240,7 @@ describe('Site page', () => {
     expect(makeAgain).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make again' }));
     await settle();
-    expect(makeAgain).toHaveBeenCalledWith('s2');
+    expect(makeAgain).toHaveBeenCalledWith('s2', null);
   });
 });
 
@@ -260,7 +260,7 @@ describe('Make again', () => {
     getSite.mockResolvedValue(targeted({ status: 'queued' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make again' }));
     await settle();
-    expect(makeAgain).toHaveBeenCalledWith('s2');
+    expect(makeAgain).toHaveBeenCalledWith('s2', null);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(/Making this site/)).toBeInTheDocument();
   });

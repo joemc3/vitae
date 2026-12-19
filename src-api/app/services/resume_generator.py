@@ -161,22 +161,14 @@ def _alike(name: str, known: set[str]) -> bool:
     return bool(name) and any(f" {name} " in f" {k} " or f" {k} " in f" {name} " for k in known)
 
 
-def only_from_source(answer: object, source: dict, posting_company: str | None = None) -> tuple[object, int]:
-    """The answer without what a model made up beside the source, and how many things that were.
-
-    For chosen documents only. A section the source has nothing for goes (the summary is
-    always written, and skills may be drawn from what a position says). So does a position or
-    education of which neither name is like one of the source's, and a position at the
-    posting's company that the source does not have, whatever its title. It leans to keeping.
-    """
-    if not isinstance(answer, dict):
-        return answer, 0
-    kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
-    dropped = sum(1 for k in content_rules.RESUME if k in answer and k not in kept and k != "basics" and answer[k])
+def _positions_and_degrees(kept: dict, source: dict, posting_company: str | None, kind: str) -> int:
+    """Take from `kept` the positions and degrees that neither name is like one of the source's, and
+    a position at the posting's company that the source does not have. Returns how many."""
+    dropped = 0
     posting = employers.normalise_company(posting_company)
     for section, place, title in (("experience", "company", "title"), ("education", "institution", "degree")):
         known = [e for e in source.get(section) or [] if isinstance(e, dict)]
-        entries = content_rules.normalise("resume", {section: kept.get(section)}).get(section)
+        entries = content_rules.normalise(kind, {section: kept.get(section)}).get(section)
         if not entries:
             continue  # nothing that can be read: `lost_sections` says so
         places = {employers.normalise_company(e.get(place)) for e in known} - {""}
@@ -189,6 +181,78 @@ def only_from_source(answer: object, source: dict, posting_company: str | None =
                 true.append(entry)
         dropped += len(entries) - len(true)
         kept[section] = true
+    return dropped
+
+
+def only_from_source(
+    answer: object, source: dict, posting_company: str | None = None, kind: str = "resume"
+) -> tuple[object, int]:
+    """The answer without what a model made up beside the source, and how many things that were.
+
+    For chosen documents only. A section the source has nothing for goes (the summary is
+    always written, and skills may be drawn from what a position says). So does a position or
+    education of which neither name is like one of the source's, and a position at the
+    posting's company that the source does not have, whatever its title. It leans to keeping.
+    `kind` "site" is for a site's tailored profile: see `_only_from_site_source`.
+    """
+    if kind == "site":
+        return _only_from_site_source(answer, source, posting_company)
+    if not isinstance(answer, dict):
+        return answer, 0
+    kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
+    dropped = sum(1 for k in content_rules.RESUME if k in answer and k not in kept and k != "basics" and answer[k])
+    dropped += _positions_and_degrees(kept, source, posting_company, "resume")
+    return kept, dropped
+
+
+# The fields that name an entry of a site's other sections: one of them like the source's keeps it.
+_SITE_NAMES = {
+    "certifications": ("name", "issuer"),
+    "projects": ("name",),
+    "publications": ("title", "venue"),
+    "awards": ("title", "issuer"),
+    "volunteer": ("organization", "role"),
+    "languages": ("language",),
+}
+_SITE_CONTACT = ("name", "email", "phone", "location", "linkedin", "website")
+
+
+def _only_from_site_source(answer: object, source: dict, posting_company: str | None) -> tuple[object, int]:
+    """A site's tailored answer held to the source, for a site made from chosen documents.
+
+    A site is public the moment it is built, and the model writes its contact details itself
+    (a resume's come from the profile by code), so more is held than for a resume: a section the
+    source has nothing for goes (the skills and the basics stay); positions and degrees as for a
+    resume; an entry of the other sections none of whose names is like one of the source's goes
+    (one match is enough), and so does a language the source does not have. Name, email, phone,
+    place, LinkedIn and website are the source's, and absent when it has none; the title and the
+    summary are the model's, or the source's when it wrote none.
+    """
+    if not isinstance(answer, dict):
+        return answer, 0
+    kept = {k: v for k, v in answer.items() if k in ("basics", "skills") or source.get(k)}
+    dropped = sum(1 for k in content_rules.SITE if k in answer and k not in kept and k != "basics" and answer[k])
+    dropped += _positions_and_degrees(kept, source, posting_company, "site")
+    for section, fields in _SITE_NAMES.items():
+        known = [e for e in source.get(section) or [] if isinstance(e, dict)]
+        entries = content_rules.normalise("site", {section: kept.get(section)}).get(section)
+        if not entries:
+            continue
+        names = {f: {employers.normalise_text(e.get(f)) for e in known} - {""} for f in fields}
+        true = [e for e in entries if any(_alike(employers.normalise_text(e.get(f)), names[f]) for f in fields)]
+        dropped += len(entries) - len(true)
+        kept[section] = true
+    wrote = content_rules.normalise("site", {"basics": kept.get("basics")}).get("basics") or {}
+    own = source.get("basics") if isinstance(source.get("basics"), dict) else {}
+    basics = {f: own[f] for f in _SITE_CONTACT if isinstance(own.get(f), str) and own[f].strip()}
+    for field in ("title", "summary"):
+        value = wrote.get(field) or own.get(field)
+        if isinstance(value, str) and value.strip():
+            basics[field] = value
+    if basics:
+        kept["basics"] = basics
+    else:
+        kept.pop("basics", None)
     return kept, dropped
 
 

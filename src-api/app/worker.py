@@ -63,7 +63,8 @@ logger = logging.getLogger(__name__)
 # How long a job may run. Each job ends itself at its own limit, so that it can record
 # why: arq cancels a job past `job_timeout` and leaves the row as it was. A site's
 # limit counts the wait for another build of the same site. (`next build` has its own,
-# in app.services.site_generator.)
+# in app.services.site_generator.) Two scope calls, two tailoring calls and a build are 25 minutes;
+# a test holds the sum.
 SITE_SECONDS = 30 * 60
 # Two scope calls (document_scope.SCOPE_TIMEOUT_SECONDS) and three resume calls, one render
 # in between: 16 minutes and a little; a test holds the sum.
@@ -241,6 +242,13 @@ async def generate_site_job(ctx, site_id: str):
             await remove_files_of_deleted_site(ctx["session_factory"], run.site_id, run.output_path)
 
 
+def _site_ending(site: Site) -> str:
+    """What a person can do with a site whose making ended, for the sentences of `document_scope`."""
+    if site.type == "portfolio":
+        return "Regenerate the portfolio"
+    return "Make the site again" if site.content is not None else "Delete this site and make a new one"
+
+
 async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> None:
     """Record how a generation ended, unless the site has been requested again since.
 
@@ -259,8 +267,9 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     for again, ended by the API): the stored text is what visitors see, or the app would show
     one text and say it is another. The status is not touched; `_finish_site` does that. The old
     text is kept when the person saved changes to it (`content_saved_at`) or when it was a
-    model's (a tailored site: another build would give another answer). A portfolio nobody
-    edited is only the profile, which has its own versions. False when the row is gone.
+    model's (another build would give another answer: a tailored site, or a portfolio made from
+    chosen documents). A portfolio nobody edited is only the profile, which has its own versions.
+    False when the row is gone.
 
     Only a job that builds from the profile comes here. A row that says by now that it is built from
     its text has a text waiting to be published (a save, a put back or "Publish this text" came
@@ -280,7 +289,8 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
         await session.rollback()
         return True
     old = site.content
-    made_by_a_model = site.type == "targeted" and bool(site.tailored)
+    # `tailored` says a model wrote the text: a tailored targeted site, or a portfolio made from chosen documents.
+    made_by_a_model = bool(site.tailored)
     if old is not None and old != content and (site.content_saved_at is not None or made_by_a_model):
         await output_content.keep_version(session, site, old, "again")
     site.generated_at = read_at
@@ -352,7 +362,12 @@ async def _generate_site(ctx, run: _SiteRun):
                 photo_path = profile.photo_path
                 await session.commit()
 
-                # For targeted sites, tailor the profile
+                # The choice this job began with: a request that replaces it while the job runs is
+                # a different making, and this one must not publish what the person has just taken out.
+                began_with = copy.deepcopy(site.documents)
+                chosen = began_with is not None
+
+                # A targeted site needs its posting, looked for before any call is paid.
                 if site.type == "targeted":
                     job_posting = None
                     if site.job_posting_id:
@@ -370,21 +385,83 @@ async def _generate_site(ctx, run: _SiteRun):
                         "requirements": job_posting.requirements,
                     }
 
-                    # Tailor with the user's chosen model; with none set up, the
-                    # site is built from the untailored profile.
+                # With a choice the site is made by a model or not at all: never from the whole
+                # profile, which is public at once. Without one, a targeted site is tailored with
+                # the user's chosen model and, with none set up, built from the untailored profile.
+                # A portfolio whose source is there already (a Retry) has nothing left to ask a model.
+                model = None
+                if chosen:
+                    if site.source is None or site.type == "targeted":
+                        model = await resolve_model(session, site.user_id)
+                elif site.type == "targeted":
                     try:
                         model = await resolve_model(session, site.user_id)
                     except NoModelConfigured:
                         model = None
+
+                basis = profile_data
+                if chosen:
+                    if site.source is None:
+                        ending = _site_ending(site)
+                        documents = await document_scope.texts(
+                            session, site.user_id, began_with, gone=document_scope.site_documents_deleted(ending)
+                        )
+                        words = document_scope.site_words(ending, SITE_ANSWER_UNUSABLE)
+                        source = await document_scope.scope(session, site.user_id, model, profile_data, documents, words)
+                        left_out = document_scope.left_out(profile_data, source, documents)
+                        # Kept at once, so that a job run again (a Retry, or arq after a restart) does not
+                        # pay twice. Only while the row is still this making: asked for again, taken
+                        # over or deleted meanwhile, this source would be written into the row of
+                        # another request, and the next job would build from the wrong documents.
+                        kept = await session.execute(
+                            update(Site)
+                            .where(
+                                Site.id == site.id,
+                                Site.status == "generating",
+                                Site.build_from == "profile",
+                                Site.documents == began_with,
+                            )
+                            .values(source=source, source_read_at=read_at, left_out=left_out)
+                            .execution_options(synchronize_session=False)
+                        )
+                        if kept.rowcount == 0:
+                            await session.rollback()
+                            logger.info(f"Site {run.site_id} was asked for again or ended while its documents were read; nothing built")
+                            return
+                        await session.commit()
+                    else:
+                        # What an earlier run of this making kept, with its own date: a profile edit
+                        # made since then leaves a portfolio out of date.
+                        source = copy.deepcopy(site.source)
+                        read_at = site.source_read_at
+                    basis = source
+
+                # For targeted sites, tailor what the site is made from.
+                if site.type == "targeted":
                     tailored = model is not None
                     if model is not None:
+                        # Without a choice, the call is as it always was.
+                        held = {"only": True} if chosen else {}
                         profile_data = await tailor_profile(
-                            profile_data=profile_data,
+                            profile_data=basis,
                             job_posting=job_posting_dict,
                             model=model,
                             user_id=site.user_id,
                             db=session,
+                            **held,
                         )
+                        if chosen:
+                            profile_data, made_up = only_from_source(
+                                profile_data, basis, job_posting_dict["company"], kind="site"
+                            )
+                            if made_up:
+                                logger.warning(
+                                    f"Site {run.site_id}: {made_up} things in the model's answer were not in the source and were left out"
+                                )
+                else:
+                    profile_data = basis
+                    # A model wrote a portfolio's text only from chosen documents.
+                    tailored = True if chosen else None
 
                 # What the site is built from, and what is stored with it: the same, so that what is
                 # shown is what the person can open later. A tailored answer with nothing usable in it
@@ -397,6 +474,17 @@ async def _generate_site(ctx, run: _SiteRun):
                     if lost or not content:
                         logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
                         raise JobError(SITE_ANSWER_UNUSABLE)
+
+                # The last look before anything is public: the person may have asked for another choice
+                # (or none) while the model worked. Same choice, or both none, goes on as it always did.
+                now = (await session.execute(select(Site.documents).where(Site.id == site.id))).first()
+                if now is None:
+                    logger.info(f"Site {run.site_id} was deleted while it was made; nothing built")
+                    return
+                if now[0] != began_with:
+                    await session.rollback()
+                    logger.info(f"Site {run.site_id} was asked for again with another choice; this build is not published")
+                    return
 
             # The link to the general resume, if one is published for the portfolio.
             has_resume = await has_public_resume(session, site.user_id)
@@ -454,7 +542,11 @@ async def _generate_site(ctx, run: _SiteRun):
             logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
         except Exception as e:
-            logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))
+            if isinstance(e, LLMError):
+                # The provider's words may quote the prompt, a document among it: id and kind only.
+                logger.error(f"Failed to generate site {run.site_id}: the AI call failed ({e.kind})")
+            else:
+                logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))
             await session.rollback()
             await _finish_site(session, run.site_id, "failed", error_message=reason_for(e, SITE_FAILED))
             await session.commit()

@@ -116,7 +116,8 @@ export function useSiteVersionTools(id: string) {
 export function useMakeSiteAgain() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.makeSiteAgain(id),
+    mutationFn: ({ id, document_ids }: { id: string; document_ids: string[] | null }) =>
+      api.makeSiteAgain(id, document_ids),
     onSuccess: async (site) => {
       queryClient.removeQueries({ queryKey: siteContentKey(site.id) });
       await showSite(queryClient, site);

@@ -123,9 +123,14 @@ describe('Sites page when the list request after Generate does not answer', () =
 
   it('keeps the new row when the list answer that was already on its way arrives late', async () => {
     let late!: (rows: SiteResponse[]) => void;
-    getSites.mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));
+    getSites.mockResolvedValueOnce([]);
     renderPage();
     await pass(0);
+    // Coming back to the window asks for the list again; that answer is the late one.
+    await pass(31_000);
+    getSites.mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));
+    await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
+    expect(getSites).toHaveBeenCalledTimes(2);
 
     generatePortfolio.mockResolvedValue(site('queued'));
     getSites.mockRejectedValue(new Error('Network Error'));

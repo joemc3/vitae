@@ -7,15 +7,17 @@ import type { SectionKey } from '@/components/profile/form-model';
 export function MadeFromLine({
   documents,
   status,
+  buildFrom,
   className,
 }: {
   documents: ChosenDocument[] | null | undefined;
   status: string;
+  buildFrom?: string;
   className?: string;
 }) {
-  const words = madeFromWords(documents, status);
+  const words = madeFromWords(documents, status, buildFrom);
   if (!words || !documents) return null;
-  const failed = status === 'failed';
+  const failed = words.endsWith('failed.');
   return (
     <p className={`break-words ${className ?? ''}`}>
       {failed ? words.replace(/\.$/, ':') : `${words}:`} {documentNames(documents)}

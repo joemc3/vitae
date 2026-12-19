@@ -16,6 +16,7 @@ from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.user import User
 from app.routers.ai_stream import refine_stream
+from app.routers.document_choice import chosen, require_model
 from app.schemas.refine import OutputRefineRequest
 from app.schemas.resume import (
     GeneralResumeRequest,
@@ -29,7 +30,7 @@ from app.schemas.resume import (
     ResumeViewResponse,
     TargetedResumeRequest,
 )
-from app.services import content_rules, document_scope, output_content, output_refiner, profile_service, resume_service, section_rules
+from app.services import content_rules, output_content, output_refiner, profile_service, resume_service, section_rules
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
@@ -78,14 +79,6 @@ def _to_response(
     )
 
 
-async def _chosen(db: AsyncSession, user_id: uuid.UUID, document_ids: object) -> list[dict] | None:
-    """The documents a request names, or the sentence for a 422."""
-    try:
-        return await document_scope.choose(db, user_id, document_ids)
-    except document_scope.ChoiceRefused as refused:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(refused)) from None
-
-
 def _require_theme(theme: str) -> None:
     if theme not in VALID_THEMES:
         raise HTTPException(
@@ -109,14 +102,6 @@ async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
     return user, profile
 
 
-async def _require_model(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """The check the worker makes, made first: with no model the resume would only fail."""
-    try:
-        await resolve_model(db, user_id)
-    except NoModelConfigured as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
 @router.post("/general", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
 async def generate_general(
     request: GeneralResumeRequest,
@@ -127,8 +112,8 @@ async def generate_general(
     _require_theme(request.theme)
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
-    await _require_model(db, user_id)
-    documents = await _chosen(db, user_id, request.document_ids)
+    await require_model(db, user_id)
+    documents = await chosen(db, user_id, request.document_ids)
 
     resume = await resume_service.create_general_resume(
         db=db,
@@ -166,8 +151,8 @@ async def generate_targeted(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found"
         )
-    await _require_model(db, user_id)
-    documents = await _chosen(db, user_id, request.document_ids)
+    await require_model(db, user_id)
+    documents = await chosen(db, user_id, request.document_ids)
 
     resume = await resume_service.create_targeted_resume(
         db=db,

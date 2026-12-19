@@ -1,6 +1,8 @@
 import { useId, useRef } from 'react';
 import { useDocuments } from '@/hooks/use-documents';
 import { documentProblem } from '@/lib/document-usable';
+import { goneIds, goneSentence } from '@/lib/document-choice';
+import type { ChosenDocument } from '@/types/resume';
 import { formatDate } from '@/lib/format-date';
 import { Button } from '@/components/ui/button';
 
@@ -10,10 +12,12 @@ interface Props {
   onChange: (value: string[] | null) => void;
   /** A sentence: the second choice is then disabled and says why. */
   unavailable?: string;
+  /** The last choice (names for documents that have been deleted since). */
+  asked?: ChosenDocument[] | null;
 }
 
 /** The "Made from" line of a dialog: the whole profile, or only documents that are ticked. */
-export function DocumentChoice({ value, onChange, unavailable }: Props) {
+export function DocumentChoice({ value, onChange, unavailable, asked }: Props) {
   const name = useId();
   const docs = useDocuments();
   // Ticks are kept while "My whole profile" is chosen, so that going back finds them.
@@ -24,7 +28,9 @@ export function DocumentChoice({ value, onChange, unavailable }: Props) {
   const list = docs.data
     ? [...docs.data].sort((a, b) => b.created_at.localeCompare(a.created_at))
     : undefined;
-  const none = !!list && list.length === 0;
+  // Ticked, but not in the list any more: shown as rows of their own, above the others.
+  const gone = goneIds(value, list);
+  const none = !!list && list.length === 0 && gone.length === 0;
   const secondOff = !!unavailable || none;
 
   const toggle = (id: string) => {
@@ -77,8 +83,26 @@ export function DocumentChoice({ value, onChange, unavailable }: Props) {
               </Button>
             </div>
           )}
-          {list && list.length > 0 && (
+          {list && (list.length > 0 || gone.length > 0) && (
             <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2">
+              {gone.map((id) => (
+                <li key={id}>
+                  <label className="flex items-start gap-2 text-sm text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked
+                      onChange={() => toggle(id)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-words">
+                        {asked?.find((d) => d.id === id)?.name ?? 'A document'}
+                      </span>
+                      <span className="block text-xs">has been deleted</span>
+                    </span>
+                  </label>
+                </li>
+              ))}
               {list.map((d) => {
                 const problem = documentProblem(d);
                 const ticked = !!value?.includes(d.id);
@@ -109,6 +133,11 @@ export function DocumentChoice({ value, onChange, unavailable }: Props) {
                 );
               })}
             </ul>
+          )}
+          {gone.length > 0 && (
+            <p role="alert" className="text-sm text-destructive">
+              {goneSentence(gone.length)}
+            </p>
           )}
           <p className="text-xs text-muted-foreground">
             Uses only what these documents say. Your name and contact details, and corrections you

@@ -14,7 +14,9 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.site import Site
 from app.models.user import User
+from app.routers.document_choice import chosen, require_model
 from app.schemas.sites import (
+    AgainRequest,
     PortfolioGenerateRequest,
     SiteContentResponse,
     SitePutBackRequest,
@@ -69,6 +71,7 @@ def _to_response(site, stale: bool = False, posting: tuple[str, str] | None = No
         revision=site.revision,
         edited=site.content_saved_at is not None,
         build_from=site.build_from,
+        **site_service.choice_fields(site),
     )
 
 
@@ -112,6 +115,14 @@ async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
     return user, profile
 
 
+async def _choice(db: AsyncSession, user_id: uuid.UUID, document_ids: object) -> list[dict] | None:
+    """The documents a request chose. A model is needed only for a choice: a site without one needs
+    none to be made (a targeted site then is built from the whole profile)."""
+    if document_ids is not None:
+        await require_model(db, user_id)
+    return await chosen(db, user_id, document_ids)
+
+
 @router.post("/portfolio", response_model=SiteResponse, status_code=status.HTTP_201_CREATED)
 async def generate_portfolio(
     request: PortfolioGenerateRequest,
@@ -122,6 +133,14 @@ async def generate_portfolio(
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
 
+    # What makes the request impossible comes first, then the model, then the documents: nothing
+    # is written until all have passed.
+    try:
+        await site_service.check_address(db, user_id, user.username, portfolio=True)
+    except site_service.AddressTaken as taken:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
+    documents = await _choice(db, user_id, request.document_ids)
+
     try:
         site = await site_service.create_portfolio_site(
             db=db,
@@ -129,6 +148,7 @@ async def generate_portfolio(
             profile_id=profile.id,
             username=user.username,
             theme=request.theme,
+            documents=documents,
         )
     except site_service.AddressTaken as taken:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
@@ -154,6 +174,11 @@ async def generate_targeted(
     )
     if result.first() is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found")
+    try:
+        await site_service.check_address(db, user_id, user.username, portfolio=False)
+    except site_service.AddressTaken as taken:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
+    documents = await _choice(db, user_id, request.document_ids)
 
     try:
         site = await site_service.create_targeted_site(
@@ -163,6 +188,7 @@ async def generate_targeted(
             job_posting_id=request.job_posting_id,
             username=user.username,
             theme=request.theme,
+            documents=documents,
         )
     except site_service.AddressTaken as taken:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
@@ -414,6 +440,7 @@ async def view_site_draft(
 async def make_site_again(
     site_id: uuid.UUID,
     req: Request,
+    request: AgainRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
@@ -425,6 +452,13 @@ async def make_site_again(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
     if site.type != "targeted":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ONLY_TARGETED_AGAIN)
+    # What is impossible anyway is said before the model and the documents are looked at (the
+    # UPDATE below says it again for a request that lost a race).
+    if site.status in ("queued", "generating"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=BEING_MADE_ALREADY)
+    if site.job_posting_id is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=POSTING_GONE)
+    documents = await _choice(db, user_id, request.document_ids if request is not None else None)
     # One conditional UPDATE, so that two quick presses queue one job. A deleted posting
     # empties job_posting_id: the build would have nothing to tailor to.
     moved = await db.execute(
@@ -435,7 +469,7 @@ async def make_site_again(
             Site.status.in_(("ready", "failed")),
             Site.job_posting_id.is_not(None),
         )
-        .values(status="queued", error_message=None, build_from="profile")
+        .values(status="queued", error_message=None, build_from="profile", **site_service.choice_values(documents))
     )
     await db.commit()
     try:
@@ -460,6 +494,12 @@ async def retry_site(
 ):
     """Run a failed site again, portfolio or targeted."""
     user_id = uuid.UUID(current_user["id"])
+    # A build from the profile cannot be done for a targeted site whose posting is gone: the
+    # text it has is published instead. Any other site is built as it was asked for.
+    to_content = (Site.type == "targeted") & Site.job_posting_id.is_(None) & Site.content.is_not(null())
+    # When it turns from the profile to its text, the row stops speaking of the documents the
+    # text was not made from (`documents` stays as the last choice asked for).
+    forgets = (Site.build_from == "profile") & to_content
     # One conditional UPDATE, so that two quick clicks queue one job.
     moved = await db.execute(
         update(Site)
@@ -467,15 +507,10 @@ async def retry_site(
         .values(
             status="queued",
             error_message=None,
-            # A build from the profile cannot be done for a targeted site whose posting is gone:
-            # the text it has is published instead. Any other site is built as it was asked for.
-            build_from=case(
-                (
-                    (Site.type == "targeted") & Site.job_posting_id.is_(None) & Site.content.is_not(null()),
-                    "content",
-                ),
-                else_=Site.build_from,
-            ),
+            build_from=case((to_content, "content"), else_=Site.build_from),
+            source=case((forgets, null()), else_=Site.source),
+            source_read_at=case((forgets, null()), else_=Site.source_read_at),
+            left_out=case((forgets, null()), else_=Site.left_out),
         )
     )
     await db.commit()

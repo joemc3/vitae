@@ -1,5 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import {
   useResumesPolling,
   useGenerateGeneralResume,
@@ -9,7 +8,8 @@ import {
 import { useJobPostings } from '@/hooks/use-job-postings';
 import { useApiKeyStatuses } from '@/hooks/use-settings';
 import { DocumentChoice } from '@/components/document-choice';
-import { documentProblem } from '@/lib/document-usable';
+import { NO_MODEL } from '@/lib/document-choice';
+import { useDropUnusable } from '@/hooks/use-documents';
 import { madeFromWords, documentNames } from '@/lib/made-from';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -48,7 +48,7 @@ import {
   Eye,
   Loader2,
 } from 'lucide-react';
-import { downloadResume, getDocuments } from '@/services/api';
+import { downloadResume } from '@/services/api';
 import { formatDate } from '@/lib/format-date';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { useDrafts } from '@/contexts/drafts-context';
@@ -67,8 +67,6 @@ const THEMES = [
 ];
 
 const PAGE_OPTIONS = [1, 2, 3, 4];
-
-const NO_MODEL = 'No AI model is set up. Add a key and choose a model in Settings.';
 
 // The server's own sentence; anything else (a list of problems, an object) never reaches the screen.
 function refusal(err: unknown): string {
@@ -130,27 +128,11 @@ export default function ResumesPage() {
   // null: the whole profile. Each opening of a dialog starts with it.
   const [generalIds, setGeneralIds] = useState<string[] | null>(null);
   const [targetedIds, setTargetedIds] = useState<string[] | null>(null);
-  const queryClient = useQueryClient();
   // Only a loaded answer that says none is a reason to grey the choice.
   const { data: apiKeyStatuses } = useApiKeyStatuses();
   const noModel = !!apiKeyStatuses && !apiKeyStatuses.some((x) => x.is_set && x.selected_model);
 
-  // After a refusal the list is read again and what is gone or cannot be used is unticked, so that
-  // what stays ticked is what Generate would send.
-  // The ticks are those of that moment: the dialog may have been closed and opened again.
-  const dropUnusable = async (set: Dispatch<SetStateAction<string[] | null>>) => {
-    try {
-      const list = await queryClient.fetchQuery({
-        queryKey: ['documents'],
-        queryFn: () => getDocuments(),
-        staleTime: 0,
-      });
-      const usable = new Set(list.filter((d) => !documentProblem(d)).map((d) => d.id));
-      set((now) => now && now.filter((id) => usable.has(id)));
-    } catch {
-      // The list could not be read: the ticks stay and the sentence stands.
-    }
-  };
+  const dropUnusable = useDropUnusable();
 
   const handleGenerateGeneral = async () => {
     setGenError('');
