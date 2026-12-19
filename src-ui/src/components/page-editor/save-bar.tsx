@@ -17,6 +17,8 @@ export interface PdfStatus {
 }
 
 export interface SaveBarProps {
+  /** Whether an input method is in the middle of a word in the page. */
+  composing?: { current: boolean };
   /** Typed text, or a save nobody answered. */
   unsaved: boolean;
   saving: boolean;
@@ -52,8 +54,11 @@ function pdfSentence(pdf: PdfStatus): string {
 }
 
 // A button that cannot act now keeps the focus (aria-disabled), and a press does not take the cursor out of the page.
-const keep = (e: { preventDefault: () => void }) => e.preventDefault();
-function soft(off: boolean) {
+// In the middle of a word of an input method the press does take it: that ends the word, and it is kept.
+function soft(off: boolean, composing?: { current: boolean }) {
+  const keep = (e: { preventDefault: () => void }) => {
+    if (!composing?.current) e.preventDefault();
+  };
   return {
     'aria-disabled': off || undefined,
     onPointerDown: keep,
@@ -79,21 +84,21 @@ export function SaveBar(p: SaveBarProps) {
         {!p.unsaved && <span className="mr-auto" />}
         {/* Not `disabled`: a disabled button drops the focus (after Save by keyboard it fell to nowhere),
             and a press with the pointer must not take the cursor out of the page. */}
-        <Button variant="outline" size="sm" aria-label="Undo" title="Undo" {...soft(!p.canUndo)}
+        <Button variant="outline" size="sm" aria-label="Undo" title="Undo" {...soft(!p.canUndo, p.composing)}
           onClick={() => p.canUndo && p.onUndo()}>
           <Undo2 className="h-4 w-4 sm:mr-1" />
           <span className="hidden sm:inline">Undo</span>
         </Button>
-        <Button variant="outline" size="sm" aria-label="Redo" title="Redo" {...soft(!p.canRedo)}
+        <Button variant="outline" size="sm" aria-label="Redo" title="Redo" {...soft(!p.canRedo, p.composing)}
           onClick={() => p.canRedo && p.onRedo()}>
           <Redo2 className="h-4 w-4 sm:mr-1" />
           <span className="hidden sm:inline">Redo</span>
         </Button>
-        <Button variant="outline" size="sm" {...soft(!p.unsaved || p.saving)}
+        <Button variant="outline" size="sm" {...soft(!p.unsaved || p.saving, p.composing)}
           onClick={() => p.unsaved && !p.saving && setAsking('discard')}>
           Discard
         </Button>
-        <Button size="sm" {...soft(!p.unsaved || p.saving || p.conflict)}
+        <Button size="sm" {...soft(!p.unsaved || p.saving || p.conflict, p.composing)}
           onClick={() => p.unsaved && !p.saving && !p.conflict && p.onSave()}>
           {p.saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {p.publish ? 'Save and publish' : 'Save'}

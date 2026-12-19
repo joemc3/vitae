@@ -77,6 +77,15 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   // Texts typed while holding: they are "changed" when left, though the cursor came in with them.
   const heldTexts = useRef(new Set<string>());
   const cursorPaths = useRef<string[]>([]);
+  /** What the page shown says while a new one is awaited: the content as it was when the waiting began. */
+  const shownWhile = useRef<unknown>(undefined);
+  /** Contents after which nothing is left to settle: undo back to one of them is no change of a name. */
+  const settledContents = useRef(new WeakSet<object>()).current;
+  const isSettled = (c: unknown) => !!c && typeof c === 'object' && settledContents.has(c);
+  const nowSettled = (c: unknown) => {
+    if (c && typeof c === 'object') settledContents.add(c);
+  };
+  const composing = useRef(false);
   const lastPath = useRef<string | null>(null);
   const [at, setAt] = useState<string | null>(null);
   const [inStrip, setInStrip] = useState(false);
@@ -172,9 +181,11 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       cursorPaths.current = paths && paths.length ? paths : [path];
       lastPath.current = path;
       opLeft.current = null;
+      if (!heldTexts.current.has(path)) nowSettled(current());
       setAt(path);
     },
-    [enter]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enter, current]
   );
 
   const onLeave = useCallback(
@@ -185,7 +196,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         drafts.edit(key, null, endStep);
         return;
       }
-      const did = changed || heldTexts.current.delete(path);
+      const was = heldTexts.current.delete(path);
+      const did = changed || was;
       drafts.edit(key, null, (st) => {
         const ended = endStep(st);
         return did ? settle(ended, paths && paths.length ? paths : [path]) : ended;
@@ -254,8 +266,9 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       const before = drafts.get(key)?.now;
       const s = drafts.edit(key, null, fn);
       if (!s) return;
-      // What was typed while holding is part of what the step undoes: nothing is left to settle.
+      // What was typed while holding is part of what the step undoes.
       heldTexts.current.clear();
+      const unsettled = !isSettled(s.now);
       if (before !== undefined && (!sameStructure(shape, before, s.now) || !onlyOneText(before, s.now))) {
         // The indexes of the page shown no longer fit: wait for the new one, typing into the draft.
         // An operation remembers the cursor before it and the target after it; else the same text, or the nearest.
@@ -268,10 +281,13 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         }
         opLeft.current = cursor.current?.path ?? opLeft.current;
         cursor.current = null;
+        if (!holdRef.current) shownWhile.current = before;
         beginHold(t);
       } else if (cursor.current) {
         // The cursor's text as it now stands is what it came in with: the record is made anew.
         const p = cursor.current.path;
+        // Half of a typed name is still a typed name: it is settled when it is left.
+        if (unsettled) heldTexts.current.add(p);
         setFocusPath((f) => ({ path: p, at: getCaret.current?.() ?? 'end', n: (f?.n ?? 0) + 1 }));
       }
       ask(s.now);
@@ -304,7 +320,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   const operate = (fn: (s: DraftState) => OpResult): boolean => atOnce(() => operation(fn));
 
-  const operation = (fn: (s: DraftState) => OpResult): boolean => {
+
+  const operation = (fn: (s: DraftState) => OpResult, waiting = false): boolean => {
     if (holdRef.current) return false;
     leaveCursor();
     // What was typed while holding is left too.
@@ -329,6 +346,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     }
     if (from && typeof from.now === 'object' && from.now) cursorBefore.set(from.now, cursorWas);
     if (typeof next.now === 'object' && next.now) cursorAfter.set(next.now, focus);
+    nowSettled(next.now);
+    if (!waiting) shownWhile.current = from?.now;
     beginHold(focus);
     ask(next.now);
     return true;
@@ -384,7 +403,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   // An operation of the held typing (Enter, Backspace in an empty line): the draft changes structure again.
   const operateHeld = (fn: (s: DraftState) => OpResult) => {
     holdRef.current = false;
-    if (!operate(fn)) holdRef.current = true;
+    if (!operation(fn, true)) holdRef.current = true;
   };
 
   // Typing, deleting and Enter while the page shown is not the draft's: into the draft, at the target.
@@ -454,7 +473,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const onHeldPress = (path: string, at: number | 'end'): boolean =>
     atOnce(() => {
       const now = current();
-      const shown = viewRef.current?.content;
+      const shown = shownWhile.current;
       if (!holdRef.current || now === undefined || shown === undefined) return false;
       const place = placeOf(shape, shown, now, path);
       if (!place) return false;
@@ -553,9 +572,31 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   );
 
   // `instead`: the draft is saved over what is stored now (the stored one stays as an earlier version).
+  // Save with the cursor still in a text: what follows from a typed name belongs to what is saved.
+  const settleNow = () => {
+    const c = cursor.current;
+    const t = target.current;
+    const s = drafts.get(key);
+    if (!s) return;
+    let path: string | null = null;
+    let paths: string[] = [];
+    if (holdRef.current && t) {
+      if (heldTexts.current.has(t.path)) [path, paths] = [t.path, t.paths ?? [t.path]];
+    } else if (c && ((getText(s.now, c.path) ?? '') !== c.original || heldTexts.current.has(c.path))) {
+      [path, paths] = [c.path, cursorPaths.current.length ? cursorPaths.current : [c.path]];
+    }
+    if (!path) return;
+    const before = s.now;
+    const next = drafts.edit(key, null, (st) => settle(endStep(st), paths));
+    nowSettled(next?.now);
+    // The page is asked for now, and shown when the cursor leaves.
+    if (next && next.now !== before && shape.redraw(path.split('.'))) ask(next.now);
+  };
+
   const save = useCallback(
     async (instead = false) => {
       if (savingRef.current || !drafts.get(key)) return;
+      settleNow();
       savingRef.current = true;
       setSaving(true);
       clearSaying();
@@ -680,6 +721,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     ops,
     onSplit, onRemoveLine, onMove, onAdd, onHeld, onHeldPress, onDrawn,
     getCaret,
+    composing,
     setInStrip,
     returnToText,
     locked: !!view && (draft ? !sameStructure(shape, view.content, draft.now) : !!server && !same(view.content, server.content)),

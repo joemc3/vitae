@@ -14,6 +14,8 @@ export interface ToolbarOps {
 }
 
 export interface ToolbarProps {
+  /** Whether an input method is in the middle of a word in the page. */
+  composing?: { current: boolean };
   shape: Shape;
   /** The draft. */
   content: unknown;
@@ -36,8 +38,6 @@ export interface ToolbarProps {
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-// A click with the pointer must not take the focus out of the page.
-const keep = (e: { preventDefault: () => void }) => e.preventDefault();
 
 interface BtnProps {
   label: string;
@@ -71,8 +71,6 @@ function Btn({ label, tip, icon, text, disabled, busy, danger, item, onClick, on
       title={tip ?? label}
       disabled={disabled}
       aria-disabled={busy || undefined}
-      onPointerDown={keep}
-      onMouseDown={keep}
       onClick={() => {
         if (!busy) onClick();
       }}
@@ -142,6 +140,12 @@ export function Toolbar(p: ToolbarProps) {
   const lineWord = lineKind ? cap(section?.fields?.[lineKind.field]?.item ?? 'line') : '';
   const entryWord = section?.item ?? 'Entry';
 
+  // A press on a button must not take the focus out of the page. In the middle of a word of an input
+  // method it does: that ends the word, and it is kept.
+  const keep = (e: { preventDefault: () => void; target: EventTarget }) => {
+    if (!p.composing?.current && (e.target as Element).closest?.('button')) e.preventDefault();
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (p.holding && p.onHeld && !e.ctrlKey && !e.metaKey) {
       // What is typed while the new page is on its way goes into the draft. The button was
@@ -187,6 +191,8 @@ export function Toolbar(p: ToolbarProps) {
   return (
     <div
       ref={p.rootRef}
+      onPointerDown={keep}
+      onMouseDown={keep}
       role="toolbar"
       aria-label="Edit the page"
       data-testid="page-toolbar"
@@ -269,8 +275,6 @@ export function Toolbar(p: ToolbarProps) {
                       type="button"
                       role="menuitem"
                       aria-disabled={dis || undefined}
-                      onPointerDown={keep}
-                      onMouseDown={keep}
                       onClick={() => {
                         if (dis) return;
                         setMenu(null);

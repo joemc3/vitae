@@ -61,6 +61,8 @@ export interface PageFrameProps {
   onMove?: (path: string, dir: -1 | 1, caret?: number | 'end') => void;
   /** Filled in by the frame: where the caret is in the text that has it. */
   getCaret?: { current: (() => number | null) | null };
+  /** Filled in by the frame: whether an input method is in the middle of a word. */
+  composingRef?: { current: boolean };
   /** Alt+F10: to the strip above the page. */
   onToolbar?: () => void;
   /** A place with nothing in it was asked to be filled (`data-add`). */
@@ -674,18 +676,19 @@ export function PageFrame(props: PageFrameProps) {
 
     on<Event>('compositionstart', () => {
       composing.current = true;
+      if (latest.current.composingRef) latest.current.composingRef.current = true;
       composeHeld.current = !!latest.current.holding;
     });
     on<CompositionEvent>('compositionend', (e) => {
       composing.current = false;
+      if (latest.current.composingRef) latest.current.composingRef.current = false;
       const el = editOf(e.target);
       const given = composeHeld.current;
       composeHeld.current = false;
       if (given && el && editing()) {
         // What was composed goes to the draft at the cursor's place; the page shows what it showed.
         if (e.data) latest.current.onHeld?.({ kind: 'insert', text: plain(e.data) });
-        const dr = latest.current.draft;
-        el.textContent = dr ? getText(dr.content, pathOf(el)) ?? '' : '';
+        el.textContent = getText(lastContent.current, pathOf(el)) ?? '';
         setEmpty(el);
       }
       if (pending.current !== null) {
@@ -705,9 +708,11 @@ export function PageFrame(props: PageFrameProps) {
 
     // What was asked of the editing before the document was there.
     mark(d, editing(), latest.current.draft?.shape, plaintext.current, adding());
-    const { draft: dr, drawnFor } = latest.current;
-    if (dr && drawnFor !== undefined) syncTexts(d, drawnFor, dr.content);
-    lastContent.current = dr?.content;
+    const { draft: dr, drawnFor, holding } = latest.current;
+    if (!holding) {
+      if (dr && drawnFor !== undefined) syncTexts(d, drawnFor, dr.content);
+      lastContent.current = dr?.content;
+    }
     if (pending.current !== null && !composing.current) {
       const next = pending.current;
       pending.current = null;
@@ -759,10 +764,13 @@ export function PageFrame(props: PageFrameProps) {
     const d = doc.current;
     if (!d || !d.body) return;
     mark(d, canEdit, shape, plaintext.current, adds);
+    // While the new view is awaited the page stays as it was: its indexes are not the draft's, and what
+    // a press is meant for is read from what the page shows.
+    if (props.holding) return;
     if (draft && lastContent.current !== content) syncTexts(d, lastContent.current, content);
     lastContent.current = content;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content, shape, canEdit, adds]);
+  }, [content, shape, canEdit, adds, props.holding]);
 
   // An operation began: the old record of the cursor's text is forgotten (the text may be another one by now).
   useLayoutEffect(() => {

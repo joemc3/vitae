@@ -178,8 +178,8 @@ describe('placeholder names', () => {
   it('know the names the server knows, with case, dots and spaces ignored', async () => {
     const { isPlaceholder, PLACEHOLDER_NAMES } = await import('./experience-rules');
     expect(PLACEHOLDER_NAMES).toContain('confidential');
-    for (const n of ['Confidential', ' CONFIDENTIAL ', 'N/A', 'n.a.', 'TBD', 'Not  specified']) expect(isPlaceholder(n), n).toBe(true);
-    for (const n of ['Acme', '', undefined, 'Confidential Ltd']) expect(isPlaceholder(n), String(n)).toBe(false);
+    for (const n of ['Confidential', ' CONFIDENTIAL ', 'N/A', 'n.a.', 'TBD', 'Not  specified', 'Confidential Ltd', 'Confidential Company']) expect(isPlaceholder(n), n).toBe(true);
+    for (const n of ['Acme', '', undefined, 'Confidential Partners']) expect(isPlaceholder(n), String(n)).toBe(false);
   });
 
   it('never join: a position renamed "Confidential" takes no group from another one', () => {
@@ -187,5 +187,30 @@ describe('placeholder names', () => {
     const r = settledExperience(c, ['experience.0.company']) as { experience: Pos[] };
     expect(r.experience[0].employer_group).toBeUndefined();
     expect(r.experience[1].employer_group).toBe('g');
+  });
+});
+
+describe('what a save keeps of positions with only a company name', () => {
+  it('never takes away a name that no other position of the group says', async () => {
+    const { withoutBare } = await import('./experience-rules');
+    const lead = { company: 'Acme', title: 'Lead', employer_group: 'g' };
+    const other = { company: 'Beta Labs', employer_group: 'g' };
+    expect(withoutBare([lead, other])).toEqual([lead, other]);
+    const nameless = { title: 'Lead', employer_group: 'g' };
+    const name = { company: 'Acme', employer_group: 'g' };
+    expect(withoutBare([name, nameless])).toEqual([name, nameless]);
+    expect(withoutBare([name, lead, { ...name, company: 'Acme Inc.' }])).toEqual([lead]);
+    expect(withoutBare([name, { ...name }])).toEqual([name]);
+  });
+});
+
+describe('names are compared as the server compares them', () => {
+  it('for the key itself', async () => {
+    const { nameKey } = await import('./experience-rules');
+    expect(nameKey('The Acme Co., Ltd.')).toBe('acme');
+    expect(nameKey('Café Ünal')).toBe(nameKey('cafe unal'));
+    expect(nameKey('Smith & Sons')).toBe(nameKey('Smith and Sons'));
+    expect(new Set(['C', 'C++', 'C#'].map(nameKey)).size).toBe(3);
+    expect(nameKey(undefined)).toBe('');
   });
 });

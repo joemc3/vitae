@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass
 
 from app.services import section_rules
-from app.services.employers import _PRESENT_WORDS, GROUP_FIELD, MAX_GROUP_LENGTH
+from app.services.employers import _PRESENT_WORDS, GROUP_FIELD, MAX_GROUP_LENGTH, normalise_company
 
 MAX_BYTES = 300_000
 # A page can only show so many; a request that is wrong everywhere is not answered in full.
@@ -433,23 +433,23 @@ _NO_OWN_TEXT = frozenset({"company", GROUP_FIELD, "current"})
 def _without_empty_positions(entries: list[dict]) -> list[dict]:
     """A position that says nothing of its own goes: "add at this company" left unfilled.
 
-    Only `company`, `employer_group` and `current` in it, and its group shared with another entry of
-    the list. When every entry of a group is like that, the first stays. One alone in its group, or
-    with none, stays.
+    Only `company`, `employer_group` and `current` in it, and another entry of its group that
+    stays has the same company name, so no name that is printed is lost. When all of them are
+    like that, the first stays. One alone in its group, or with none, stays.
     """
-    members: dict[str, list[int]] = {}
-    for i, entry in enumerate(entries):
-        if entry.get(GROUP_FIELD):
-            members.setdefault(entry[GROUP_FIELD], []).append(i)
-    drop: set[int] = set()
-    for indexes in members.values():
-        if len(indexes) < 2:
-            continue
-        empty = [i for i in indexes if set(entries[i]) <= _NO_OWN_TEXT]
-        if len(empty) == len(indexes):
-            empty = empty[1:]
-        drop.update(empty)
-    return [e for i, e in enumerate(entries) if i not in drop]
+
+    def said(entry: dict) -> tuple:
+        return entry.get(GROUP_FIELD), normalise_company(entry.get("company"))
+
+    empty = [bool(entry.get(GROUP_FIELD)) and set(entry) <= _NO_OWN_TEXT for entry in entries]
+    return [
+        entry
+        for i, entry in enumerate(entries)
+        if not empty[i]
+        or not any(
+            j != i and said(other) == said(entry) and (not empty[j] or j < i) for j, other in enumerate(entries)
+        )
+    ]
 
 
 def check(kind: str, content: object) -> dict:

@@ -552,3 +552,98 @@ describe('a view that comes late', () => {
     expect(doc.querySelectorAll('[data-edit^="experience.0.bullets."]').length).toBe(bullets()!.length);
   });
 });
+
+describe('a press during the wait means the text that is seen there', () => {
+  const four = () => {
+    server.content = { summary: 'Hello', experience: [{ company: 'Acme', title: 'Dev', bullets: ['Ash', 'Bay', 'Cob', 'Dew'] }] };
+  };
+  const clickSeen = (doc: Document, text: string) => {
+    const el = [...doc.querySelectorAll<HTMLElement>('[data-edit^="experience.0.bullets."]')].find((x) => x.textContent === text)!;
+    expect(el, text).toBeTruthy();
+    expect(fireEvent.mouseDown(el)).toBe(true);
+    act(() => el.focus());
+    beforeInput(doc, el, 'insertText', '!');
+  };
+
+  it('after a line was removed', async () => {
+    four();
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.bullets.0');
+    manual = true;
+    await press('Bullet', 'Remove bullet');
+    clickSeen(doc, 'Cob');
+    expect(bullets()).toEqual(['Bay', 'Cob!', 'Dew']);
+    await answer(0);
+    expect(doc.activeElement?.textContent).toBe('Cob!');
+  });
+
+  it('after a line was moved', async () => {
+    four();
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.bullets.0');
+    manual = true;
+    key(edit(doc, 'experience.0.bullets.0'), 'ArrowDown', { altKey: true });
+    clickSeen(doc, 'Ash');
+    expect(bullets()).toEqual(['Bay', 'Ash!', 'Cob', 'Dew']);
+    await answer(0);
+  });
+
+  it('after a line was added', async () => {
+    four();
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.bullets.0', 3);
+    manual = true;
+    key(edit(doc, 'experience.0.bullets.0'), 'Enter');
+    clickSeen(doc, 'Bay');
+    expect(bullets()).toEqual(['Ash', '', 'Bay!', 'Cob', 'Dew']);
+    await answer(0);
+  });
+});
+
+describe('Save with the cursor still in a company name', () => {
+  const two = () => {
+    server.content = {
+      summary: 'Hello',
+      experience: [
+        { company: 'Acme', title: 'a', bullets: ['x'], employer_group: 'g0' },
+        { company: 'Birch', title: 'b', bullets: ['y'], employer_group: 'g1' },
+      ],
+    };
+  };
+  it('settles the name first: one company is what is saved', async () => {
+    two();
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.1.company');
+    typeInto(doc, 'experience.1.company', 'Acme');
+    const button = screen.getByRole('button', { name: 'Save' });
+    expect(fireEvent.mouseDown(button)).toBe(false);
+    await act(async () => void fireEvent.click(button));
+    await settle();
+    const sent = (saveContent.mock.calls[0][1].content as Obj).experience as (Pos & { employer_group?: string; company?: string })[];
+    expect(sent[1].employer_group).toBe(sent[0].employer_group);
+    // Leaving the text afterwards changes nothing any more.
+    act(() => (doc.activeElement as HTMLElement | null)?.blur());
+    await settle();
+    expect(draftNow()?.experience).toEqual(server.content.experience);
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('undo inside the name does not skip the settling', async () => {
+    two();
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.1.company');
+    typeInto(doc, 'experience.1.company', 'Acme');
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Redo' })));
+    act(() => (doc.activeElement as HTMLElement | null)?.blur());
+    await settle();
+    const now = draftNow()!.experience as (Pos & { employer_group?: string; company?: string })[];
+    expect(now[1].company).toBe('Acme');
+    expect(now[1].employer_group).toBe(now[0].employer_group);
+  });
+});

@@ -803,6 +803,12 @@ def test_a_position_that_says_nothing_of_its_own_goes_when_saved_unless_it_is_al
     assert tidy([{"company": "Acme"}, {"company": "Acme"}]) == [{"company": "Acme"}, {"company": "Acme"}]
     assert tidy([acme, {**blank, "start_date": "2019"}]) == [acme, {**blank, "start_date": "2019"}]
     assert tidy([acme, {**blank, "employer_group": "other"}]) == [acme, {**blank, "employer_group": "other"}]
+    # A company name no other entry of the group says is never taken away.
+    beta = {"company": "Beta Labs", "employer_group": "g"}
+    assert tidy([acme, beta]) == [acme, beta]
+    nameless = {"title": "Lead", "employer_group": "g"}
+    assert tidy([blank, nameless]) == [blank, nameless]
+    assert tidy([acme, {**blank, "company": "Acme Inc."}]) == [acme]
     # The same rule for a site's content.
     site = content_rules.tidied("site", {"experience": [acme, {**blank, "current": True}]})
     assert site["experience"] == [acme]
@@ -841,3 +847,6 @@ def test_the_placeholder_names_of_the_admin_app_are_the_servers():
     names = re.findall(r"""["']([^"']*)["']""", found.group(1))
     assert names
     assert sorted({employers.normalise_company(n) for n in names}) == sorted(employers.PLACEHOLDERS)
+    forms = re.search(r"LEGAL_FORM_WORDS[^=]*=\s*\[(.*?)\]", path.read_text(), re.DOTALL)
+    assert forms is not None
+    assert sorted(re.findall(r"""["']([^"']*)["']""", forms.group(1))) == sorted(employers.LEGAL_FORMS)

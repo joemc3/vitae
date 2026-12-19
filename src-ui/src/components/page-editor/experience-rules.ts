@@ -102,20 +102,32 @@ export function addPositionAt(state: DraftState, groups: number[][], entryPath: 
   return commit(state, now, { path: `${SECTION}.${at}.title`, at: 0 });
 }
 
-const nameKey = (v: unknown) => textOf(v).trim().toLowerCase();
-
 /** Names that say nothing about who the employer is (src-api/app/services/employers.py `PLACEHOLDERS`, as it normalises them): two of them are not one company. */
 export const PLACEHOLDER_NAMES = ['confidential', 'n a', 'na', 'none', 'not disclosed', 'not specified', 'tbd', 'undisclosed', 'unknown', 'various'];
+/** What may stand at a name's end without making it another company (`LEGAL_FORMS` there). */
+export const LEGAL_FORM_WORDS = ['co', 'company', 'corp', 'corporation', 'gmbh', 'inc', 'incorporated', 'limited', 'llc', 'llp', 'lp', 'ltd', 'plc', 'pllc', 'pty'];
 
-/** Trimmed, case, dots and punctuation ignored. */
-export function isPlaceholder(name: unknown): boolean {
-  const key = textOf(name)
+/**
+ * The key two company names are compared by, as `normalise_company` on the server makes it. Who
+ * stands together on a page is worked out there only; this is for what an edit means to keep together.
+ */
+export function nameKey(v: unknown): string {
+  const words = textOf(v)
+    .normalize('NFKD')
+    .replace(/([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+/gu, '$1')
+    .normalize('NFC')
     .toLowerCase()
+    .replace(/&/g, ' and ')
     .replace(/[.'\u2019\u2018`]/g, '')
-    .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
-    .trim();
-  return PLACEHOLDER_NAMES.includes(key);
+    .replace(/[^\p{L}\p{N}\p{M}+#]+/gu, ' ')
+    .trim()
+    .split(' ');
+  if (words.length > 1 && words[0] === 'the') words.shift();
+  while (words.length > 1 && LEGAL_FORM_WORDS.includes(words[words.length - 1])) words.pop();
+  return words.join(' ');
 }
+
+export const isPlaceholder = (name: unknown): boolean => PLACEHOLDER_NAMES.includes(nameKey(name));
 
 /**
  * A changed text was left. A heading over several positions that was renamed keeps them together;
@@ -228,22 +240,15 @@ export function headingOf(content: unknown, index: number): string | null {
 }
 
 /**
- * What a save keeps: a position with nothing but a company name and a group that another position
- * has says nothing of its own and goes; when all of a group are like that the first stays.
+ * What a save keeps: a position with nothing but a company name goes when another one of its
+ * group that stays has that name; when all of them are like that the first stays.
  */
 export function withoutBare(entries: Record<string, unknown>[]): Record<string, unknown>[] {
-  const bare = (e: Record<string, unknown>) => Object.keys(e).every((k) => k === 'company' || k === 'employer_group');
-  const keep = entries.map(() => true);
-  const groups = new Map<string, number[]>();
-  entries.forEach((e, i) => {
-    const g = textOf(e.employer_group).trim();
-    if (g) groups.set(g, [...(groups.get(g) ?? []), i]);
+  const bare = (e: Record<string, unknown>) => Object.keys(e).every((k) => k === 'company' || k === 'employer_group' || k === 'current');
+  const said = (e: Record<string, unknown>) => `${textOf(e.employer_group).trim()}|${nameKey(e.company)}`;
+  return entries.filter((e, i) => {
+    if (!textOf(e.employer_group).trim() || !bare(e)) return true;
+    // Its name is still said by another one that stays: one with a text of its own, or the first like it.
+    return !entries.some((o, j) => j !== i && said(o) === said(e) && (!bare(o) || j < i));
   });
-  for (const members of groups.values()) {
-    if (members.length < 2) continue;
-    const bares = members.filter((i) => bare(entries[i]));
-    const drop = bares.length === members.length ? bares.slice(1) : bares;
-    for (const i of drop) keep[i] = false;
-  }
-  return entries.filter((_, i) => keep[i]);
 }
