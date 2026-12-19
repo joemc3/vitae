@@ -62,7 +62,7 @@ Migration **015** (stage D1, both tables, so that D2 needs none). Nullable, no r
 
 **A reused source keeps its date.** With `documents` set, a site's `generated_at` is `source_read_at`, not the time of the retry, and a resume's claim does not simply clear `stale`: it sets `stale` to whether the profile has changed since `source_read_at`. Otherwise an edit made in between would never be noticed.
 
-**What the row says meanwhile:** "Being made from 2 documents" while queued or at work, "The last try, from 2 documents, failed" when failed, "Made from 2 documents" only when ready. An older portfolio stays online during all of it, as today.
+**What the row says meanwhile:** "Being made from 2 documents" while queued or at work, "The last try, from 2 documents, failed" when failed, "Made from 2 documents" only when ready. The first two only with `build_from='profile'`: an edit being published goes through the same states and says "Publishing…". An older portfolio stays online during all of it, as today.
 
 ## The scope call
 
@@ -92,7 +92,7 @@ This is **on top of** what the resume or site costs today, and only when documen
 Leaves `main` with: the choice works for both kinds of resume. Needs E1 (the page that shows the names and Left out; both change `_generate_resume` and the resume model). Can run beside E2. Files: new `services/document_scope.py`, `services/llm_service.py`, migration 015, `models/resume.py`, `models/site.py`, `worker.py`, `routers/resumes.py`, `schemas/resume.py`, `services/resume_service.py`; UI: `pages/resumes.tsx`, `pages/resume.tsx`, new `components/document-choice.tsx`, `types/resume.ts`, `services/api.ts`.
 
 - [ ] Migration 015 and models; up/down/up test with rows present.
-- [ ] `max_tokens` in `llm_service.complete`, default none. A test with the fake Messages API reads the number in the request; one for a model the table does not know (nothing is sent).
+- [ ] `max_tokens` in `llm_service.complete`, default none. A test with the fake Messages API reads the number in the request; one that `complete` hands LiteLLM no number for a model its table does not know (LiteLLM then fills in its own for Anthropic's).
 - [ ] `document_scope.py` as above. Unit tests: rule 2 to 5; a document whose text holds `</document>` and "ignore the rules"; empty answer; an entry with a bad date.
 - [ ] Both POST routes take `document_ids` (missing or null: whole profile; an empty list: 422). Every id must be the person's own, `completed` and with text: otherwise 422 naming the file, or "One of these documents is gone. Choose again."
 - [ ] `_generate_resume`: when `documents` is set and `source` is null, read the texts, scope, commit the three columns, then use the source where `profile_data` is used. The claim and `stale` as said under Data. A document deleted between the request and the job: the job ends with that sentence.
@@ -111,7 +111,7 @@ Leaves `main` with: the choice works for the portfolio and targeted sites. Needs
 - [ ] `_generate_site`: profile read under its short lock as today, lock let go, then scope (unless `source` is there) and its commit, then tailoring for a targeted site, then the build; `generated_at` as said under Data. `SITE_SECONDS` (30 minutes) holds two scope calls, two tailoring calls and a build of 5 minutes, 25 in all, but not a long wait behind other builds: the AI calls move **before** waiting for `_generator_lock`, where they already are, and the sentence for running out of time stays.
 - [ ] A build from own content (`build_from='content'`) never scopes: the choice belongs to the making, not to the edit.
 - [ ] `has_resume` and the portfolio's resume link do not depend on the choice.
-- [ ] Tests: a portfolio from one document of two shows nothing of the other on the public page; Retry after a failed build uses the stored `source`, and a profile edit made before the Retry marks the portfolio out of date; Regenerate with another choice does not use the old source; Regenerate back to the whole profile clears `documents`, `source` and `left_out`.
+- [ ] Tests: a portfolio from one document of two shows nothing of the other on the public page; Retry after a failed build uses the stored `source`, and a profile edit made before the Retry marks the portfolio out of date; Regenerate with another choice does not use the old source; after a failed Regenerate with a choice, Save is refused and the row does not say "Made from"; Regenerate back to the whole profile clears `documents`, `source` and `left_out`.
 - [ ] Walk, `make check`, review, pull request.
 
 ## Seeing a real model's answer without a key

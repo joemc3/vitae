@@ -10,7 +10,7 @@ One page for three plans: [editing on the page](2026-12-18-editing-on-the-page.m
 | 2 | **E2** typing in a resume | click, change, save, new PDF | E1 | – |
 | 2 | **D1** documents for a resume | "Only these documents" in both resume dialogs | E1 | **015** (new columns on `resumes` and `sites`) |
 | 3 | **E3** the whole editor | add, move, remove, earlier versions | E2 | – |
-| 3 | **E4** a site's own page | Open on a site; Make again | E1, D1 | – (but a new part in the image: `make check-image`) |
+| 3 | **E4** a site's own page | Open on a site; Make again | E2, D1 | – (but a new part in the image: `make check-image`) |
 | 4 | **C1** chat beside a resume | the conversation, with Undo | D1, E3 | – |
 | 4 | **E5** editing a site | click, change, save and publish | E3, E4 | – |
 | 5 | **D2** documents for a site | the same choice for portfolio and targeted sites | D1, E5 | – |
@@ -25,7 +25,7 @@ Resumes come first because they already have stored content and render in a seco
 The two stages of rounds 2 to 5 can run in separate sessions, each in a checkout of its own. Where they touch the same file:
 
 - **E2 and D1:** `worker.py` (E2 adds a job, D1 changes `_generate_resume`), `routers/resumes.py`, `pages/resume.tsx`, `types/resume.ts`, `services/api.ts`: different places.
-- **E3 and E4:** `App.tsx` and `services/api.ts` only.
+- **E3 and E4:** `services/output_content.py` (E3 puts back, E4 keeps a version), `App.tsx`, `services/api.ts`. `worker.py` is E4's.
 - **C1 and E5:** `components/page-editor/` (C1 adds the panel, E5 the description of a site), `services/api.ts`.
 - **D2 and C2:** `routers/sites.py`, `pages/site.tsx`: different places.
 

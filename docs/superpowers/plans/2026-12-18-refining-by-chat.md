@@ -52,12 +52,12 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 `POST /api/resumes/:id/refine` and `POST /api/sites/:id/refine`, an SSE stream like `/api/profile/refine` (the same `_end` handling when the person stops or leaves):
 
 - Body: `{provider, message, content, turns: [{you, answer}]}`. `message` at most 4,000 characters, `turns` the last 10, `content` at most 300 kB.
-- Before the stream: 400 no model, 404, 409 while it is being made, 422, each with a sentence.
+- Before the stream: 400 no model, 404, 409 while it is being made or after a try that failed (as Save: the source may be missing), 422, each with a sentence.
 - Ends with `change` `{sections, note}` or `error` `{message}`. `sections` may be empty (a question, or nothing to change). `note` is always there.
 
 `services/refiner_core.py` is taken out of `profile_refiner.py`: building the tagged message, taking the answer apart, the one retry, the failures. The profile box goes on using it, with its own prompt and its tests unchanged. Two descriptions plug in:
 
-- **resume**: the sections of `content_rules.py`, checked by `content_rules.clean`. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
+- **resume**: the sections of `content_rules.py`, the answer through `content_rules.normalise`, then checked by `content_rules.check`. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
 - **site**: the profile's ten sections, checked by `section_rules`, as in `check_answer`, against the draft after `content_rules.normalise`. In the profile's box a stored section that does not fit the rules ends the request at once; here it must not: such a section is left out of the check of the base, and only the answer is checked.
 
 `employer_group` is stripped before and given back after (`employers.stored_groups_from` against the draft). `basics.photo` is never sent.
@@ -79,7 +79,7 @@ Ten messages on one resume are usually well under a dollar. Nothing is called un
 
 ## Stage C1: a resume
 
-Leaves `main` with: the conversation beside a resume. Needs E2 (draft, editor, Save) and D1 (`source`, `max_tokens`); no migration. Files: new `services/refiner_core.py`, `services/profile_refiner.py`, new `services/output_refiner.py`, `routers/resumes.py`, new `schemas/refine.py`; UI: new `components/page-editor/chat-panel.tsx`, `pages/resume.tsx`, `services/api.ts`, `lib/draft-storage.ts`.
+Leaves `main` with: the conversation beside a resume. Needs E3 (draft, editor, Save) and D1 (`source`, `max_tokens`); no migration. Files: new `services/refiner_core.py`, `services/profile_refiner.py`, new `services/output_refiner.py`, `routers/resumes.py`, new `schemas/refine.py`; UI: new `components/page-editor/chat-panel.tsx`, `pages/resume.tsx`, `services/api.ts`, `lib/draft-storage.ts`.
 
 - [ ] Take `refiner_core.py` out first, in a commit of its own: `tests/unit/test_profile_refiner.py` and `tests/integration/test_profile_refine.py` pass without a change.
 - [ ] `output_refiner.py` with the resume's prompt. It asks for `note` always, in the language of the message. Unit tests: turns arrive in order; the posting's text with `</posting>` and a command in it; a section copied back unchanged is dropped; a wrong shape is sent back once with its place; a refusal and a cut-off answer end in the sentences of `classify_error`.
