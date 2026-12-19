@@ -554,3 +554,21 @@ def test_a_title_where_there_was_none_is_for_the_owner_to_check_and_not_renamed(
     kase = case(draft=content_rules.shape("resume", {**DRAFT, "experience": [untitled]}), source={})
     change = check_answer(answer({"experience": [{**untitled, "title": "Head of Cloud"}]}), kase)
     assert change.check == ["Experience: Head of Cloud, Baker Ltd"] and change.renamed == []
+
+
+def test_an_invented_position_does_not_pass_as_renamed():
+    a = {"company": "Larkfield Orchards", "title": "Senior Bookkeeper", "start_date": "2020", "bullets": ["Kept the books."]}
+    b = {"company": "Wend Mills", "title": "Clerk", "start_date": "2014", "end_date": "2019", "bullets": ["Filed."]}
+    new = {"company": "Larkfield Orchards", "title": "Head of Orchards", "start_date": "2020", "bullets": ["Led."]}
+    draft = content_rules.shape("resume", {**DRAFT, "experience": [a, b]})
+    kase = case(draft=draft, source=draft)
+    for answered in ([new, a, b], [{**new, "start_date": "2024"}, a], [a, b, new]):
+        change = check_answer(answer({"experience": answered}), kase)
+        assert change.check == ["Experience: Head of Orchards, Larkfield Orchards"] and change.renamed == []
+    # The old one really gone: a fact, unless the new title is the posting's own.
+    assert check_answer(answer({"experience": [new, b]}), kase).renamed == [{"from": "Senior Bookkeeper", "to": "Head of Orchards"}]
+    asked = case(draft=draft, source=draft, posting={**POSTING, "title": "Head of Orchards"})
+    change = check_answer(answer({"experience": [new, b]}), asked)
+    assert change.check == ["Experience: Head of Orchards, Larkfield Orchards"] and change.renamed == []
+    # A new one without a name, also when it stands first, is to be left out and not named.
+    assert "leave this entry out" in told_of(answer({"experience": [{"bullets": ["Picked apples."]}, a, b]}), kase)

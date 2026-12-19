@@ -381,8 +381,8 @@ def _prepare(description: Description, name: str, change: object, draft_section:
         elif len(faults) == before and read is not None and not _named(name, read):
             if unnamed_left:
                 unnamed_left -= 1
-            elif i > len(draft_section or []):
-                # A new entry: the model must not be pushed into making a name up.
+            elif len(change) > len(draft_section or []):
+                # A new entry, wherever it stands: the model must not be pushed into making a name up.
                 they = "them" if _NAMING[name][1].endswith(" are") else "it"
                 faults.append(
                     f"{place}: {_NAMING[name][1]} missing; if the person did not say {they}, "
@@ -490,14 +490,17 @@ def _start_of(entry: dict) -> object:
 def _reworded_from(entry: dict, index: int, new_list: list, old_entries: list, before: dict | None, served: set) -> dict | None:
     """The old entry (the draft's, then those before the last change) that this one only
     rewords: the same place and the same start date on both sides, or the same place at the
-    same index in a list of the same length. Each old entry serves once; never beyond the draft's."""
+    same index in a list of the same length. Each old entry serves once; never beyond the draft's;
+    and never one that still stands in the new list, or an invented entry beside it would pass."""
     if index >= len(old_entries):
         return None
     at = _plain(entry.get("company") or "")
+    named = lambda e: (_plain(e.get("company") or ""), _plain(e.get("title") or ""))  # noqa: E731
+    standing = {named(e) for e in new_list}
     pools = [("draft", old_entries), ("before", [e for e in (before or {}).get("experience") or [] if isinstance(e, dict)])]
     for kind, pool in pools:
         for i, old_entry in enumerate(pool):
-            if (kind, i) in served or not _alike(at, {_plain(old_entry.get("company") or "")} - {""}):
+            if (kind, i) in served or named(old_entry) in standing or not _alike(at, {_plain(old_entry.get("company") or "")} - {""}):
                 continue
             same_start = bool(_start_of(entry)) and _start_of(entry) == _start_of(old_entry)
             same_place_there = kind == "draft" and len(new_list) == len(pool) and i == index
@@ -530,6 +533,7 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
     haystack = f" {_plain(known_text)} "
     owner = f" {_plain(owner_text)} "
     posting_company = _plain((case.posting or {}).get("company") or "")
+    posting_title = _plain((case.posting or {}).get("title") or "")
     posting_text = f" {_plain(' '.join(_leaves(case.posting or {})))} "
     found: list[str] = []
 
@@ -567,7 +571,8 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
                 title_known = not of or _alike(of, titles) or said(of)
             if place_known and title_known:
                 continue
-            if section == "experience" and place_known and at and not posting_hit:
+            # The posting's own title is for the owner to check, also on an entry that was there.
+            if section == "experience" and place_known and at and not posting_hit and of != posting_title:
                 old_one = _reworded_from(entry, index, changed[section], old_entries, case.before, served)
                 if old_one is not None and _plain(old_one.get("title") or ""):
                     renamed.append({"from": old_one.get("title") or "", "to": entry.get("title") or ""})
@@ -583,7 +588,8 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
         for entry in changed[section]:
             name = _plain(entry.get(field_name) or "")
             if name and not _alike(name, known) and not said(name):
-                twin = next((g for g in gone if _shares_a_field(entry, g, field_name)), None)
+                of_posting = f" {name} " in posting_text
+                twin = None if of_posting else next((g for g in gone if _shares_a_field(entry, g, field_name)), None)
                 if twin is not None:
                     gone.remove(twin)
                     renamed.append({"from": twin.get(field_name) or "", "to": entry.get(field_name) or ""})
