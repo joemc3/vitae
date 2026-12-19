@@ -99,6 +99,10 @@ describe('the width of the column', () => {
     open('/app/resumes/r1');
     expect(column().className).toContain('max-w-[1280px]');
   });
+  it('is wider still on a site\'s page, where the page needs 768 px beside the panel', () => {
+    open('/app/sites/s1');
+    expect(column().className).toContain('max-w-[1536px]');
+  });
   it('is the same on the other pages', () => {
     open('/app/resumes');
     expect(column().className).toContain('max-w-5xl');

@@ -8,6 +8,34 @@ import { MAX_MESSAGE, NEAR_LIMIT, pressGuard, type Turn } from '@/lib/chat';
 
 export const NO_MODEL = 'No AI model is set up. Add a key and choose a model in Settings.';
 
+/**
+ * Where the panel stands beside the page: from this width of window on, beside it, under it below that.
+ * The class names are written out whole, so that the style sheet has them.
+ */
+export const PLACES = {
+  /** A resume: the page is narrow. */
+  xl: {
+    query: '(min-width: 1280px)',
+    row: 'xl:flex xl:items-start xl:gap-6',
+    left: 'xl:flex-1',
+    aside: 'mt-4 xl:sticky xl:top-6 xl:mt-0 xl:w-80 xl:shrink-0',
+    askButton: 'xl:sr-only xl:focus:not-sr-only xl:focus:h-9 xl:focus:px-4 xl:focus:py-2',
+    panel: 'xl:max-h-[calc(100vh-3rem)]',
+    log: 'xl:max-h-none xl:flex-1',
+  },
+  /** A site: its page falls to the phone layout under 768 px. */
+  wide: {
+    query: '(min-width: 1440px)',
+    row: 'min-[1440px]:flex min-[1440px]:items-start min-[1440px]:gap-6',
+    left: 'min-[1440px]:flex-1',
+    aside: 'mt-4 min-[1440px]:sticky min-[1440px]:top-6 min-[1440px]:mt-0 min-[1440px]:w-80 min-[1440px]:shrink-0',
+    askButton: 'min-[1440px]:sr-only min-[1440px]:focus:not-sr-only min-[1440px]:focus:h-9 min-[1440px]:focus:px-4 min-[1440px]:focus:py-2',
+    panel: 'min-[1440px]:max-h-[calc(100vh-3rem)]',
+    log: 'min-[1440px]:max-h-none min-[1440px]:flex-1',
+  },
+} as const;
+export type Beside = keyof typeof PLACES;
+
 export interface ChatPanelTurn extends Turn {
   /** Undo is offered under it: it is the newest step of the draft. */
   canUndo: boolean;
@@ -29,6 +57,12 @@ export interface ChatPanelProps {
   /** Why a message cannot be sent now, as a sentence; '' when it can. */
   whyNot: string;
   error: string;
+  /** The first line, before there is a conversation. */
+  intro: string;
+  /** Sentences that always stand above the conversation, small and muted. */
+  standing?: string[];
+  /** Where the panel stands in relation to the page. */
+  beside: Beside;
   /** Three lines that go into the box when pressed. */
   examples: string[];
   /** What a thing the model made up is checked against: "in your profile". */
@@ -111,7 +145,7 @@ export function ChatPanel(p: ChatPanelProps) {
         lastFocus.current = e.target as Element;
         p.onFocusIn?.();
       }}
-      className="flex min-h-0 flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground xl:max-h-[calc(100vh-3rem)]"
+      className={`flex min-h-0 flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground ${PLACES[p.beside].panel}`}
       data-testid="chat-panel"
     >
       <h3 id="chat-title" className="text-base font-semibold">
@@ -124,16 +158,21 @@ export function ChatPanel(p: ChatPanelProps) {
         </p>
       ) : (
         <>
+          {p.standing?.map((t) => (
+            <p key={t} className="break-words text-xs text-muted-foreground">
+              {t}
+            </p>
+          ))}
           <div
             ref={log}
             role="log"
             aria-live="polite"
             aria-label="The conversation"
-            className="min-h-[5rem] max-h-80 space-y-3 overflow-y-auto pr-1 xl:max-h-none xl:flex-1"
+            className={`min-h-[5rem] max-h-80 space-y-3 overflow-y-auto pr-1 ${PLACES[p.beside].log}`}
           >
             {p.turns.length === 0 && !running && (
               <div className="space-y-2">
-                <p className="text-sm text-muted-foreground">Say what should be different. Nothing is stored until you save.</p>
+                <p className="text-sm text-muted-foreground">{p.intro}</p>
                 <div className="flex flex-col items-start gap-1.5">
                   {p.examples.map((text) => (
                     <Button key={text} type="button" variant="outline" size="sm" className="h-auto whitespace-normal py-1.5 text-left" onClick={() => p.onBox(text)}>
@@ -149,14 +188,25 @@ export function ChatPanel(p: ChatPanelProps) {
                 {(t.answer || t.changed) && <Said who="Answer" text={t.answer || 'Done.'} />}
                 {!t.changed && <p className="px-3 text-xs text-muted-foreground">Nothing was changed in the page.</p>}
                 {t.undone && <p className="text-xs font-medium text-muted-foreground">Undone</p>}
+                {t.replaced && !t.undone && (
+                  <p className="text-xs font-medium text-muted-foreground">The text was replaced since. This change may not be in the page any more.</p>
+                )}
                 {t.removed.length > 0 && <p className="break-words text-sm">Removed: {t.removed.join('; ')}</p>}
                 {t.renamed.length > 0 && <p className="break-words text-sm">Renamed: {t.renamed.map((r) => `${r.from} is now ${r.to}`).join('; ')}</p>}
+                {t.unmarked.length > 0 && (
+                  <p className="break-words text-sm [overflow-wrap:anywhere]">Also changed, without a colour in the page: {t.unmarked.join('; ')}</p>
+                )}
+                {t.notShown.length > 0 && (
+                  <p className="break-words text-sm [overflow-wrap:anywhere]">
+                    Left out, because this page does not show it: {t.notShown.join('; ')}.
+                  </p>
+                )}
                 {t.check.length > 0 && (
                   <p className="break-words text-sm font-medium text-amber-700 dark:text-amber-400">
                     Check this, it is neither in {p.checkWords} nor in what you wrote: {t.check.join('; ')}
                   </p>
                 )}
-                {t.changed && !t.undone && (t.canShow || t.canUndo) && (
+                {t.changed && !t.undone && !t.replaced && (t.canShow || t.canUndo) && (
                   <div className="flex flex-wrap gap-2">
                     {t.canShow && (
                       <Button type="button" variant="outline" size="sm" onClick={p.onShow}>

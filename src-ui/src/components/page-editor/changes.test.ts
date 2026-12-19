@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { changesBetween } from './changes';
 import { RESUME_SHAPE } from './resume-shape';
+import { siteShape } from './site-shape';
 
 const diff = (a: unknown, b: unknown) => changesBetween(RESUME_SHAPE, a, b);
 const job = (company: string, title: string, bullets: string[], extra = {}) => ({ company, title, bullets, ...extra });
@@ -70,5 +71,33 @@ describe('what an answer changed', () => {
   it('names a removed entry with two texts, as the lines are', () => {
     const a = { experience: [job('Northquay Works', 'Engineer', ['x']), job('Acme', 'Cook', ['y'])] };
     expect(diff(a, { experience: [job('Acme', 'Cook', ['y'])] }).removed).toEqual(['Position: Engineer, Northquay Works']);
+  });
+});
+
+describe('a field the page has no place for', () => {
+  // The page prints the name and summary of the basics and the title and highlights of a position.
+  const shape = siteShape({ basics: ['name', 'summary'], experience: ['title', 'highlights'] });
+  const at = (a: unknown, b: unknown) => changesBetween(shape, a, b);
+
+  it('gives no path in an entry that is shown, though its other fields do', () => {
+    const a = { basics: { name: 'Ann Roe', summary: 'Old.', linkedin: 'https://a.example.com' } };
+    const b = { basics: { name: 'Ann Roe', summary: 'New.', linkedin: 'https://b.example.com' } };
+    expect(at(a, b)).toEqual({ paths: ['basics.summary'], removed: [] });
+  });
+
+  it('gives no path in an entry of a list, new or changed, and still tells what is gone', () => {
+    const a = { experience: [{ company: 'Moss & Co', title: 'Baker', highlights: ['one'], location: 'Leeds' }] };
+    const b = { experience: [{ company: 'Moss & Co', title: 'Baker', highlights: ['one'], location: 'York' }] };
+    expect(at(a, b)).toEqual({ paths: [], removed: [] });
+    const c = { experience: [{ company: 'Moss & Co', title: 'Baker', highlights: ['one'], location: '' }] };
+    expect(at(a, c).removed).toEqual(['Location: Baker']);
+    const added = { experience: [...b.experience, { company: 'Zed', title: 'Clerk', highlights: ['x'], location: 'Hull' }] };
+    expect(at(b, added).paths).toEqual(['experience.1.title', 'experience.1.highlights.0']);
+  });
+
+  it('gives no path for a whole section the page does not show, and tells that it is gone', () => {
+    expect(at({}, { awards: [{ title: 'Cup' }] })).toEqual({ paths: [], removed: [] });
+    expect(at({ awards: [{ title: 'Cup' }] }, { awards: [] })).toEqual({ paths: [], removed: ['Awards'] });
+    expect(at({ awards: [{ title: 'Cup' }] }, { awards: [{ title: 'Cup' }, { title: 'Medal' }] }).paths).toEqual([]);
   });
 });

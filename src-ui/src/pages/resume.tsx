@@ -2,21 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useResume, useResumeContent } from '@/hooks/use-resumes';
 import { useResumeEditor } from '@/hooks/use-resume-editor';
-import { useChatModels, useResumeChat } from '@/hooks/use-resume-chat';
+import { useChatModels, usePageChat } from '@/hooks/use-page-chat';
+import { useBeside } from '@/hooks/use-beside';
+import { CHANGED_MEANWHILE } from '@/hooks/use-resume-editor';
 import { useChats } from '@/contexts/chats-context';
 import { afterReplaced } from '@/lib/chat';
-import { ChatPanel } from '@/components/page-editor/chat-panel';
+import { ChatPanel, PLACES } from '@/components/page-editor/chat-panel';
 import { useDrafts } from '@/contexts/drafts-context';
 import { draftKey } from '@/lib/draft-storage';
 import { ResumeVersions } from '@/components/page-editor/versions';
 import { SaveBar } from '@/components/page-editor/save-bar';
-import { downloadResume } from '@/services/api';
+import { downloadResume, refineResume } from '@/services/api';
 import { PageFrame } from '@/components/page-editor/frame';
 import { Toolbar } from '@/components/page-editor/toolbar';
 import { MadeFromLine, LeftOut } from '@/components/made-from';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { formatDate } from '@/lib/format-date';
 import { Button } from '@/components/ui/button';
+import type { ResumeContent } from '@/types/resume';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ArrowLeft, Download, Loader2, MessageSquare } from 'lucide-react';
@@ -24,19 +27,8 @@ import { ArrowLeft, Download, Loader2, MessageSquare } from 'lucide-react';
 // What the panel offers to begin with: they go into the box, and are not sent.
 const EXAMPLES = ['Make the summary two sentences', 'Leave out the oldest job', 'Fit it on one page'];
 
-// From this width of window the panel stands beside the page, under it otherwise.
-const BESIDE = '(min-width: 1280px)';
-function useBeside(): boolean {
-  const [beside, setBeside] = useState(() => !!window.matchMedia?.(BESIDE).matches);
-  useEffect(() => {
-    const query = window.matchMedia?.(BESIDE);
-    if (!query) return;
-    const change = () => setBeside(query.matches);
-    query.addEventListener?.('change', change);
-    return () => query.removeEventListener?.('change', change);
-  }, []);
-  return beside;
-}
+const PLACE = PLACES.xl;
+const INTRO = 'Say what should be different. Nothing is stored until you save.';
 
 const IN_WORDS: Record<string, string> = {
   queued: 'Waiting to be made.',
@@ -95,8 +87,12 @@ function ResumeView({ id }: { id: string }) {
   const content = useResumeContent(id, r?.status === 'ready');
   const editor = useResumeEditor(id, content.data);
   const models = useChatModels();
-  const beside = useBeside();
-  const chat = useResumeChat(id, editor, models.provider, beside);
+  const beside = useBeside(PLACE.query);
+  const chat = usePageChat({
+    kind: 'resume', id, editor, provider: models.provider, beside,
+    call: (rid, body, onEvent, onError) => refineResume(rid, { ...body, content: body.content as ResumeContent }, onEvent, onError),
+    changedMeanwhile: CHANGED_MEANWHILE,
+  });
   const chats = useChats();
   const panel = useRef<HTMLElement>(null);
   const messageBox = useRef<HTMLTextAreaElement>(null);
@@ -156,8 +152,8 @@ function ResumeView({ id }: { id: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="xl:flex xl:items-start xl:gap-6">
-        <div className="min-w-0 space-y-4 xl:flex-1">
+      <div className={PLACE.row}>
+        <div className={`min-w-0 space-y-4 ${PLACE.left}`}>
           <BackLink />
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
@@ -183,7 +179,7 @@ function ResumeView({ id }: { id: string }) {
                 </Button>
                 {showPanel && (
                   // Beside the page the panel is there already: this is only a way to it for the keyboard, seen when it has the focus.
-              <Button variant="outline" className="xl:sr-only xl:focus:not-sr-only" onClick={() => messageBox.current?.focus()}>
+              <Button variant="outline" className={PLACE.askButton} onClick={() => messageBox.current?.focus()}>
                     <MessageSquare className="mr-2 h-4 w-4" />
                     Ask for a change
                   </Button>
@@ -313,7 +309,7 @@ function ResumeView({ id }: { id: string }) {
           )}
         </div>
         {showPanel && (
-          <aside className="mt-4 xl:sticky xl:top-6 xl:mt-0 xl:w-80 xl:shrink-0">
+          <aside className={PLACE.aside}>
             <ChatPanel
               rootRef={panel}
               boxRef={messageBox}
@@ -326,6 +322,8 @@ function ResumeView({ id }: { id: string }) {
               canSend={chat.canSend && !!models.provider}
               whyNot={chat.whyNot}
               error={chat.error}
+              intro={INTRO}
+              beside="xl"
               examples={EXAMPLES}
               checkWords={r.documents && r.documents.length > 0 ? 'your documents' : 'your profile'}
               models={models}

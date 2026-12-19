@@ -13,6 +13,7 @@ import type {
   ProfileResponse,
   SynthesizeRequest,
   RefineRequest,
+  RefineSiteRequest,
   RefineAcceptRequest,
   ProfileVersion,
   ProfileVersionDetail,
@@ -438,15 +439,15 @@ export function refineProfile(
   );
 }
 
-// Asks for a change to a resume's text. Nothing is stored by it; the stream ends with `change` or `error`.
-export function refineResume(
-  id: string,
-  data: RefineResumeRequest,
+// Asks for a change to a page's text. Nothing is stored by it; the stream ends with `change` or `error`.
+function refinePage(
+  path: string,
+  data: unknown,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   onError: (error: string) => void
 ): () => void {
   return streamEvents(
-    `/api/resumes/${id}/refine`,
+    path,
     data,
     ['change', 'error'],
     {
@@ -457,6 +458,24 @@ export function refineResume(
     onEvent,
     onError
   );
+}
+
+export function refineResume(
+  id: string,
+  data: RefineResumeRequest,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+  onError: (error: string) => void
+): () => void {
+  return refinePage(`/api/resumes/${id}/refine`, data, onEvent, onError);
+}
+
+export function refineSite(
+  id: string,
+  data: RefineSiteRequest,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+  onError: (error: string) => void
+): () => void {
+  return refinePage(`/api/sites/${id}/refine`, data, onEvent, onError);
 }
 
 // Stores a proposal. `base` and `sections` are what the proposal came with, as received.

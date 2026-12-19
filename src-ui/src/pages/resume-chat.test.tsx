@@ -902,11 +902,11 @@ describe('Second corrections', () => {
     await act(async () => void document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
     await settle();
     expect(draftNow()?.summary).toBe('Old text');
-    expect(chats.chat('resume:r1').turns[0].undone).toBe(true);
+    expect(chats.chat('resume:r1').turns[0].replaced).toBe(true);
     expect(chats.chat('resume:r1').before).toBeNull();
     ask('Again');
     expect(lastCall()[1].before).toBeNull();
-    expect(lastCall()[1].turns[0].undone).toBe(true);
+    expect(lastCall()[1].turns[0].undone).toBe(false);
   });
 });
 
@@ -1097,11 +1097,11 @@ describe('Fourth corrections', () => {
       await settle();
       await act(async () => void fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Put back' })));
       await settle();
-      expect(chats.chat('resume:r1').turns[0].undone).toBe(true);
+      expect(chats.chat('resume:r1').turns[0].replaced).toBe(true);
       expect(chats.chat('resume:r1').before).toBeNull();
       ask('Again');
       expect(lastCall()[1].before).toBeNull();
-      expect(lastCall()[1].turns[0].undone).toBe(true);
+      expect(lastCall()[1].turns[0].undone).toBe(false);
     });
   }
 

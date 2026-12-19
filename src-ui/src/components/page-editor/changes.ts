@@ -114,9 +114,12 @@ function entriesChanges(name: string, section: SectionShape, a: unknown[], b: un
     }
   });
 
+  // A field the page has no place for gives no path: there is nothing to tint or to go to.
+  const hidden = (f: FieldShape) => !!section.hidden || !!f.hidden;
   const whole = (j: number) => {
     const e = isObj(b[j]) ? b[j] as Obj : {};
     for (const [field, f] of Object.entries(fields)) {
+      if (hidden(f)) continue;
       if (f.kind === 'text' && text(e[field])) out.paths.push(`${name}.${j}.${field}`);
       else if (f.kind === 'lines') linesOf(e[field]).forEach((_, k) => out.paths.push(`${name}.${j}.${field}.${k}`));
     }
@@ -134,7 +137,9 @@ function entriesChanges(name: string, section: SectionShape, a: unknown[], b: un
       if (f.kind === 'text') {
         const was = text(ea[field]);
         const now = text(eb[field]);
-        if (now && now !== was) out.paths.push(`${name}.${j}.${field}`);
+        if (now && now !== was) {
+          if (!hidden(f)) out.paths.push(`${name}.${j}.${field}`);
+        }
         else if (was && !now) out.removed.push(`${cap(f.label)}: ${nameOf(section, ea, false) || word}`);
       } else if (f.kind === 'lines') {
         const la = linesOf(ea[field]);
@@ -142,7 +147,7 @@ function entriesChanges(name: string, section: SectionShape, a: unknown[], b: un
         const same = sameInOrder(la, lb);
         const kept = new Set(same.map(([, k]) => k));
         lb.forEach((_, k) => {
-          if (!kept.has(k)) out.paths.push(`${name}.${j}.${field}.${k}`);
+          if (!kept.has(k) && !hidden(f)) out.paths.push(`${name}.${j}.${field}.${k}`);
         });
         if (lb.length < la.length) {
           const n = la.length - lb.length;
@@ -164,7 +169,9 @@ export function changesBetween(shape: Shape, before: unknown, after: unknown): C
     const a = ra[name];
     const b = rb[name];
     if (section.kind === 'text') {
-      if (text(b) && text(b) !== text(a)) out.paths.push(name);
+      if (text(b) && text(b) !== text(a)) {
+        if (!section.hidden) out.paths.push(name);
+      }
       else if (text(a) && !text(b)) out.removed.push(section.label);
     } else if (section.kind === 'entry') {
       const ea = isObj(a) ? a : {};
@@ -177,7 +184,9 @@ export function changesBetween(shape: Shape, before: unknown, after: unknown): C
       }
       for (const [field, f] of Object.entries(section.fields ?? {})) {
         if (f.kind !== 'text') continue;
-        if (text(eb[field]) && text(eb[field]) !== text(ea[field])) out.paths.push(`${name}.${field}`);
+        if (text(eb[field]) && text(eb[field]) !== text(ea[field])) {
+          if (!section.hidden && !f.hidden) out.paths.push(`${name}.${field}`);
+        }
         else if (text(ea[field]) && !text(eb[field])) out.removed.push(cap(f.label));
       }
     } else {

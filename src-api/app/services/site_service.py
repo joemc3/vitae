@@ -123,6 +123,19 @@ def forget_source(site: Site) -> None:
     site.left_out = None
 
 
+def chat_source(site: Site) -> str:
+    """What a conversation beside the site may use besides its text, its posting and the person's words.
+
+    `profile`: the row has no choice of documents. `documents`: what was read from the chosen
+    ones is there (its date says so; the column `source` is deferred and is not touched here).
+    `text`: documents were chosen but nothing read from them is there (a making failed, or an
+    earlier text was put back or published): only the site's last saved text, never the profile.
+    """
+    if site.documents is None:
+        return "profile"
+    return "documents" if site.source_read_at is not None else "text"
+
+
 def choice_fields(site: Site) -> dict:
     """What a site's answer says about documents. Needs no `source`: its date says it is there.
 
@@ -132,6 +145,7 @@ def choice_fields(site: Site) -> dict:
     making = site.build_from == "profile" and site.status in ("queued", "generating", "failed")
     documents = site.documents if making or site.source_read_at is not None else None
     return {
+        "chat_source": chat_source(site),
         "documents": documents,
         "documents_asked": site.documents,
         "left_out": site.left_out if documents is not None else None,

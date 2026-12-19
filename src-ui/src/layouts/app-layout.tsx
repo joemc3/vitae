@@ -140,8 +140,10 @@ function SidebarNav() {
 }
 
 export function AppLayout() {
-  // A resume's page has a panel beside it: it gets a wider column. The other pages keep theirs.
-  const wide = !!useMatch('/app/resumes/:id');
+  // A resume's and a site's page have a panel beside them: they get a wider column, a site's the wider
+  // (its page falls to the phone layout under 768 px). The other pages keep theirs.
+  const resume = !!useMatch('/app/resumes/:id');
+  const site = !!useMatch('/app/sites/:id');
   return (
     <div className="flex h-screen">
       {/* Desktop sidebar */}
@@ -166,7 +168,7 @@ export function AppLayout() {
 
       {/* Main content */}
       <main className="flex-1 overflow-auto md:pt-0 pt-16">
-        <div className={`mx-auto p-6 ${wide ? 'max-w-[1280px]' : 'max-w-5xl'}`}>
+        <div className={`mx-auto p-6 ${site ? 'max-w-[1536px]' : resume ? 'max-w-[1280px]' : 'max-w-5xl'}`}>
           <Outlet />
         </div>
       </main>

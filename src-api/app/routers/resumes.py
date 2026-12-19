@@ -16,6 +16,7 @@ from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.user import User
 from app.routers.ai_stream import refine_stream
+from app.routers import refining
 from app.routers.document_choice import chosen, require_model
 from app.schemas.refine import OutputRefineRequest
 from app.schemas.resume import (
@@ -40,9 +41,8 @@ router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 logger = logging.getLogger(__name__)
 
 # While the AI call runs the stream sends a comment this often, so that no proxy closes it as idle.
-SSE_KEEPALIVE_SECONDS = 15.0
-CHANGE_FAILED = "The change could not be made because of an unexpected problem. Nothing was changed. Try again."
-CONTENT_UNREADABLE = "The text of this page could not be read. Reload the page and ask again."
+SSE_KEEPALIVE_SECONDS = refining.SSE_KEEPALIVE_SECONDS
+CHANGE_FAILED = refining.CHANGE_FAILED
 
 ENQUEUE_ACTION = "Delete it and make it again"
 CHANGED_ELSEWHERE = "This resume was changed somewhere else since you opened it. Your changes were not saved."
@@ -490,44 +490,15 @@ async def refine_resume(
         logger.warning("Resume refine refused for user %s: no model", user_id)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-    message = request.message.strip()
-    if not message:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Write what should change.")
-    if len(message) > output_refiner.MAX_MESSAGE:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Use at most {output_refiner.MAX_MESSAGE:,} characters.",
-        )
-    if output_refiner.has_bad_character(message):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=section_rules.MSG_CHARACTER)
-    try:
-        draft = content_rules.shape("resume", request.content)
-    except content_rules.ContentRefused as refused:
-        too_big = any(not p["loc"] and p["msg"] == content_rules.MSG_TOO_BIG for p in refused.problems)
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=content_rules.MSG_TOO_BIG if too_big else CONTENT_UNREADABLE,
-        ) from None
+    message = refining.read_message(request)
+    draft = refining.read_draft("resume", request)
 
     # Everything the call needs is read now, as plain data; the transaction ends before the call.
     if resume.documents is not None:
         source = (await db.execute(select(Resume.source).where(Resume.id == resume.id))).scalar_one_or_none() or {}
     else:
         source = await profile_service.read_data(db, user_id) or {}
-    posting = None
-    if resume.job_posting_id is not None:
-        row = (
-            await db.execute(
-                select(JobPosting).where(JobPosting.id == resume.job_posting_id, JobPosting.user_id == user_id)
-            )
-        ).scalar_one_or_none()
-        if row is not None:
-            posting = {
-                "title": row.title,
-                "company": row.company,
-                "description": row.description,
-                "requirements": row.requirements,
-            }
+    posting = await refining.read_posting(db, resume.job_posting_id, user_id)
     case = output_refiner.Case(
         draft=draft,
         message=message,
@@ -550,7 +521,7 @@ async def refine_resume(
         user_id=user_id,
         statuses=["Reading your resume...", "Asking the AI for a change..."],
         start=lambda: output_refiner.propose(db, user_id, model, output_refiner.RESUME, case),
-        result=lambda change: ("change", {"sections": change.sections, "note": change.note, "check": change.check, "renamed": change.renamed}),
+        result=refining.change_event,
         keepalive=SSE_KEEPALIVE_SECONDS,
         unexpected=CHANGE_FAILED,
     )
