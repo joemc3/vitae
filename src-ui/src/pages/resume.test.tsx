@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import * as api from '@/services/api';
@@ -191,6 +191,44 @@ describe('Resume page', () => {
     await settle();
     expect(screen.getByText('Resume not found')).toBeInTheDocument();
     expect(screen.queryByTitle('General resume')).toBeNull();
+  });
+});
+
+describe('Resume page, one after another', () => {
+  it('never shows one resume under the heading of another', async () => {
+    getResume.mockImplementation(async (id) =>
+      id === 'r1' ? resume() : resume({ id: 'r2', type: 'targeted', job_posting_id: 'j', job_posting_title: 'Analyst' })
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/app/resumes/r1']}>
+          <Link to="/app/resumes/r2">next</Link>
+          <Routes>
+            <Route path="/app/resumes/:id" element={<ResumePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    await settle();
+    expect(screen.getByTitle('General resume')).toBeInTheDocument();
+    viewResume.mockReturnValue(new Promise(() => {}));
+    getContent.mockResolvedValue({ ...CONTENT, content: { summary: 'other' } });
+    fireEvent.click(screen.getByText('next'));
+    await settle();
+    expect(screen.getByRole('heading', { name: 'Analyst' })).toBeInTheDocument();
+    expect(screen.queryByTitle('Analyst')).toBeNull();
+  });
+
+  it('keeps the heading and Download when only the text cannot be shown', async () => {
+    getResume.mockResolvedValue(resume());
+    viewResume.mockRejectedValueOnce({ response: { status: 500, data: 'x' } });
+    renderAt();
+    await settle();
+    expect(screen.getByText('This resume could not be loaded.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download PDF' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await settle();
+    expect(screen.getByTitle('General resume')).toBeInTheDocument();
   });
 });
 

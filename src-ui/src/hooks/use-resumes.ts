@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { GeneralResumeRequest, ResumeContent, TargetedResumeRequest } from '@/types/resume';
 import * as api from '@/services/api';
 
@@ -49,7 +49,7 @@ export function useResumeContent(id: string, enabled: boolean) {
   });
 }
 
-// Keyed by id and content; the last html stays while a new one is on its way. Not asked again on
+// Keyed by id and content; the last html of the same resume stays while a new one is on its way. Not asked again on
 // window focus: the frame would be drawn again for nothing.
 export function useResumeView(id: string, content: ResumeContent | undefined) {
   return useQuery({
@@ -59,7 +59,7 @@ export function useResumeView(id: string, content: ResumeContent | undefined) {
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
+    placeholderData: (before, query) => (query?.queryKey[1] === id ? before : undefined),
   });
 }
 

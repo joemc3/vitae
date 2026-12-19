@@ -25,6 +25,23 @@ function statusOf(err: unknown): number | undefined {
   return (err as { response?: { status?: number } } | null)?.response?.status;
 }
 
+function Problem({ error, onTryAgain }: { error: unknown; onTryAgain: () => void }) {
+  // No answer, or a server that is just starting again: worth another try.
+  const code = statusOf(error);
+  return (
+    <>
+      <Alert variant="destructive">
+        <AlertDescription>{sentence(error, 'This resume could not be loaded.')}</AlertDescription>
+      </Alert>
+      {(code === undefined || code >= 500) && (
+        <Button variant="outline" onClick={onTryAgain}>
+          Try again
+        </Button>
+      )}
+    </>
+  );
+}
+
 function BackLink() {
   return (
     <Link
@@ -46,34 +63,11 @@ export default function ResumePage() {
 
   // Asking again in the background may fail while the page is already there: it stays, unless the
   // resume is gone.
-  const problem =
-    (resume.data && statusOf(resume.error) !== 404 ? null : resume.error) ??
-    (content.data ? null : content.error) ??
-    (view.data ? null : view.error);
-  if (problem) {
-    // No answer, or a server that is just starting again: worth another try.
-    const code = statusOf(problem);
-    const tryAgain = code === undefined || code >= 500;
+  if (resume.error && (!r || statusOf(resume.error) === 404)) {
     return (
       <div className="space-y-4">
         <BackLink />
-        <Alert variant="destructive">
-          <AlertDescription>
-            {sentence(problem, 'This resume could not be loaded.')}
-          </AlertDescription>
-        </Alert>
-        {tryAgain && (
-          <Button
-            variant="outline"
-            onClick={() => {
-              if (resume.error) void resume.refetch();
-              else if (content.error) void content.refetch();
-              else void view.refetch();
-            }}
-          >
-            Try again
-          </Button>
-        )}
+        <Problem error={resume.error} onTryAgain={() => void resume.refetch()} />
       </div>
     );
   }
@@ -88,6 +82,7 @@ export default function ResumePage() {
     );
   }
 
+  const textProblem = (content.data ? null : content.error) ?? (view.data ? null : view.error);
   const heading =
     r.type === 'general' ? 'General resume' : (r.job_posting_title ?? 'Targeted resume');
   const pages = content.data?.pages ?? r.actual_pages;
@@ -136,7 +131,13 @@ export default function ResumePage() {
       )}
 
       {r.status === 'ready' &&
-        (view.data ? (
+        (textProblem ? (
+          // Only the text cannot be shown: the PDF is there, with its Download above.
+          <Problem
+            error={textProblem}
+            onTryAgain={() => void (content.data ? view.refetch() : content.refetch())}
+          />
+        ) : view.data ? (
           <div className="mx-auto w-full max-w-[860px] border bg-white shadow-md">
             <PageFrame html={view.data.html} title={heading} />
           </div>

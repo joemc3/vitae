@@ -13,15 +13,25 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.user import User
-from app.schemas.resume import GeneralResumeRequest, ResumeResponse, TargetedResumeRequest
-from app.services import resume_service
+from app.schemas.resume import (
+    GeneralResumeRequest,
+    ResumeContentResponse,
+    ResumeResponse,
+    ResumeViewRequest,
+    ResumeViewResponse,
+    TargetedResumeRequest,
+)
+from app.services import content_rules, resume_service
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.public_files import publish_general_resume
+from app.services.resume_generator import render_resume_view, stored_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 
 ENQUEUE_ACTION = "Delete it and make it again"
+# The states of a resume a worker is still on (app.worker.RESUME_ACTIVE).
+BEING_MADE = ("queued", "tailoring", "rendering")
 
 
 def _to_response(
@@ -190,6 +200,59 @@ async def get_resume(
         on_portfolio=resume.id == offered,
         newest_general=newest is not None and resume.id == newest.id,
     )
+
+
+async def _openable_resume(db: AsyncSession, resume_id: uuid.UUID, user_id: uuid.UUID) -> Resume:
+    """The person's resume when there is a text to show; the answer for the page's calls otherwise."""
+    await fail_overdue(db, Resume, user_id)
+    resume = await resume_service.get_resume(db, resume_id, user_id)
+    if resume is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
+    if resume.status in BEING_MADE:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This resume is still being made.")
+    if resume.status != "ready" or resume.tailored_content is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This resume has no text to show. Delete it and make it again.",
+        )
+    return resume
+
+
+@router.get("/{resume_id}/content", response_model=ResumeContentResponse)
+async def get_resume_content(
+    resume_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """The resume's own text. Reads only: a row made before contents were kept is completed here, not stored."""
+    user_id = uuid.UUID(current_user["id"])
+    resume = await _openable_resume(db, resume_id, user_id)
+    profile = (await db.execute(select(Profile).where(Profile.id == resume.profile_id))).scalar_one_or_none()
+    return ResumeContentResponse(
+        content=stored_content(resume.tailored_content, resume.revision, profile.data if profile else {}),
+        revision=resume.revision,
+        pdf_revision=resume.pdf_revision,
+        render_error=resume.render_error,
+        pages=resume.actual_pages,
+        page_target=resume.page_target,
+    )
+
+
+@router.post("/{resume_id}/view", response_model=ResumeViewResponse)
+async def view_resume_draft(
+    resume_id: uuid.UUID,
+    request: ResumeViewRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """A draft as HTML with marks, in the resume's theme. Stores nothing."""
+    user_id = uuid.UUID(current_user["id"])
+    resume = await _openable_resume(db, resume_id, user_id)
+    try:
+        draft = content_rules.shape("resume", request.content)
+    except content_rules.ContentRefused as refused:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=refused.problems)
+    return ResumeViewResponse(html=render_resume_view(draft, resume.theme))
 
 
 @router.get("/{resume_id}/download")

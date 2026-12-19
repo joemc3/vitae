@@ -21,6 +21,7 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.site import Site
+from app.services import content_rules
 from app.services.document_parser import parse_document
 from app.services.job_errors import (
     DOCUMENT_FAILED,
@@ -45,6 +46,7 @@ from app.services.resume_generator import (
     build_general_prompt,
     build_targeted_prompt,
     build_trim_prompt,
+    content_from_answer,
     parse_resume_content,
     render_resume_html,
     render_pdf,
@@ -178,6 +180,10 @@ SITE_NEVER_STARTED = (
     "This site waited more than 30 minutes behind other builds and was never started. "
     "Press Retry."
 )
+SITE_ANSWER_UNUSABLE = (
+    "The AI's answer could not be read in full, so nothing was published. "
+    "Press Retry; if it happens again, the server's log has the details."
+)
 POSTING_DELETED = (
     "The job posting this site was made for has been deleted, so it cannot be built. "
     "Delete the site and make a new one for another posting."
@@ -306,6 +312,18 @@ async def _generate_site(ctx, run: _SiteRun):
                         db=session,
                     )
 
+            # What the site is built from, and what is stored with it: the same, so that what is
+            # shown is what the person can open later. A tailored answer with nothing usable in it
+            # fails the site; an untailored profile that is nearly empty still builds.
+            content = content_rules.normalise("site", profile_data)
+            # So does one with a whole section in a shape nobody can read: it would be missing on a
+            # public page without a word.
+            if tailored:
+                lost = content_rules.lost_sections("site", profile_data, content)
+                if lost or not content:
+                    logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
+                    raise JobError(SITE_ANSWER_UNUSABLE)
+
             # The link to the general resume, if one is published for the portfolio.
             has_resume = await has_public_resume(session, site.user_id)
 
@@ -328,7 +346,7 @@ async def _generate_site(ctx, run: _SiteRun):
                 site_id=site.id,
                 site_type=site.type,
                 theme=site.theme,
-                profile_data=profile_data,
+                profile_data=content,
                 output_dir=output_dir,
                 base_path=f"/{site.output_path}",
                 job_posting=job_posting_dict,
@@ -345,7 +363,16 @@ async def _generate_site(ctx, run: _SiteRun):
                 await publish_general_resume(session, site.user_id)
 
             # Success
-            await _finish_site(session, site.id, "ready", generated_at=read_at, tailored=tailored)
+            await _finish_site(
+                session,
+                site.id,
+                "ready",
+                generated_at=read_at,
+                tailored=tailored,
+                content=content,
+                revision=Site.revision + 1,
+                content_saved_at=None,
+            )
             await session.commit()
             logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
@@ -413,6 +440,17 @@ async def _settle_resume(ctx, run: _ResumeRun) -> None:
         logger.error(f"Could not settle resume {run.resume_id}: {type(e).__name__}: {e}")
 
 
+def _content_from(resume_id: uuid.UUID, response_text: str, profile_data: dict) -> dict:
+    answer = parse_resume_content(response_text)
+    content = content_from_answer(answer, profile_data)
+    lost = content_rules.lost_sections("resume", answer, content)
+    if lost:
+        # The person sees the resume before anybody else does, so it is made; the log says why
+        # a section is missing (its name only).
+        logger.warning(f"Resume {resume_id}: in the model's answer these could not be read: {', '.join(lost)}")
+    return content
+
+
 async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
@@ -478,15 +516,14 @@ async def _generate_resume(ctx, run: _ResumeRun):
             response_text = await llm_service.complete(
                 model, messages, resume.user_id, session, timeout=120
             )
-            resume_content = parse_resume_content(response_text)
-            resume.tailored_content = resume_content
+            resume_content = _content_from(run.resume_id, response_text, profile_data)
 
-            # Render
+            # Render. Only the status moves now: what is stored is stored together with the PDF
+            # it shows, in the last transaction.
             resume.status = "rendering"
             await session.commit()
 
-            basics = profile_data.get("basics", {})
-            html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
+            html = render_resume_html(resume_content, resume_content.get("basics") or {}, resume.theme)
             pdf_bytes = await asyncio.to_thread(render_pdf, html)
             actual_pages = count_pdf_pages(pdf_bytes)
 
@@ -502,10 +539,9 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 response_text = await llm_service.complete(
                     model, trim_messages, resume.user_id, session, timeout=120
                 )
-                resume_content = parse_resume_content(response_text)
-                resume.tailored_content = resume_content
+                resume_content = _content_from(run.resume_id, response_text, profile_data)
 
-                html = render_resume_html(resume_content, basics, resume.theme, profile_data.get("experience"))
+                html = render_resume_html(resume_content, resume_content.get("basics") or {}, resume.theme)
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)
                 actual_pages = count_pdf_pages(pdf_bytes)
 
@@ -519,6 +555,11 @@ async def _generate_resume(ctx, run: _ResumeRun):
             resume.file_path = str(pdf_path)
             resume.actual_pages = actual_pages
             resume.status = "ready"
+            resume.tailored_content = resume_content
+            resume.revision = Resume.revision + 1
+            resume.pdf_revision = Resume.revision + 1
+            resume.content_saved_at = None
+            resume.render_error = None
             # Marked as changed: the API may have written a reason since the row was read.
             resume.error_message = None
             flag_modified(resume, "error_message")
