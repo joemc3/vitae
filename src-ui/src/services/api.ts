@@ -39,6 +39,8 @@ import type {
   GeneralResumeRequest,
   TargetedResumeRequest,
   ResumeResponse,
+  ResumeContent,
+  ResumeContentResponse,
 } from '@/types/resume';
 import { leftAddress } from '@/lib/sign-in-address';
 
@@ -579,6 +581,17 @@ export async function getResumes(): Promise<ResumeResponse[]> {
 
 export async function getResume(id: string): Promise<ResumeResponse> {
   const res = await api.get<ResumeResponse>(`/api/resumes/${id}`);
+  return res.data;
+}
+
+export async function getResumeContent(id: string): Promise<ResumeContentResponse> {
+  const res = await api.get<ResumeContentResponse>(`/api/resumes/${id}/content`);
+  return res.data;
+}
+
+/** The content as one HTML document, marked for editing. Stores nothing. */
+export async function viewResume(id: string, content: ResumeContent): Promise<{ html: string }> {
+  const res = await api.post<{ html: string }>(`/api/resumes/${id}/view`, { content });
   return res.data;
 }
 

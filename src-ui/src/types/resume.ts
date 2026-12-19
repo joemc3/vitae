@@ -27,3 +27,40 @@ export interface ResumeResponse {
   generated_at: string | null;
   created_at: string;
 }
+
+export interface ResumeContent {
+  basics?: {
+    name?: string;
+    title?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+    linkedin?: string;
+    website?: string;
+  };
+  summary?: string;
+  experience?: {
+    company?: string;
+    title?: string;
+    start_date?: string;
+    end_date?: string;
+    bullets?: string[];
+    employer_group?: string;
+  }[];
+  skills?: { category?: string; items?: string[] }[];
+  education?: { institution?: string; degree?: string; end_date?: string }[];
+  certifications?: { name?: string; issuer?: string; date?: string }[];
+  projects?: { name?: string; description?: string; technologies?: string[] }[];
+  publications?: { title?: string; venue?: string; date?: string }[];
+  awards?: { title?: string; issuer?: string; date?: string }[];
+  languages?: { language?: string; proficiency?: string }[];
+}
+
+export interface ResumeContentResponse {
+  content: ResumeContent;
+  revision: number;
+  pdf_revision: number;
+  render_error: string | null;
+  pages: number | null;
+  page_target: number;
+}

@@ -40,9 +40,13 @@ import {
   Plus,
   Trash2,
   Download,
+  Eye,
   Loader2,
 } from 'lucide-react';
 import { downloadResume } from '@/services/api';
+import { formatDate } from '@/lib/format-date';
+import { StaleResumeNote } from '@/components/stale-resume-note';
+import { Link } from 'react-router-dom';
 import type { ResumeResponse } from '@/types/resume';
 
 const THEMES = [
@@ -81,15 +85,6 @@ function statusBadge(status: string) {
     default:
       return <Badge variant="outline">{status}</Badge>;
   }
-}
-
-function formatDate(iso: string | null): string {
-  if (!iso) return '—';
-  return new Date(iso).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
 }
 
 export default function ResumesPage() {
@@ -233,18 +228,10 @@ export default function ResumesPage() {
                           {resume.error_message}
                         </p>
                       )}
-                      {resume.status === 'ready' && resume.stale && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Made before your last profile change.
-                          {resume.on_portfolio && (
-                            <>
-                              {' '}
-                              Your portfolio still offers this PDF; make a new general resume to
-                              replace it.
-                            </>
-                          )}
-                        </p>
-                      )}
+                      <StaleResumeNote
+                        resume={resume}
+                        className="mt-1 text-xs text-muted-foreground"
+                      />
                     </TableCell>
                     <TableCell className="capitalize">{resume.theme}</TableCell>
                     <TableCell>
@@ -262,9 +249,22 @@ export default function ResumesPage() {
                         {resume.status === 'ready' && (
                           <Tooltip>
                             <TooltipTrigger asChild>
+                              <Button variant="ghost" size="icon" asChild>
+                                <Link to={`/app/resumes/${resume.id}`} aria-label="Open resume">
+                                  <Eye className="h-4 w-4" />
+                                </Link>
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Open</TooltipContent>
+                          </Tooltip>
+                        )}
+                        {resume.status === 'ready' && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
                                 size="icon"
+                                aria-label="Download PDF"
                                 onClick={() => downloadResume(resume.id)}
                               >
                                 <Download className="h-4 w-4" />
@@ -276,6 +276,7 @@ export default function ResumesPage() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label="Delete resume"
                           onClick={() => setDeleteTarget(resume)}
                         >
                           <Trash2 className="h-4 w-4" />
