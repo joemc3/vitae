@@ -280,6 +280,9 @@ export function PageFrame(props: PageFrameProps) {
           if (caret) setCaret(d, target, caret);
           // The new page may show "Present" where the stored text is empty: not under the cursor.
           if (rec && dr && rec.path === activePath) {
+            // The new page may name more places for this text (it became a heading over several
+            // positions): Escape has to know what each of them said.
+            for (const p of withOf(target)) if (!(p in rec.originals)) rec.originals[p] = getText(dr.content, p) ?? '';
             const stored = getText(dr.content, activePath) ?? '';
             const shownNow = plain(target.textContent);
             if (shownNow !== stored) {

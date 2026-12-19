@@ -446,7 +446,7 @@ async def _settle_resume(ctx, run: _ResumeRun) -> None:
                 await publish_general_resume(session, run.user_id)
     except Exception as e:
         logger.error(f"Could not settle resume {run.resume_id}: {type(e).__name__}: {e}")
-        if run.made is not None and run.user_id is not None:
+        if run.general and run.made is not None and run.user_id is not None:
             await _publish_failed(ctx, run)
 
 

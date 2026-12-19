@@ -242,7 +242,7 @@ export default function ResumesPage() {
                       )}
                       {resume.pdf_behind && (
                         <p className="mt-1 text-xs text-muted-foreground">
-                          The PDF does not show your last changes yet.
+                          The PDF for your last changes is not finished.
                         </p>
                       )}
                     </TableCell>

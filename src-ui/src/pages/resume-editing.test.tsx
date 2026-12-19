@@ -723,7 +723,7 @@ describe('The new PDF', () => {
     await frameDoc();
     expect(screen.getByText('The new PDF could not be made.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Download PDF' })).toBeEnabled();
-    expect(screen.getByText('This PDF is the one before your last changes.')).toBeInTheDocument();
+    expect(screen.getByText('This may be the PDF from before your last changes.')).toBeInTheDocument();
     expect(screen.queryByText('Updating the PDF…')).toBeNull();
     server = { ...server, render_error: null };
     await click('Make the PDF again');
@@ -759,7 +759,7 @@ describe('The list', () => {
     open('/app/resumes');
     await settle();
     expect(screen.queryByText('Not saved yet')).toBeNull();
-    expect(screen.getAllByText('The PDF does not show your last changes yet.')).toHaveLength(1);
+    expect(screen.getAllByText('The PDF for your last changes is not finished.')).toHaveLength(1);
     act(() => {
       drafts.edit('resume:r3', { content: { summary: 'a' }, revision: 1 }, (s) => ({ ...s, now: { summary: 'b' } }));
     });
@@ -889,6 +889,23 @@ describe('A view does not change the page under a cursor that is typing', () => 
     expect(edit(doc, 'experience.0.company').hasAttribute('data-with')).toBe(true);
   });
 
+  it('Escape in a text that became a heading under the cursor puts back every position it wrote', async () => {
+    const doc = await openTwo();
+    const calls = slow();
+    focus(doc, 'experience.1.company');
+    typeInto(doc, 'experience.1.company', 'Lockworks');
+    act(() => edit(doc, 'experience.0.company').focus());
+    expect(calls).toHaveLength(1);
+    await act(async () => calls[0].resolve(viewG(calls[0].content as never)));
+    await settle();
+    expect(edit(doc, 'experience.0.company').getAttribute('data-with')).toBe('experience.1.company');
+    typeInto(doc, 'experience.0.company', 'LockworksX');
+    const names = () => (draftNow() as Obj).experience!.map((e) => e.company);
+    expect(names()).toEqual(['LockworksX', 'LockworksX']);
+    fireEvent.keyDown(edit(doc, 'experience.0.company'), { key: 'Escape' });
+    expect(names()).toEqual(['Lockworks', 'Lockworks']);
+  });
+
   it('a title emptied while the page has no place for it: nothing typed is lost, also over undo', async () => {
     const doc = await openTwo();
     const calls = slow();
@@ -936,7 +953,11 @@ describe('A view does not change the page under a cursor that is typing', () => 
     expect(getText(draftNow(), 'experience.0.bullets.1')).toBe('');
     expect(viewResume).not.toHaveBeenCalled();
     expect(drafts.hasUnsaved).toBe(false);
-    act(() => edit(doc, 'experience.0.bullets.0').blur());
+    // Into the next text: still nothing is taken, or the page would lock under the cursor.
+    act(() => edit(doc, 'experience.0.bullets.2').focus());
+    await settle();
+    expect(viewResume).not.toHaveBeenCalled();
+    act(() => edit(doc, 'experience.0.bullets.2').blur());
     await settle();
     expect(getText(draftNow(), 'experience.0.bullets.1')).toBe('three');
     expect(viewResume).toHaveBeenCalledTimes(1);

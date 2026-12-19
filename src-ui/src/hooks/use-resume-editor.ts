@@ -129,17 +129,22 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const onLeave = useCallback(
     (path: string, changed: boolean) => {
       drafts.edit(key, null, endStep);
-      const later = takeLater.current;
-      takeLater.current = null;
-      const s = drafts.get(key);
-      if (later && s && !isDirty(s) && s.base.revision === later.revision) {
-        // Only blanks differed: now the stored content, and its page.
-        cursor.current = null;
-        const next = drafts.edit(key, null, (st) => ({ ...st, now: later.content }));
-        ask(next?.now);
-        return;
+      const asked = leave();
+      if (takeLater.current) {
+        // Only when the cursor has gone out of the page, not into the next text: the page is locked
+        // until its new view is there, and what is typed in the next text would be lost.
+        setTimeout(() => {
+          const later = takeLater.current;
+          if (!later || cursor.current) return;
+          takeLater.current = null;
+          const s = drafts.get(key);
+          if (!s || isDirty(s) || s.base.revision !== later.revision) return;
+          // Only blanks differed: now the stored content, and its page.
+          const next = drafts.edit(key, null, (st) => ({ ...st, now: later.content }));
+          ask(next?.now);
+        }, 0);
       }
-      if (leave()) return;
+      if (asked) return;
       if (changed && shape.redraw(path.split('.'))) ask();
     },
     [drafts, key, shape, ask, leave, cursor]

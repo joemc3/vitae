@@ -139,7 +139,7 @@ function ResumeView({ id }: { id: string }) {
               <p className="text-xs text-muted-foreground">The PDF does not have your unsaved changes.</p>
             )}
             {renderError && !updating && (
-              <p className="text-xs text-muted-foreground">This PDF is the one before your last changes.</p>
+              <p className="text-xs text-muted-foreground">This may be the PDF from before your last changes.</p>
             )}
           </div>
         )}
