@@ -5,6 +5,7 @@ import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
 import { RefineProvider } from '@/contexts/refine-context';
 import { DraftsProvider } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import { AppLayout } from '@/layouts/app-layout';
 import LoginPage from '@/pages/login';
 import RegisterPage from '@/pages/register';
@@ -25,7 +26,9 @@ function WithForms({ children }: { children: React.ReactNode }) {
   return (
     <ProfileFormsProvider personId={user!.id}>
       <DraftsProvider key={user!.id} personId={user!.id}>
-        <RefineProvider key={user!.id}>{children}</RefineProvider>
+        <ChatsProvider key={user!.id} personId={user!.id}>
+          <RefineProvider key={user!.id}>{children}</RefineProvider>
+        </ChatsProvider>
       </DraftsProvider>
     </ProfileFormsProvider>
   );

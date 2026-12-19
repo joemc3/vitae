@@ -80,12 +80,15 @@ async def ask_twice(
     *,
     timeout: int,
     max_tokens: int | None = None,
+    end_read: bool = False,
 ) -> T:
     """Ask, check the answer; when it is wrong tell the model what and ask once more.
 
     `check` returns the result or raises Wrong. A second wrong answer ends in `failed(wrong)`.
     """
-    extra = {} if max_tokens is None else {"max_tokens": max_tokens}
+    extra: dict = {} if max_tokens is None else {"max_tokens": max_tokens}
+    if end_read:
+        extra["end_read"] = True
     answer = await llm_service.complete(model, messages, user_id, db, timeout=timeout, **extra)
     try:
         return check(answer)

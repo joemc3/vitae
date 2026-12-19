@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useMatch } from 'react-router-dom';
 import { useState } from 'react';
 import { useAuth } from '@/contexts/auth-context';
 import { useProfileForms } from '@/contexts/profile-forms-context';
@@ -132,6 +132,8 @@ function SidebarNav() {
 }
 
 export function AppLayout() {
+  // A resume's page has a panel beside it: it gets a wider column. The other pages keep theirs.
+  const wide = !!useMatch('/app/resumes/:id');
   return (
     <div className="flex h-screen">
       {/* Desktop sidebar */}
@@ -156,7 +158,7 @@ export function AppLayout() {
 
       {/* Main content */}
       <main className="flex-1 overflow-auto md:pt-0 pt-16">
-        <div className="mx-auto max-w-5xl p-6">
+        <div className={`mx-auto p-6 ${wide ? 'max-w-[1280px]' : 'max-w-5xl'}`}>
           <Outlet />
         </div>
       </main>

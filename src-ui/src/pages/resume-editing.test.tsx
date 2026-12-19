@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import { getText } from '@/components/page-editor/draft';
 import * as api from '@/services/api';
 import type { ResumeContentResponse, ResumeResponse } from '@/types/resume';
@@ -69,7 +70,7 @@ function Probe() {
 function Tree({ client, path, person = 'p1' }: { client: QueryClient; path: string; person?: string }) {
   return (
     <QueryClientProvider client={client}>
-      <DraftsProvider personId={person}>
+      <DraftsProvider personId={person}><ChatsProvider personId={person}>
         <Probe />
         <MemoryRouter initialEntries={[path]}>
           <Link to="/app/resumes">to list</Link>
@@ -79,7 +80,7 @@ function Tree({ client, path, person = 'p1' }: { client: QueryClient; path: stri
             <Route path="/app/resumes/:id" element={<ResumePage />} />
           </Routes>
         </MemoryRouter>
-      </DraftsProvider>
+      </ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
 }
@@ -597,14 +598,14 @@ describe('A kept draft', () => {
     const client = newClient();
     render(
       <QueryClientProvider client={client}>
-        <DraftsProvider personId="p1">
+        <DraftsProvider personId="p1"><ChatsProvider personId="p1">
           <Probe />
           <MemoryRouter initialEntries={['/app/resumes/r1']}>
             <Routes>
               <Route path="/app/resumes/:id" element={<ResumePage />} />
             </Routes>
           </MemoryRouter>
-        </DraftsProvider>
+        </ChatsProvider></DraftsProvider>
       </QueryClientProvider>
     );
     await settle();

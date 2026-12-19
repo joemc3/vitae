@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '@/layouts/app-layout';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
+import { ChatsProvider, useChats } from '@/contexts/chats-context';
 import { setText } from '@/components/page-editor/draft';
 
 const logout = vi.fn();
@@ -18,10 +19,10 @@ function Typer() {
   return null;
 }
 
-function open() {
+function open(at = '/') {
   render(
     <DraftsProvider personId="p1">
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[at]}>
         <Typer />
         <AppLayout />
       </MemoryRouter>
@@ -73,5 +74,42 @@ describe('the question at Log out', () => {
     expect(
       screen.getByText('You have text in a Profile form and changes to a resume that are not saved. Logging out throws them away.')
     ).toBeInTheDocument();
+  });
+});
+
+describe('the width of the column', () => {
+  const column = () => document.querySelector('main > div') as HTMLElement;
+  it('is wider on a resume\'s page only, where a panel stands beside the page', () => {
+    open('/app/resumes/r1');
+    expect(column().className).toContain('max-w-[1280px]');
+  });
+  it('is the same on the other pages', () => {
+    open('/app/resumes');
+    expect(column().className).toContain('max-w-5xl');
+  });
+});
+
+describe('a conversation alone', () => {
+  it('is nothing unsaved: Log out does not ask', () => {
+    let add: (text: string) => void = () => {};
+    function Talker() {
+      const c = useChats();
+      add = (box) => c.update('resume:r1', (x) => ({ ...x, box }));
+      return null;
+    }
+    render(
+      <DraftsProvider personId="p1">
+        <ChatsProvider personId="p1">
+          <MemoryRouter>
+            <Talker />
+            <AppLayout />
+          </MemoryRouter>
+        </ChatsProvider>
+      </DraftsProvider>
+    );
+    act(() => add('half a thought'));
+    logOut();
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

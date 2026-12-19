@@ -43,6 +43,7 @@ import type {
   ResumeContentResponse,
   ResumeVersion,
   ResumeVersionDetail,
+  RefineResumeRequest,
 } from '@/types/resume';
 import { leftAddress } from '@/lib/sign-in-address';
 
@@ -419,6 +420,27 @@ export function refineProfile(
   );
 }
 
+// Asks for a change to a resume's text. Nothing is stored by it; the stream ends with `change` or `error`.
+export function refineResume(
+  id: string,
+  data: RefineResumeRequest,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+  onError: (error: string) => void
+): () => void {
+  return streamEvents(
+    `/api/resumes/${id}/refine`,
+    data,
+    ['change', 'error'],
+    {
+      refused: (status) => `The request failed (HTTP ${status}). Nothing was changed.`,
+      closed: 'The connection closed before the answer came. Nothing was changed.',
+      lost: 'The connection to the server was lost. Nothing was changed.',
+    },
+    onEvent,
+    onError
+  );
+}
+
 // Stores a proposal. `base` and `sections` are what the proposal came with, as received.
 export async function acceptRefinement(data: RefineAcceptRequest): Promise<ProfileResponse> {
   // 30 s: an answer that does not come by then is treated as lost (accepting again is safe).
@@ -599,7 +621,7 @@ export async function viewResume(id: string, content: ResumeContent): Promise<{ 
 
 export async function saveResumeContent(
   id: string,
-  body: { revision: number; content: ResumeContent; reason: 'edit' }
+  body: { revision: number; content: ResumeContent; reason: 'edit' | 'chat' }
 ): Promise<ResumeContentResponse> {
   const res = await api.put<ResumeContentResponse>(`/api/resumes/${id}/content`, body);
   return res.data;

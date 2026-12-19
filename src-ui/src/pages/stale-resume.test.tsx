@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import SitesPage from '@/pages/sites';
 import * as api from '@/services/api';
 import type { ResumeResponse } from '@/types/resume';
@@ -52,7 +53,7 @@ function resume(over: Partial<ResumeResponse>): ResumeResponse {
 function renderPage(page: React.ReactElement) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <DraftsProvider personId="person-1"><MemoryRouter>{page}</MemoryRouter></DraftsProvider>
+      <DraftsProvider personId="person-1"><ChatsProvider personId="person-1"><MemoryRouter>{page}</MemoryRouter></ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
 }

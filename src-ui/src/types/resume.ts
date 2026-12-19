@@ -99,3 +99,15 @@ export interface ResumeVersion {
 export interface ResumeVersionDetail extends ResumeVersion {
   content: ResumeContent;
 }
+
+/** One message to the conversation beside a resume. Nothing is stored by it. */
+export interface RefineResumeRequest {
+  provider: string;
+  message: string;
+  /** The page as it is now, typed text included. */
+  content: ResumeContent;
+  /** The last ten answered messages. */
+  turns: { you: string; answer: string; undone: boolean }[];
+  /** The sections of the newest change as they were before it, or null. */
+  before: Record<string, unknown> | null;
+}

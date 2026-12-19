@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import * as api from '@/services/api';
 import type { ResumeResponse } from '@/types/resume';
 
@@ -43,14 +44,14 @@ function renderAt(path = '/app/resumes/r1') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <DraftsProvider personId="person-1">
+      <DraftsProvider personId="person-1"><ChatsProvider personId="person-1">
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/app/resumes" element={<ResumesPage />} />
             <Route path="/app/resumes/:id" element={<ResumePage />} />
           </Routes>
         </MemoryRouter>
-      </DraftsProvider>
+      </ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
   return client;
@@ -205,14 +206,14 @@ describe('Resume page, one after another', () => {
     );
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <DraftsProvider personId="person-1">
+        <DraftsProvider personId="person-1"><ChatsProvider personId="person-1">
           <MemoryRouter initialEntries={['/app/resumes/r1']}>
             <Link to="/app/resumes/r2">next</Link>
             <Routes>
               <Route path="/app/resumes/:id" element={<ResumePage />} />
             </Routes>
           </MemoryRouter>
-        </DraftsProvider>
+        </ChatsProvider></DraftsProvider>
       </QueryClientProvider>
     );
     await settle();

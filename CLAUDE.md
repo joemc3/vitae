@@ -167,6 +167,16 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 - `llm_service.complete(max_tokens=)`: the lower of it and LiteLLM's table; no number for a model the table does not know. Only the scope call passes it.
 - The source is not the content: an edit changes `tailored_content` only, and `render_resume_job` never needs the documents.
 
+## A change asked for in a conversation
+
+Beside a finished resume (`/app/resumes/:id`) the person asks for changes; the answer changes the draft in the browser, and nothing is stored until Save. Rules and reasons: `docs/superpowers/plans/2026-12-18-refining-by-chat.md`.
+
+- **Server:** `services/refiner_core.py` (tags, taking the answer apart, the one retry) and `routers/ai_stream.py` (the stream, ending the AI call, logging ids and kinds only) are shared with the Profile page's box; `services/output_refiner.py` has the prompt and the checks, with one `Description` per kind of content. The model gets the source (`resumes.source` for a resume made from chosen documents, never the profile then; otherwise the profile), the posting, the draft from the browser, the last ten turns, and `before`: the sections of the newest change as they were before it, without which "only the second one" could not be done. No transaction is open during the call.
+- **The answer is read strictly:** `content_rules.normalise` drops what it does not know without a word, so an entry or a field that says something and has no place is told back once. A fault of the draft itself is not the answer's. Grouping comes back from the draft (`stored_groups_from`) or from `before`, never from the model. A position at the posting's company of which nobody spoke is refused; what is neither in the draft, the source nor the person's words is listed in `check` and shown under the answer ("Check this ..."), it blocks nothing.
+- **Admin app:** `hooks/use-resume-chat.ts` (the request, the turns), `contexts/chats-context.tsx` and `lib/chat.ts` (kept like the drafts, under `vitae.chat.`, at most 30 turns; they outlive Save and Discard), `components/page-editor/chat-panel.tsx`, `changes.ts` (what to tint, and what is gone, in words). An answer is put in by `applyChange` in `use-resume-editor.ts`: one undo step, held like any operation, and only if the draft still is what was asked about.
+- **While an answer is awaited** nothing writes into the draft: the frame is `frozen` (also while holding) and every function of the hook that writes returns. **The cursor stays in the panel:** when the panel takes the focus, a waiting cursor is let go (`releaseCursor`), and no view puts it back into the page (`focusGuard`), or a message would be typed into the resume.
+- Whether a change is still there is told by the object it made: undo steps keep the objects, and a Save that replaces the draft's content moves them along (`swapNow`). A message whose request was stopped, failed, or was cut off by leaving or a reload goes back into the box.
+
 ## What is public, and how a job ends
 
 - Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when there is such a PDF; it may be older than the profile.
@@ -232,6 +242,7 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 - `POST /api/resumes/:id/versions/:vid/put-back` — Body `{revision}`: 200 in the shape of `content` (also when the text already is that version, nothing kept then), 409 when it was changed since; then a new PDF is made (JWT required)
 - `POST /api/resumes/:id/render` — Make the PDF again from the stored text, when it is behind (JWT required)
 - `POST /api/resumes/:id/view` — A draft as marked HTML, body `{content}`, answer `{html}` (JWT required; stores nothing; 422 with a `{loc, msg}` list for a wrong shape or more than 300 kB)
+- `POST /api/resumes/:id/refine` — A change asked for in a conversation (SSE stream; body `{provider, message, content, turns: [{you, answer, undone}], before}`; before the stream 404 and 409 as for `content`, 400 no model, 422, each with a sentence; ends with `change` `{sections, note, check}`, where a section that is empty now is `null`, or `error` `{message}`; **stores nothing**) (JWT required)
 - `GET /api/resumes/:id/download` — Download resume PDF (JWT required)
 - `DELETE /api/resumes/:id` — Delete resume and PDF file (JWT required)
 - `POST /api/profile/photo` — Upload profile photo (JWT required; 422 with a sentence and nothing stored for an image that cannot be read)
@@ -331,7 +342,7 @@ Practices:
 
 Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
 
-Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2, D1, E3.
+Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2, D1, E3, C1.
 
 ## Current Phase
 

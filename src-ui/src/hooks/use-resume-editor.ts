@@ -5,14 +5,16 @@ import * as api from '@/services/api';
 import { useDrafts } from '@/contexts/drafts-context';
 import { useDraftView } from '@/hooks/use-draft-view';
 import {
-  addEntry, addField, addLine, endStep, followText, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText, placeOf,
-  onlyOneText, pathOfLoc, redo, remove, sameContent, sameStructure, setText, settle, splitLine, startDraft, undo,
+  addEntry, addField, addLine, endStep, fits, followText, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText, placeOf,
+  onlyOneText, pathOfLoc, redo, remove, sameContent, sameStructure, setSections, setText, settle, splitLine, startDraft, undo,
   type Base, type DraftState, type Focus, type OpResult,
 } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
 import { companiesOfHtml } from '@/components/page-editor/experience-rules';
 import type { HeldEvent } from '@/components/page-editor/frame';
 import { draftKey } from '@/lib/draft-storage';
+import { useChats } from '@/contexts/chats-context';
+import { afterThrownAway, inEffectIds, markSaved, saveReason } from '@/lib/chat';
 import type { ResumeContent, ResumeContentResponse } from '@/types/resume';
 
 export const UNKNOWN =
@@ -25,6 +27,14 @@ type Sent =
   | { kind: 'conflict'; detail: string }
   | { kind: 'unknown' }
   | { kind: 'other'; message: string };
+
+/** What putting an answer into the draft came to. */
+export type Applied =
+  | { ok: true; changed: boolean; before: unknown; after: unknown }
+  | { ok: false; why: 'changed' | 'unreadable' };
+
+export const CHANGED_MEANWHILE = 'This resume was changed meanwhile, so the answer was not put in. Ask again.';
+export const UNREADABLE = 'The answer could not be read. Nothing was changed.';
 
 export interface Problem {
   path: string;
@@ -55,6 +65,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const key = draftKey('resume', id);
   const contentKey = ['resume-content', id];
   const drafts = useDrafts();
+  const chats = useChats();
   const queryClient = useQueryClient();
   const draft = drafts.drafts[key];
   const shape = RESUME_SHAPE;
@@ -67,6 +78,13 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const [problems, setProblems] = useState<Problem[]>([]);
   const [focusPath, setFocusPath] = useState<{ path: string; at?: number | 'end'; n: number } | null>(null);
   const [saved, setSaved] = useState(false);
+  // An answer is being waited for: the page cannot be edited, and nothing else is done to the draft.
+  const askingRef = useRef(false);
+  const [asking, setAsking] = useState(false);
+  /** Says whether the focus is in the panel beside the page: the cursor then does not go back to the page. */
+  const focusGuard = useRef<(() => boolean) | null>(null);
+  /** What a save that nobody answered was sent as, so that it goes again the same. */
+  const sending = useRef<{ reason: 'edit' | 'chat'; ids: Set<string> } | null>(null);
 
   // Waiting for the new view after an operation: what is typed goes into the draft at `target`.
   const [holding, setHolding] = useState(false);
@@ -126,6 +144,22 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   // What a save stored, when its structure is not the draft's and the cursor was in a text: taken when it leaves.
   const takeLater = useRef<ResumeContentResponse | null>(null);
 
+  /** A save (or the taking of what it stored) put another object in the draft's place: what a change made is now that one. */
+  const swapNow = (fn: (s: DraftState) => DraftState): DraftState | undefined => {
+    const prev = drafts.get(key)?.now;
+    const next = drafts.edit(key, null, fn);
+    if (prev !== undefined && next && next.now !== prev) {
+      for (const step of chats.froms.values()) if (step.after === prev) step.after = next.now;
+    }
+    return next;
+  };
+  /** What was stored holds what was sent (a save that was answered, or found to be ours): its changes are saved as they are now. */
+  const markSent = () => {
+    const ids = sending.current?.ids ?? inEffectIds(chats.now(key).turns);
+    sending.current = null;
+    chats.update(key, (c) => ({ ...c, turns: markSaved(c.turns, ids) }));
+  };
+
   // On opening.
   const opened = useRef(false);
   useEffect(() => {
@@ -149,12 +183,15 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     if (!hasUnsaved(s)) {
       if (sameContent(shape, s.now, stored.content)) drafts.edit(key, null, (st) => rebase(st));
       else {
+        // A draft begun anew has no undo steps: what the turns began from is not known any more.
+        chats.forgetSteps(key);
         const fresh = drafts.edit(key, null, () => startDraft(shape, stored));
         if (fresh) ask(fresh.now);
       }
     } else if (sameContent(shape, s.now, stored.content) || (s.unanswered !== null && sameContent(shape, s.unanswered, stored.content))) {
       // It was our own save.
       drafts.edit(key, null, (st) => rebase(st));
+      markSent();
     } else if (!s.conflict) {
       drafts.edit(key, null, (st) => ({ ...st, conflict: true }));
     }
@@ -171,6 +208,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   const onText = useCallback(
     (paths: string[], text: string) => {
+      if (askingRef.current) return;
       atOnce(() => edit((s) => setText(s, paths, text, { time: Date.now() })));
     },
     [edit]
@@ -215,13 +253,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
           const s = drafts.get(key);
           if (!s || isDirty(s) || s.base.revision !== later.revision) return;
           // Only blanks differed: now the stored content, and its page.
-          const next = drafts.edit(key, null, (st) => ({ ...st, now: later.content }));
+          const next = swapNow((st) => ({ ...st, now: later.content }));
           ask(next?.now);
         }, 0);
       }
       if (asked) return;
       if (did && shape.redraw(path.split('.'))) ask();
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [drafts, key, shape, ask, leave, cursor]
   );
 
@@ -232,7 +271,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     opLeft.current = null;
     const t = target.current;
     target.current = null;
-    if (!t) {
+    if (!t || focusGuard.current?.()) {
       // The text the cursor was in is gone (a section was removed).
       setAt(null);
       return;
@@ -263,7 +302,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   };
 
   const stepBy = useCallback(
-    (fn: (s: DraftState) => DraftState, which: 'before' | 'after') => {
+    (fn: (s: DraftState) => DraftState, which: 'before' | 'after', toPage = true) => {
       const before = drafts.get(key)?.now;
       const s = drafts.edit(key, null, fn);
       if (!s) return;
@@ -274,8 +313,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         // The indexes of the page shown no longer fit: wait for the new one, typing into the draft.
         // An operation remembers the cursor before it and the target after it; else the same text, or the nearest.
         const logged = (which === 'before' ? cursorBefore : cursorAfter).get(s.now as object);
-        let t: Focus | null = logged && getText(s.now, logged.path) !== undefined ? logged : null;
-        if (!t) {
+        let t: Focus | null = toPage && logged && getText(s.now, logged.path) !== undefined ? logged : null;
+        if (!t && toPage) {
           const from = target.current?.path ?? cursor.current?.path ?? lastPath.current;
           const p = from ? followText(shape, before, s.now, from) : null;
           t = p ? { path: p, at: 'end' } : null;
@@ -284,7 +323,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         cursor.current = null;
         if (!holdRef.current) shownWhile.current = before;
         beginHold(t);
-      } else if (cursor.current) {
+      } else if (toPage && cursor.current) {
         // The cursor's text as it now stands is what it came in with: the record is made anew.
         const p = cursor.current.path;
         // Half of a typed name is still a typed name: it is settled when it is left.
@@ -298,12 +337,20 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     [drafts, key, ask, shape]
   );
   const onUndo = useCallback(() => {
+    if (askingRef.current) return;
     finishWord.current?.();
     atOnce(() => stepBy(undo, 'before'));
   }, [stepBy]);
   const onRedo = useCallback(() => {
+    if (askingRef.current) return;
     finishWord.current?.();
     atOnce(() => stepBy(redo, 'after'));
+  }, [stepBy]);
+  /** Undo under an answer: the cursor does not go into the page, it stays where the person is. */
+  const undoChange = useCallback(() => {
+    if (askingRef.current) return;
+    finishWord.current?.();
+    atOnce(() => stepBy(undo, 'before', false));
   }, [stepBy]);
 
   // --- adding, moving, removing, and typing while the new view is on its way ---------------------
@@ -327,22 +374,27 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   };
 
   const operate = (fn: (s: DraftState) => OpResult): boolean => {
+    if (askingRef.current) return false;
     finishWord.current?.();
     return atOnce(() => operation(fn));
   };
 
 
-  const operation = (fn: (s: DraftState) => OpResult, waiting = false): boolean => {
-    if (holdRef.current) return false;
-    leaveCursor();
-    // What was typed while holding is left too.
+  // What was typed while holding is left: it is settled, and the text is no longer the target's.
+  const settleHeld = () => {
     const held = target.current;
     if (held && heldTexts.current.delete(held.path)) {
       drafts.edit(key, null, (st) => settle(endStep(st), held.paths ?? [held.path]));
     }
+  };
+
+  const operation = (fn: (s: DraftState) => OpResult, waiting = false, noCursor = false): boolean => {
+    if (holdRef.current) return false;
+    leaveCursor();
+    settleHeld();
     let from: DraftState | undefined;
     let result: OpResult | undefined;
-    const cursorWas = cursorFor();
+    const cursorWas = noCursor ? null : cursorFor();
     const next = edit((s) => {
       from = s;
       result = fn(s);
@@ -413,6 +465,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   // An operation of the held typing (Enter, Backspace in an empty line): the draft changes structure again.
   const operateHeld = (fn: (s: DraftState) => OpResult) => {
+    if (askingRef.current) return;
     holdRef.current = false;
     if (!operation(fn, true)) holdRef.current = true;
   };
@@ -421,6 +474,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const onHeld = (e: HeldEvent) => atOnce(() => held(e));
 
   const held = (e: HeldEvent) => {
+    // While an answer is awaited nothing is typed, however it got here (the strip passes held typing on too).
+    if (askingRef.current) return;
     let t = target.current;
     // There may be no draft (it was discarded meanwhile): then what is stored is where the text goes.
     const nowC = current();
@@ -483,6 +538,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
    */
   const onHeldPress = (path: string, at: number | 'end'): boolean =>
     atOnce(() => {
+      if (askingRef.current) return false;
       const now = current();
       const shown = shownWhile.current;
       if (!holdRef.current || now === undefined || shown === undefined) return false;
@@ -503,6 +559,61 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       return true;
     });
 
+  // --- the conversation beside the page ----------------------------------------------------------
+
+  /**
+   * A request begins: the word an input method is in ends, the cursor's text is left and settled
+   * (as an operation or a save does), and the page is frozen. Gives the content of this moment.
+   */
+  const beginAsking = (): unknown => {
+    finishWord.current?.();
+    const before = drafts.get(key)?.now;
+    leaveCursor();
+    settleHeld();
+    const after = drafts.get(key)?.now;
+    askingRef.current = true;
+    setAsking(true);
+    // A settled name may change the picture: the view is asked for again, and held while the page is frozen.
+    if (after !== undefined && after !== before) ask(after);
+    return current();
+  };
+
+  const endAsking = () => {
+    askingRef.current = false;
+    setAsking(false);
+  };
+
+  /**
+   * Puts an answer's sections into the draft as ONE step, when the draft still is what was asked
+   * about and the sections fit. The page is held until its new view is there; the cursor is
+   * nowhere in the page, so the focus stays where the person is.
+   */
+  const applyChange = (sections: Record<string, unknown>, askedOf: unknown): Applied => {
+    const now = current();
+    if (now === undefined || !sameContent(shape, now, askedOf)) return { ok: false, why: 'changed' };
+    for (const [name, value] of Object.entries(sections)) {
+      if (!shape.sections[name]) return { ok: false, why: 'unreadable' };
+      if (value !== null && !fits(shape, { [name]: value })) return { ok: false, why: 'unreadable' };
+    }
+    // A view for an earlier step may still be awaited: the answer goes the way a held Enter goes.
+    const wasHolding = holdRef.current;
+    holdRef.current = false;
+    const changed = atOnce(() => operation((s) => ({ state: setSections(s, sections), focus: null }), wasHolding, true));
+    if (wasHolding && !changed) holdRef.current = true;
+    return { ok: true, changed, before: now, after: drafts.get(key)?.now ?? now };
+  };
+
+  /** The panel took the focus while a view is awaited: what was typed is settled and the cursor is let go. */
+  const releaseCursor = () => {
+    if (!holdRef.current || !target.current) return;
+    const before = drafts.get(key)?.now;
+    settleHeld();
+    const after = drafts.get(key)?.now;
+    target.current = null;
+    setAt(null);
+    if (after !== before && after !== undefined) ask(after);
+  };
+
   const returnToText = () => {
     const p = lastPath.current;
     if (p) setFocusPath((f) => ({ path: p, at: 'end', n: (f?.n ?? 0) + 1 }));
@@ -514,8 +625,11 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   };
 
   const discard = useCallback(() => {
+    if (askingRef.current) return;
     const had = drafts.get(key)?.unanswered != null;
     drafts.forget(key);
+    chats.forgetSteps(key);
+    chats.update(key, (c) => ({ ...c, turns: afterThrownAway(c.turns) }));
     clearSaying();
     // A save nobody answered may have been written: look at what is stored.
     if (had) void queryClient.invalidateQueries({ queryKey: contentKey });
@@ -536,9 +650,9 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   }, [id]);
 
   const send = useCallback(
-    async (revision: number, content: unknown): Promise<Sent> => {
+    async (revision: number, content: unknown, reason: 'edit' | 'chat'): Promise<Sent> => {
       try {
-        const data = await api.saveResumeContent(id, { revision, content: content as ResumeContent, reason: 'edit' });
+        const data = await api.saveResumeContent(id, { revision, content: content as ResumeContent, reason });
         return { kind: 'ok', data };
       } catch (err) {
         const { response, status, detail } = reply(err);
@@ -606,7 +720,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   const save = useCallback(
     async (instead = false) => {
-      if (savingRef.current || !drafts.get(key)) return;
+      if (savingRef.current || askingRef.current || !drafts.get(key)) return;
       finishWord.current?.();
       settleNow();
       savingRef.current = true;
@@ -628,7 +742,12 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
           if (!resend && !isDirty(s)) break;
           const sent = resend ? s.unanswered : s.now;
           if (!resend) drafts.edit(key, null, (st) => ({ ...st, unanswered: sent }));
-          const result = await send(s.base.revision, sent);
+          // The reason says whether a change from the conversation is in what is sent; a save that is sent again goes the same.
+          if (!resend || !sending.current) {
+            const turns = chats.now(key).turns;
+            sending.current = { reason: saveReason(turns), ids: inEffectIds(turns) };
+          }
+          const result = await send(s.base.revision, sent, sending.current.reason);
 
           if (result.kind === 'ok') {
             const data = result.data;
@@ -638,10 +757,11 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
             // Also while holding: the line the cursor goes to may not be in what is stored (blank lines go).
             const holdBack = !typedSince && (!!cursor.current || holdRef.current) && !sameStructure(shape, data.content, sent);
             takeLater.current = holdBack ? data : null;
-            drafts.edit(key, null, (st) => ({
+            swapNow((st) => ({
               ...st, base: baseOf(data), now: st.now === sent && !holdBack ? data.content : st.now, unanswered: null, conflict: false,
             }));
             await putStored(data);
+            markSent();
             setSaved(true);
             if (!holdBack && !same(data.content, sent)) {
               const now = drafts.get(key)?.now;
@@ -656,12 +776,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
             return;
           }
           if (result.kind === 'invalid') {
+            sending.current = null;
             drafts.edit(key, null, (st) => ({ ...st, unanswered: null }));
             if (resend) continue;
             showProblems(result.detail);
             return;
           }
           if (result.kind === 'other') {
+            sending.current = null;
             drafts.edit(key, null, (st) => ({ ...st, unanswered: null }));
             setNotice(result.message);
             return;
@@ -683,9 +805,10 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
             (now.unanswered !== null && sameContent(shape, now.unanswered, fresh.content))
           ) {
             // It was our own: go on from what is stored.
-            drafts.edit(key, null, (st) => ({
+            swapNow((st) => ({
               ...st, base: baseOf(fresh), now: st.now === sent ? fresh.content : st.now, unanswered: null, conflict: false,
             }));
+            markSent();
             continue;
           }
           drafts.edit(key, null, (st) => ({ ...st, unanswered: null, conflict: true }));
@@ -697,18 +820,21 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [drafts, key, queryClient, fetchStored, putStored, send, showProblems, ask, shape]
+    [drafts, chats, key, queryClient, fetchStored, putStored, send, showProblems, ask, shape]
   );
 
   // The stored one replaces the draft (the person was asked first).
   const loadStored = useCallback(async () => {
+    if (askingRef.current) return;
     const fresh = await fetchStored();
     if (!fresh) return;
     await putStored(fresh);
     drafts.forget(key);
+    chats.forgetSteps(key);
+    chats.update(key, (c) => ({ ...c, turns: afterThrownAway(c.turns) }));
     clearSaying();
     ask(fresh.content);
-  }, [drafts, key, fetchStored, putStored, ask]);
+  }, [drafts, chats, key, fetchStored, putStored, ask]);
 
   const renderAgain = useCallback(async () => {
     try {
@@ -728,6 +854,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     content: draft?.now ?? server?.content,
     // Nothing is typed into a page that is not the draft's: its indexes would not fit.
     holding,
+    asking,
+    beginAsking, endAsking, applyChange, releaseCursor, undoChange, focusGuard,
     where,
     groups,
     ops,
