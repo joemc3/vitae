@@ -487,11 +487,15 @@ async def _publish_failed(ctx, run: _ResumeRun) -> None:
         logger.error(f"Could not record the unpublished PDF of resume {run.resume_id}: {type(e).__name__}")
 
 
-def _content_from(resume_id: uuid.UUID, response_text: str, profile_data: dict, *, chosen: bool = False) -> dict:
+def _content_from(
+    resume_id: uuid.UUID, response_text: str, profile_data: dict, *, chosen: bool = False, job: dict | None = None
+) -> dict:
     """`profile_data` is the profile, or (`chosen`) the source made of the chosen documents."""
     answer = parse_resume_content(response_text)
     if chosen:
-        answer = only_from_source(answer, profile_data)
+        answer, made_up = only_from_source(answer, profile_data, job["company"] if job else None)
+        if made_up:
+            logger.warning(f"Resume {resume_id}: {made_up} things in the model's answer were not in the source and were left out")
     content = content_from_answer(answer, profile_data)
     lost = content_rules.lost_sections("resume", answer, content)
     if lost:
@@ -598,7 +602,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
             response_text = await llm_service.complete(
                 model, messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
             )
-            resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen)
+            resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen, job=job_dict)
 
             # Render. Only the status moves now: what is stored is stored together with the PDF
             # it shows, in the last transaction.
@@ -623,7 +627,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 response_text = await llm_service.complete(
                     model, trim_messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
                 )
-                resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen)
+                resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen, job=job_dict)
 
                 html = render_resume_html(resume_content, resume_content.get("basics") or {}, resume.theme)
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)

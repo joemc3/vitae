@@ -326,7 +326,7 @@ async def test_what_the_resume_call_makes_up_beside_the_source_is_not_in_the_res
         **RESUME_ANSWER,
         "experience": [
             *RESUME_ANSWER["experience"],
-            {"company": "Acme", "title": "Staff Engineer", "bullets": ["Invented."]},
+            {"company": "Acme", "title": "Lead Analyst", "bullets": ["Invented."]},
             {"company": "Northwind Works (Leeds)", "title": "Lead Analyst", "bullets": ["Written differently."]},
         ],
         "education": [{"institution": "North Haven University", "degree": "BSc"}],

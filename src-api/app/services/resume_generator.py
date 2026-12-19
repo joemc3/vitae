@@ -156,31 +156,40 @@ def with_only_source(messages: list[dict]) -> list[dict]:
     return [{**system, "content": f"{system['content']}\n\n{ONLY_SOURCE}"}, *rest]
 
 
-def only_from_source(answer: object, source: dict) -> object:
-    """The answer without what a model made up beside the source: for chosen documents only.
+def _alike(name: str, known: set[str]) -> bool:
+    """The same name, or one holding the other as whole words ("Tarnby College, Denmark")."""
+    return bool(name) and any(f" {name} " in f" {k} " or f" {k} " in f" {name} " for k in known)
 
-    A section the source has nothing for goes (the summary is always written, and skills may
-    be drawn from what a position says). So does a position of which neither the company nor
-    the title is one of the source's (the posting, written as a past job), and education
-    likewise. One that shares either is kept: its name may only be written differently.
+
+def only_from_source(answer: object, source: dict, posting_company: str | None = None) -> tuple[object, int]:
+    """The answer without what a model made up beside the source, and how many things that were.
+
+    For chosen documents only. A section the source has nothing for goes (the summary is
+    always written, and skills may be drawn from what a position says). So does a position or
+    education of which neither name is like one of the source's, and a position at the
+    posting's company that the source does not have, whatever its title. It leans to keeping.
     """
     if not isinstance(answer, dict):
-        return answer
+        return answer, 0
     kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
+    dropped = sum(1 for k in content_rules.RESUME if k in answer and k not in kept and k != "basics" and answer[k])
+    posting = employers.normalise_company(posting_company)
     for section, place, title in (("experience", "company", "title"), ("education", "institution", "degree")):
-        entries, known = kept.get(section), source.get(section)
-        if not isinstance(entries, list) or not isinstance(known, list):
-            continue
-        places = {employers.normalise_company(e.get(place)) for e in known if isinstance(e, dict)} - {""}
-        titles = {employers.normalise_text(e.get(title)) for e in known if isinstance(e, dict)} - {""}
-        kept[section] = [
-            e
-            for e in entries
-            if not isinstance(e, dict)
-            or employers.normalise_company(e.get(place)) in places
-            or employers.normalise_text(e.get(title)) in titles
-        ]
-    return kept
+        known = [e for e in source.get(section) or [] if isinstance(e, dict)]
+        entries = content_rules.normalise("resume", {section: kept.get(section)}).get(section)
+        if not entries:
+            continue  # nothing that can be read: `lost_sections` says so
+        places = {employers.normalise_company(e.get(place)) for e in known} - {""}
+        # A resume has no place for the field of a degree: "BSc", "Physics" is written "BSc Physics".
+        titles = {employers.normalise_text(f"{e.get(title) or ''} {e.get('field') or ''}") for e in known} - {""}
+        true = []
+        for entry in entries:
+            at, of = employers.normalise_company(entry.get(place)), employers.normalise_text(entry.get(title))
+            if _alike(at, places) or (_alike(of, titles) and not (section == "experience" and at and at == posting)):
+                true.append(entry)
+        dropped += len(entries) - len(true)
+        kept[section] = true
+    return kept, dropped
 
 
 def content_from_answer(answer: object, profile_data: object) -> dict:
