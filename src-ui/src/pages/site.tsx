@@ -24,11 +24,13 @@ import { SaveBar, type SiteStatus } from '@/components/page-editor/save-bar';
 import { SiteVersions } from '@/components/page-editor/versions';
 import { formatDate } from '@/lib/format-date';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
-import { NO_MODEL, idsOf } from '@/lib/document-choice';
+import { NO_MODEL, idsOf, sameChoice } from '@/lib/document-choice';
+import { OfferedResumeLine } from '@/components/offered-resume-line';
 import { count } from '@/lib/made-from';
 import { DocumentChoice } from '@/components/document-choice';
 import { LeftOut, MadeFromLine } from '@/components/made-from';
 import { useChoiceCanBeSent, useDropUnusable } from '@/hooks/use-documents';
+import type { SiteResponse } from '@/types/api';
 import type { ChosenDocument } from '@/types/resume';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -203,18 +205,37 @@ function SiteView({ id }: { id: string }) {
     setIds(idsOf(row.documents_asked));
     setAsked(what);
   };
-  const run = async (what: Exclude<Asked, null>) => {
+  // `row`: the row a run without a dialog was decided on.
+  const run = async (what: Exclude<Asked, null>, row = s) => {
     setProblem('');
+    const inDialog = asked === what;
+    // What the dialog shows is what is sent; without a dialog it is the whole profile.
+    const sent = inDialog ? ids : null;
+    // The last choice the page knew of: the server refuses when the row has another one by now.
+    const seen = inDialog ? idsOf(lastAsked) : idsOf(row.documents_asked);
     try {
-      // What the dialog shows is what is sent; without a dialog it is the whole profile.
-      const sent = asked === what ? ids : null;
-      if (what === 'again') await again.mutateAsync({ id: s.id, document_ids: sent });
+      if (what === 'again') await again.mutateAsync({ id: s.id, document_ids: sent, documents_seen: seen });
       else if (what === 'retry') await retry.mutateAsync(s.id);
-      else await regenerate.mutateAsync({ theme: s.theme, document_ids: sent });
+      else await regenerate.mutateAsync({ theme: s.theme, document_ids: sent, documents_seen: seen });
       setAsked(null);
     } catch (err) {
-      setProblem(sentence(err, 'This could not be done. Nothing was changed.'));
-      if (asked === what && ids) await dropUnusable(setIds);
+      const words = sentence(err, 'This could not be done. Nothing was changed.');
+      if (statusOf(err) === 409 && what !== 'retry') {
+        // This page may be behind: if the row has another choice now, the dialog opens with it or takes it.
+        let now: SiteResponse | undefined;
+        try {
+          now = (await site.refetch()).data;
+        } catch {
+          // The row could not be read: the sentence stands.
+        }
+        if (now && !sameChoice(idsOf(now.documents_asked), seen)) {
+          start(what, now);
+        }
+        setProblem(words);
+      } else {
+        setProblem(words);
+        if (inDialog && ids) await dropUnusable(setIds);
+      }
     }
   };
   // Regenerating a portfolio is asked about when it would replace what the person changed, and always
@@ -228,7 +249,7 @@ function SiteView({ id }: { id: string }) {
     setChecking(false);
     if (now.isError || !now.data) setProblem(sentence(now.error, 'This could not be done. Nothing was changed.'));
     else if (now.data.documents_asked || now.data.edited) start('regenerate', now.data);
-    else await run('regenerate');
+    else await run('regenerate', now.data);
   };
 
   // The posting is gone: the server retries such a site from its text, which replaces nothing.
@@ -523,6 +544,7 @@ function SiteView({ id }: { id: string }) {
               asked={lastAsked}
             />
           )}
+          {asked === 'regenerate' && <OfferedResumeLine chosen={ids} />}
           {asked === 'again' && noModel && ids === null && <p className="text-sm">{NO_MODEL_FOR_TARGETED}</p>}
           {unsaved ? (
             <p className="text-sm">{UNSAVED_FIRST}</p>

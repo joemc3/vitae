@@ -240,6 +240,67 @@ def _attribute_safe(name: str) -> str:
     return re.sub(r"\s+", " ", name.replace('"', "'").replace("<", "(").replace(">", ")")).strip()
 
 
+# The free text inside an entry of the profile: the model gets it only where a chosen text backs it.
+_FREE_TEXT = ("description", "notes")
+_FREE_LISTS = ("highlights", "outcomes")
+SUPPORTED = 2 / 3  # of an entry's words that say something, how many a chosen text must have
+
+
+def _supported(text: object, corpus: "_Corpus") -> bool:
+    """Whether the chosen texts back a bullet or a description of the profile.
+
+    Of the words that say something (a word of four letters or more, once each, and a number of two
+    digits or more) at least two thirds stand in a chosen text. A text with no such word is not
+    backed. A bullet the person corrected shares most of its words with the document, so it is.
+    """
+    if not isinstance(text, str):
+        return False
+    words = list(dict.fromkeys(_long_words(text)))
+    numbers = list(dict.fromkeys(re.findall(r"\d{2,}", text)))
+    total = len(words) + len(numbers)
+    if total == 0:
+        return False
+    stands = sum(corpus.contains(w) for w in words) + sum(corpus.has_number(n) for n in numbers)
+    return stands >= total * SUPPORTED
+
+
+def _backed(view: dict, corpus: "_Corpus") -> dict:
+    """The profile's sections with only the free text that the chosen texts back.
+
+    A profile entry is there so that its names, titles and dates win where a document speaks of
+    the same thing; its bullets are not: one that came from another document would pass as the
+    chosen document's when the position itself stands in a chosen one. Technologies go by name.
+    """
+    out: dict = {}
+    for section, value in view.items():
+        if not isinstance(value, list):
+            out[section] = value
+            continue
+        entries = []
+        for entry in value:
+            if not isinstance(entry, dict):
+                entries.append(entry)
+                continue
+            kept = {}
+            for key, item in entry.items():
+                if key in _FREE_TEXT:
+                    if _supported(item, corpus):
+                        kept[key] = item
+                elif key in _FREE_LISTS and isinstance(item, list):
+                    bullets = [b for b in item if _supported(b, corpus)]
+                    if bullets:
+                        kept[key] = bullets
+                elif key == "technologies" and isinstance(item, list):
+                    names = [t for t in item if corpus.stands(t)]
+                    if names:
+                        kept[key] = names
+                else:
+                    kept[key] = item
+            entries.append(kept)
+        out[section] = entries
+    return out
+
+
 def build_messages(profile: object, documents: list[tuple[str, str]], purpose: str = "resume") -> list[dict]:
     # The long data first. The posting is never part of this call: a model that sees it
     # writes it into the person's past.
@@ -250,6 +311,7 @@ def build_messages(profile: object, documents: list[tuple[str, str]], purpose: s
     # Its summary, title and skills speak of everything the person ever did, and nothing in them
     # is an entry whose wording could win: not sent, they cannot come back in the answer.
     view = {k: v for k, v in model_view(profile if isinstance(profile, dict) else {}).items() if k not in NOT_SENT}
+    view = _backed(view, _Corpus(text for _, text in documents))
     profile_json = tag_safe(json.dumps(view, ensure_ascii=False), "document", "documents", "profile")
     user = "<documents>\n" + "\n".join(parts) + f"\n</documents>\n\n<profile>\n{profile_json}\n</profile>"
     system = SYSTEM_PROMPT if purpose == "resume" else SYSTEM_PROMPT_TEMPLATE.replace("{purpose}", purpose)
@@ -437,6 +499,10 @@ class _Corpus:
         read = employers.parse_date(date)
         return read is not None and any(re.search(rf"(?<!\d){read[0]}(?!\d)", t) for t in self.words)
 
+    def has_number(self, number: str) -> bool:
+        """A number of its own (not a piece of a longer one) in a text."""
+        return any(re.search(rf"(?<!\d){number}(?!\d)", t) for t in self.words)
+
     def contains(self, squashed: str) -> bool:
         """A piece (a word of four letters and more of a name) anywhere in a text."""
         return any(squashed in t for t in self.squashed)
@@ -560,6 +626,19 @@ def _pairs(section: str, raw_entries: object, normalised: object) -> list[tuple[
     return pairs
 
 
+def with_contact(source: dict, profile: object) -> dict:
+    """The source with the contact details of the profile as it is now: the one rule for a new source and a reused one.
+
+    Name, email, phone, place, LinkedIn and website are copied from the profile by code, and one the
+    profile no longer has goes, so that a source kept from an earlier try never brings back what the
+    person has taken out since. The title and the summary stay as the source has them.
+    """
+    own = profile.get("basics") if isinstance(profile, dict) and isinstance(profile.get("basics"), dict) else {}
+    basics = {k: v for k, v in (source.get("basics") or {}).items() if k not in CONTACT}
+    contact = {f: own[f] for f in CONTACT if isinstance(own.get(f), str) and own[f].strip()}
+    return content_rules.normalise("site", {**source, "basics": {**contact, **basics}})
+
+
 def _source_from(answer: str, profile: dict, documents: list[tuple[str, str]], words: Words = RESUME_WORDS) -> dict:
     """The source an answer makes. Raises _Wrong (asked again) or JobError (nothing is left)."""
     raw = _parse(answer)
@@ -597,9 +676,7 @@ def _source_from(answer: str, profile: dict, documents: list[tuple[str, str]], w
     if "experience" in source:
         original = profile.get("experience")
         source["experience"] = employers.with_groups_from(source["experience"], original if isinstance(original, list) else [])
-    own = profile.get("basics") if isinstance(profile.get("basics"), dict) else {}
-    contact = {f: own[f] for f in CONTACT if isinstance(own.get(f), str) and own[f].strip()}
-    source = content_rules.normalise("site", {"basics": {**contact, **basics}, **source})
+    source = with_contact({"basics": basics, **source}, profile)
     logger.info(
         "Scope: %d documents, %d entries kept, %d left out by code",
         len(documents),

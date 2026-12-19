@@ -139,6 +139,11 @@ async def generate_portfolio(
         await site_service.check_address(db, user_id, user.username, portfolio=True)
     except site_service.AddressTaken as taken:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(taken))
+    behind = site_service.page_is_behind(
+        await site_service._own_portfolio(db, user_id), request.model_fields_set, request.documents_seen
+    )
+    if behind:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=behind)
     documents = await _choice(db, user_id, request.document_ids)
 
     try:
@@ -458,6 +463,11 @@ async def make_site_again(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=BEING_MADE_ALREADY)
     if site.job_posting_id is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=POSTING_GONE)
+    behind = site_service.page_is_behind(
+        site, request.model_fields_set if request is not None else set(), request.documents_seen if request is not None else None
+    )
+    if behind:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=behind)
     documents = await _choice(db, user_id, request.document_ids if request is not None else None)
     # One conditional UPDATE, so that two quick presses queue one job. A deleted posting
     # empties job_posting_id: the build would have nothing to tailor to.

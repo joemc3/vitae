@@ -2,6 +2,7 @@
 words of the scope call, what a row says about its documents, and the time a site job has.
 Invented people only."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from app import worker
@@ -136,3 +137,155 @@ def test_taking_the_choice_back_keeps_the_last_choice_asked_for():
     site = _site(documents=[{"id": "1", "name": "a"}], source={"x": 1}, source_read_at="t", left_out=[])
     site_service.forget_source(site)
     assert (site.source, site.source_read_at, site.left_out) == (None, None, None) and site.documents
+
+
+# --- a position or degree of a site's answer must be the source's entry ---------------------------
+
+
+def _held(answer, source, company=None):
+    kept, _ = only_from_source(answer, source, company, kind="site")
+    return kept
+
+
+SOURCE_2 = {
+    "experience": [
+        {"company": "Salt Quay Surveys", "title": "Surveyor", "start_date": "2018-03", "end_date": "2021"},
+        {"company": "Bluff & Sons Ltd"},
+        {"company": "Tern Works", "title": "Rigger"},
+    ],
+    "education": [
+        {"institution": "Lowmoor College", "degree": "BA", "field": "Geography", "end_date": "2012"},
+        {"institution": "Dunmere School"},
+    ],
+}
+
+
+def test_a_position_stays_only_when_it_is_an_entry_of_the_source():
+    answer = {
+        "experience": [
+            {"company": "Salt Quay Surveys", "title": "Chief Surveyor", "start_date": "2018"},  # reworded, same start
+            {"company": "Salt Quay Surveys", "title": "Director", "start_date": "2001", "end_date": "2005"},  # made up
+            {"company": "Tern Works", "title": "Cook"},  # the source's title at another place of work
+            {"company": "Bluff and Sons", "title": "Anything"},  # no title, no end: company alone is enough here
+            {"company": "Nowhere Inc", "title": "Surveyor"},  # the source's title at another company
+            {"title": "Rigger"},  # no company: the title alone
+            {"company": "Acme", "title": "Surveyor"},  # the posting's company, which the source does not have
+        ]
+    }
+    kept = _held(answer, SOURCE_2, "Acme")["experience"]
+    assert [(e.get("company"), e["title"]) for e in kept] == [
+        ("Salt Quay Surveys", "Chief Surveyor"),
+        ("Bluff and Sons", "Anything"),
+        (None, "Rigger"),
+    ] or [e["title"] for e in kept] == ["Chief Surveyor", "Anything", "Rigger"]
+
+
+def test_a_second_position_made_up_at_a_real_employer_is_gone():
+    kept = _held({"experience": [{"company": "Salt Quay Surveys", "title": "Principal", "start_date": "2002"}]}, SOURCE_2)
+    assert kept["experience"] == []
+
+
+def test_a_degree_stays_only_when_it_is_an_entry_of_the_source():
+    answer = {
+        "education": [
+            {"institution": "Lowmoor College", "degree": "PhD"},  # a PhD made up at a real school
+            {"institution": "Lowmoor College", "degree": "Bachelor", "field": "Geography"},
+            {"institution": "Lowmoor College", "degree": "MA", "end_date": "2012"},  # the same year
+            {"institution": "Dunmere School", "degree": "Anything"},  # the source says nothing else
+            {"institution": "Elsewhere University", "degree": "BA"},  # the degree at another school
+            {"degree": "BA Geography"},  # no school: the degree alone
+        ]
+    }
+    kept = _held(answer, SOURCE_2)["education"]
+    assert [(e.get("institution"), e["degree"]) for e in kept] == [
+        ("Lowmoor College", "Bachelor"),
+        ("Lowmoor College", "MA"),
+        ("Dunmere School", "Anything"),
+        (None, "BA Geography"),
+    ]
+
+
+# --- the profile's free text goes to the scope call only where a chosen text backs it -------------
+
+
+def _prompt(profile, text):
+    return build_messages(profile, [("a.txt", text)])[1]["content"]
+
+
+def test_a_bullet_no_chosen_text_backs_is_not_sent_but_a_corrected_one_is():
+    profile = {
+        "experience": [
+            {
+                "company": "Salt Quay Surveys",
+                "title": "Surveyor",
+                "description": "Ran the harbour survey programme across nine ports",
+                "highlights": [
+                    "Cut the survey backlog by forty percent",  # corrected wording of what the document says
+                    "Negotiated the secret Osprey layoffs with unions",  # from another document
+                    "Ok",  # nothing that says anything
+                ],
+            }
+        ],
+        "projects": [
+            {
+                "name": "Tide Atlas",
+                "description": "A printed atlas of every tide table",
+                "outcomes": ["Sold 4000 copies", "Won the Osprey medal in 1999"],
+                "technologies": ["Python", "Fortran"],
+            }
+        ],
+        "education": [{"institution": "Lowmoor College", "degree": "BA", "notes": "Dissertation on estuary silting"}],
+    }
+    text = (
+        "SALT QUAY SURVEYS. Surveyor. Cut the survey back-\nlog by 40 percent and ran the harbour survey programme "
+        "across NINE ports. The Tide Atlas: a printed atlas of every tide table, which sold 4000 copies. Built in PYTHON."
+        " Lowmoor College: a dissertation on estuary silting."
+    )
+    sent = _prompt(profile, text)
+    assert "Ran the harbour survey programme" in sent  # upper case, a word broken by a line end
+    assert "Cut the survey backlog" in sent
+    assert "Osprey" not in sent and '"Ok"' not in sent
+    assert "A printed atlas of every tide table" in sent and "Sold 4000 copies" in sent
+    assert "Fortran" not in sent and "Python" in sent
+    assert "Dissertation on estuary silting" in sent
+    # names, titles and dates are never held back
+    assert "Salt Quay Surveys" in sent and "Surveyor" in sent and "Tide Atlas" in sent and "Lowmoor College" in sent
+
+
+def test_accents_and_numbers_count_when_the_words_are_backed():
+    profile = {"experience": [{"company": "Café Nord", "title": "Cook", "highlights": ["Served 250 déjeuners every week", "Served 90000 déjeuners in Zürich"]}]}
+    sent = _prompt(profile, "Cafe Nord. Served 250 dejeuners every WEEK.")
+    assert "Served 250 déjeuners every week" in sent and "90000" not in sent
+
+
+def test_a_text_with_nothing_that_says_something_is_not_sent():
+    profile = {"experience": [{"company": "A Co", "title": "Cook", "description": "Did it", "highlights": ["Led a"]}]}
+    sent = _prompt(profile, "Did it. Led a team.")
+    assert "Did it" not in sent.split("<profile>")[1] and "Led a" not in sent.split("<profile>")[1]
+
+
+# --- the pages are copied in an order that never names a missing file -----------------------------
+
+
+def test_the_public_folder_gets_the_scripts_first_and_the_pages_last(tmp_path, monkeypatch):
+    import shutil as shutil_module
+
+    from app.services import public_files
+
+    built, public = tmp_path / "built", tmp_path / "public"
+    for name in ("index.html", "404.html", "robots.txt", "_next/static/a.js", "_next/static/b.css", "about/index.html"):
+        (built / name).parent.mkdir(parents=True, exist_ok=True)
+        (built / name).write_text(name)
+    (public / "preview").mkdir(parents=True)
+    (public / "preview/index.html").write_text("old")
+    (public / "kept.txt").write_text("kept")
+    order = []
+    real = shutil_module.copyfile
+    monkeypatch.setattr(public_files.shutil, "copyfile", lambda a, b: (order.append(Path(a).relative_to(built).as_posix()), real(a, b))[1])
+    public_files.publish_pages(built, public)
+    names = [n for n in order]
+    assert names.index("_next/static/a.js") < names.index("robots.txt") < names.index("index.html")
+    assert set(names[-3:]) == {"index.html", "404.html", "about/index.html"}
+    assert (public / "_next/static/b.css").read_text() == "_next/static/b.css" and (public / "about/index.html").is_file()
+    assert not (public / "preview").exists() and (public / "kept.txt").read_text() == "kept"
+    assert not any(p.name.startswith(".") for p in public.rglob("*"))

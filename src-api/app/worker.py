@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import os
+import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -36,6 +37,7 @@ from app.services.profile_tailor import tailor_profile
 from app.services.public_files import (
     photo_name,
     publish_general_resume,
+    publish_pages,
     publish_photo,
     remove_deleted_sites,
     remove_files_of_deleted_site,
@@ -263,18 +265,17 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
 async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at) -> bool:
     """Store the text that has just become public, keeping the old one as a version when it cannot be had again.
 
-    Called as soon as the pages are in the public folder, whatever the row says by then (asked
-    for again, ended by the API): the stored text is what visitors see, or the app would show
+    Called by `_publish_site`, in the transaction that holds the row's lock and has just copied the
+    pages into the public folder, so that the stored text is what visitors see, or the app would show
     one text and say it is another. The status is not touched; `_finish_site` does that. The old
     text is kept when the person saved changes to it (`content_saved_at`) or when it was a
     model's (another build would give another answer: a tailored site, or a portfolio made from
     chosen documents). A portfolio nobody edited is only the profile, which has its own versions.
     False when the row is gone.
 
-    Only a job that builds from the profile comes here. A row that says by now that it is built from
-    its text has a text waiting to be published (a save, a put back or "Publish this text" came
-    while this job ran; the last one leaves the revision as it was): this job's own text must not
-    replace it, so nothing is stored and the pages stay as built until that job runs.
+    Only a job that builds from the profile comes here. `_publish_site` has already refused a row that
+    says it is built from its text (a saved text waits to be published): this job's own text must
+    not replace it. The same check is made again here, for any other caller.
     """
     site = (
         await session.execute(
@@ -302,6 +303,55 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     return True
 
 
+async def _still_this_making(session, run: _SiteRun, site_id: uuid.UUID, began_with, lock: bool = False) -> bool:
+    """Whether the row still is the making this job began: it exists and its choice is the one the job began with.
+
+    The same choice, or none and none, goes on. With `lock` the row is locked and stays so until the
+    caller's transaction ends. When it is not, the transaction is ended here, so that nothing stays
+    open or locked; what was asked for again is queued for its own job, or the row ended and says so.
+    """
+    query = select(Site.documents).where(Site.id == site_id)
+    found = (await session.execute(query.with_for_update() if lock else query)).first()
+    if found is None:
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was deleted while it was made; nothing is published")
+        return False
+    if found[0] != began_with:
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was asked for again with another choice; this build is not published")
+        return False
+    return True
+
+
+async def _publish_site(
+    session, run: _SiteRun, site_id, began_with, from_content: bool, built: Path, public: Path,
+    content: dict, tailored: bool | None, read_at,
+) -> bool:
+    """Make a finished build public, in one transaction that holds the site's row. False: nothing was published.
+
+    Nothing is published when the row is gone, when its choice is not the one this job began with
+    (the job that replaced it is queued, or the row ended and says so), or, for a build from the
+    profile, when the row says `content` with a text there: a saved text waits to be published, and
+    its own job follows. Otherwise the pages are copied into the public folder with the lock held
+    and, for a build from the profile, the text is stored before the transaction ends.
+    """
+    if not await _still_this_making(session, run, site_id, began_with, lock=True):
+        return False
+    site = (
+        await session.execute(select(Site).where(Site.id == site_id).execution_options(populate_existing=True))
+    ).scalar_one()
+    if not from_content and site.build_from == "content" and site.content is not None:
+        await session.rollback()
+        logger.info(f"Site {run.site_id}: a saved text is waiting to be published; this build is not")
+        return False
+    await asyncio.to_thread(publish_pages, built, public)
+    if from_content:
+        # Nothing to store: the pages now show the text that is stored.
+        await session.commit()
+        return True
+    return await _store_site_content(session, site_id, content, tailored, read_at)
+
+
 async def _generate_site(ctx, run: _SiteRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
@@ -323,6 +373,9 @@ async def _generate_site(ctx, run: _SiteRun):
 
         try:
             from_content = site.build_from == "content" and site.content is not None
+            # The choice this job began with: a request that replaces it while the job runs is a
+            # different making, and this one must not publish what the person has just taken out.
+            began_with = copy.deepcopy(site.documents)
             job_posting_dict = None
             tailored: bool | None = None
 
@@ -362,9 +415,6 @@ async def _generate_site(ctx, run: _SiteRun):
                 photo_path = profile.photo_path
                 await session.commit()
 
-                # The choice this job began with: a request that replaces it while the job runs is
-                # a different making, and this one must not publish what the person has just taken out.
-                began_with = copy.deepcopy(site.documents)
                 chosen = began_with is not None
 
                 # A targeted site needs its posting, looked for before any call is paid.
@@ -432,7 +482,8 @@ async def _generate_site(ctx, run: _SiteRun):
                     else:
                         # What an earlier run of this making kept, with its own date: a profile edit
                         # made since then leaves a portfolio out of date.
-                        source = copy.deepcopy(site.source)
+                        # Its contact details are today's: a phone number removed since is not published.
+                        source = document_scope.with_contact(copy.deepcopy(site.source), profile_data)
                         read_at = site.source_read_at
                     basis = source
 
@@ -475,16 +526,10 @@ async def _generate_site(ctx, run: _SiteRun):
                         logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
                         raise JobError(SITE_ANSWER_UNUSABLE)
 
-                # The last look before anything is public: the person may have asked for another choice
-                # (or none) while the model worked. Same choice, or both none, goes on as it always did.
-                now = (await session.execute(select(Site.documents).where(Site.id == site.id))).first()
-                if now is None:
-                    logger.info(f"Site {run.site_id} was deleted while it was made; nothing built")
-                    return
-                if now[0] != began_with:
-                    await session.rollback()
-                    logger.info(f"Site {run.site_id} was asked for again with another choice; this build is not published")
-                    return
+            # An early look, to save a build: the person may have asked for another choice (or none)
+            # while the model worked. The one that counts is made under the row's lock after the build.
+            if not await _still_this_making(session, run, site.id, began_with):
+                return
 
             # The link to the general resume, if one is published for the portfolio.
             has_resume = await has_public_resume(session, site.user_id)
@@ -503,7 +548,13 @@ async def _generate_site(ctx, run: _SiteRun):
                     photo_address = f"profile-photo/{published_name}"
 
             # Build and write input
-            output_dir = str(Path(settings.output_dir) / site.output_path)
+            # The build goes into a folder of this job, never into the public one: the wait behind other
+            # builds and the build itself come after any look at the row, and a making that has been
+            # replaced by then must not become public. The pages are copied over when it is done, under
+            # the row's lock. A killed run may have left files there.
+            output_dir = str(Path(settings.generation_dir) / str(site.id) / "site")
+            await asyncio.to_thread(shutil.rmtree, output_dir, True)
+            public_dir = Path(settings.output_dir) / site.output_path
             input_data = build_input_json(
                 site_id=site.id,
                 site_type=site.type,
@@ -520,19 +571,18 @@ async def _generate_site(ctx, run: _SiteRun):
             # Run generator
             await run_generator(input_path)
 
-            # The pages are public now: their text is stored at once, and the old one goes into a
-            # version, in one transaction that holds the row. Never held over the AI call or the
-            # build. What fails after this leaves the text that visitors see.
-            if from_content:
-                # Nothing to store: the pages now show the text that is stored. Only a deleted row ends it.
-                if await session.get(Site, site.id, populate_existing=True) is None:
-                    logger.info(f"Site {run.site_id} was deleted while it was published; nothing to do")
-                    return
-            elif not await _store_site_content(session, site.id, content, tailored, read_at):
-                logger.info(f"Site {run.site_id} was deleted while it was built; nothing stored")
+            # Public from here on: under the row's lock the pages are copied over and, for a build from
+            # the profile, their text is stored in the same transaction, the old one going into a
+            # version. Never held over the AI call or the build. What fails after this leaves the text
+            # that visitors see.
+            published = await _publish_site(
+                session, run, site.id, began_with, from_content, Path(output_dir), public_dir, content, tailored,
+                None if from_content else read_at,
+            )
+            if not published:
                 return
 
-            await asyncio.to_thread(publish_photo, Path(output_dir), photo_source, published_name)
+            await asyncio.to_thread(publish_photo, public_dir, photo_source, published_name)
             if site.type == "portfolio":
                 await publish_general_resume(session, site.user_id)
 

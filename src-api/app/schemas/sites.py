@@ -12,9 +12,13 @@ SiteStatus = Literal["queued", "generating", "ready", "failed"]
 
 class PortfolioGenerateRequest(BaseModel):
     theme: str
-    # Ids of the documents to make it from; missing or null: the whole profile. Anything is
-    # taken here: `document_scope.choose` answers a wrong choice with one sentence.
+    # Ids of the documents to make it from; null: the whole profile. Anything is taken here:
+    # `document_scope.choose` answers a wrong choice with one sentence. A body without the field
+    # at all, for a site that has a choice, is a page older than that choice (`model_fields_set`).
     document_ids: Any = None
+    # The ids of the choice the dialog opened with (null: none). A press from a page that is behind
+    # the site's row is refused instead of publishing something else than was asked for.
+    documents_seen: Any = None
 
 
 class TargetedGenerateRequest(BaseModel):
@@ -24,8 +28,9 @@ class TargetedGenerateRequest(BaseModel):
 
 
 class AgainRequest(BaseModel):
-    # The whole body is optional: missing, or no `document_ids`, is the whole profile.
+    # The whole body is optional; see `PortfolioGenerateRequest` for the two fields.
     document_ids: Any = None
+    documents_seen: Any = None
 
 
 class SiteResponse(BaseModel):

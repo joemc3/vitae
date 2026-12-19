@@ -169,6 +169,31 @@ async def _requeue(
     return existing
 
 
+STALE_SEEN = "What this site is made from was changed since you opened this. Nothing was started. Look at the choice again."
+STALE_PAGE = "This page is older than the site's last choice of documents. Reload it and try again. Nothing was started."
+
+
+def page_is_behind(site: Site | None, fields_set: set[str], seen: object) -> str | None:
+    """The sentence for a 409 when a request comes from a page that does not know the site's choice; else None.
+
+    `fields_set` is what the body held (an `again` without a body holds nothing). Present and
+    different from the row's ids as a set: the page showed another choice. No `document_ids` at all,
+    and the row has a choice: an older page, or another tab, that cannot know of it, and whose
+    press would publish the whole profile. An explicit null without `documents_seen` is the whole
+    profile, as it always was. No site yet, or none with a choice: nothing to be behind.
+    """
+    if site is None:
+        return None
+    row = {str(d.get("id")) for d in site.documents if isinstance(d, dict)} if site.documents is not None else None
+    if "documents_seen" in fields_set:
+        shown = {str(x) for x in seen} if isinstance(seen, list) else None
+        if shown != row:
+            return STALE_SEEN
+    if "document_ids" not in fields_set and row is not None:
+        return STALE_PAGE
+    return None
+
+
 async def _own_portfolio(db: AsyncSession, user_id: uuid.UUID) -> Site | None:
     result = await db.execute(select(Site).where(Site.user_id == user_id, Site.type == "portfolio"))
     return result.scalar_one_or_none()

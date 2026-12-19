@@ -253,6 +253,8 @@ export interface PortfolioGenerateRequest {
   theme: string;
   /** null or missing: the whole profile; a list: only these documents. */
   document_ids?: string[] | null;
+  /** The ids of the last choice the dialog opened with (null for none): a page that is behind gets a 409. */
+  documents_seen?: string[] | null;
 }
 
 export interface TargetedGenerateRequest {

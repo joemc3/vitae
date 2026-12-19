@@ -11,8 +11,9 @@ import { useResumes } from '@/hooks/use-resumes';
 import { useNoModel } from '@/hooks/use-settings';
 import { useChoiceCanBeSent, useDropUnusable } from '@/hooks/use-documents';
 import { DocumentChoice } from '@/components/document-choice';
-import { NO_MODEL, idsOf } from '@/lib/document-choice';
-import { count, documentNames, madeFromWords, offeredResumeWords } from '@/lib/made-from';
+import { NO_MODEL, idsOf, sameChoice, statusOf } from '@/lib/document-choice';
+import { count, documentNames, madeFromWords } from '@/lib/made-from';
+import { OfferedResumeLine } from '@/components/offered-resume-line';
 import { useDrafts } from '@/contexts/drafts-context';
 import { draftKey } from '@/lib/draft-storage';
 import { ThemeGallery } from '@/components/ThemeGallery';
@@ -191,8 +192,6 @@ export default function SitesPage() {
   const portfolioOk = useChoiceCanBeSent(portfolioIds, noModel);
   const targetedOk = useChoiceCanBeSent(targetedIds, noModel);
   const dropUnusable = useDropUnusable();
-  const offered = resumes?.find((r) => r.newest_general);
-  const offeredWords = offeredResumeWords(offered?.documents, portfolioIds);
   const [showPreview, setShowPreview] = useState(false);
   const [previewSiteType, setPreviewSiteType] = useState<'portfolio' | 'targeted'>('portfolio');
 
@@ -200,12 +199,25 @@ export default function SitesPage() {
     setGenError('');
     choiceTouched.current = true;
     const ids = portfolioIds;
+    const seen = idsOf(portfolioAsked);
     try {
-      await genPortfolio.mutateAsync({ theme: selectedTheme, document_ids: ids });
+      await genPortfolio.mutateAsync({ theme: selectedTheme, document_ids: ids, documents_seen: seen });
       setShowPortfolioDialog(false);
     } catch (err) {
       setGenError(errorText(err));
-      if (ids) await dropUnusable(setPortfolioIds);
+      if (statusOf(err) === 409) {
+        // This page may be behind: if the row has another choice now, the dialog takes it.
+        try {
+          const { data } = await readSites();
+          const row = data?.find((s) => s.type === 'portfolio');
+          if (row && !sameChoice(idsOf(row.documents_asked), seen)) {
+            setPortfolioAsked(row.documents_asked ?? null);
+            setPortfolioIds(idsOf(row.documents_asked));
+          }
+        } catch {
+          // The row could not be read: the sentence stands.
+        }
+      } else if (ids) await dropUnusable(setPortfolioIds);
     }
   };
 
@@ -485,15 +497,7 @@ export default function SitesPage() {
               unavailable={noModel ? NO_MODEL : undefined}
               asked={portfolioAsked}
             />
-            {offeredWords && (
-              <p className="text-sm text-muted-foreground">
-                {offeredWords} Make a new one under{' '}
-                <Link to="/app/resumes" className="underline">
-                  Resumes
-                </Link>
-                .
-              </p>
-            )}
+            <OfferedResumeLine chosen={portfolioIds} />
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
             <DialogFooter>
               {PREVIEW_WORKS && (

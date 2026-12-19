@@ -489,11 +489,11 @@ async def test_the_old_text_of_a_portfolio_made_from_documents_is_kept_but_a_pla
     await portfolio(client, person, [cv])
     await run(session_factory, site_id)
     assert await versions(session_factory, site_id) == []  # a whole-profile portfolio nobody edited
-    await portfolio(client, person)
+    await portfolio(client, person, None)
     await run(session_factory, site_id)
     [kept] = await versions(session_factory, site_id)  # a model wrote the one from documents
     assert kept.reason == "again" and "MARKER-SUMMARY" not in shown(kept.content) and "Northwind" in shown(kept.content)
-    await portfolio(client, person)
+    await portfolio(client, person, None)
     await run(session_factory, site_id)
     assert len(await versions(session_factory, site_id)) == 1  # whole profile again: nothing new to keep
 
@@ -830,3 +830,285 @@ async def test_the_list_does_not_read_the_source_and_the_step_is_reading_while_i
     await run(session_factory, site_id)
     assert seen == ["reading", "reading"]
     assert (await get(client, person, site_id))["step"] is None
+
+
+# --- nothing of a making that was replaced becomes public --------------------------------------
+
+
+def _page(site) -> str:
+    from app.config import settings
+
+    return (Path(settings.output_dir) / site.output_path / "index.html").read_text()
+
+
+def _watch_build(monkeypatch, hook=None):
+    """The generator as the worker runs it: one build at a time, with `hook` run once inside it."""
+    import app.services.site_generator as generator
+    import app.worker as worker
+
+    real = worker.run_generator
+    once: list[int] = []
+
+    async def build(path):
+        async with generator._generator_lock:
+            if hook is not None and not once:
+                once.append(1)
+                await hook()
+            await real(path)
+
+    monkeypatch.setattr("app.worker.run_generator", build)
+
+
+@pytest.mark.parametrize("when", ["builds", "waits"])
+async def test_a_whole_profile_replaced_by_a_choice_is_never_public_even_when_the_second_job_fails(
+    client, session_factory, stand, monkeypatch, when
+):
+    import asyncio
+
+    import app.services.site_generator as generator
+
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = await made_portfolio(client, session_factory, person, [cv])
+    before = await row(session_factory, site_id)
+    page = _page(before)
+    assert "Harbor Light" not in page
+
+    assert (await portfolio(client, person, None)).status_code == 201  # by mistake: the whole profile
+
+    async def at_once_only_from_the_cv():
+        assert (await portfolio(client, person, [cv])).status_code == 201
+
+    if when == "builds":
+        _watch_build(monkeypatch, at_once_only_from_the_cv)
+        await run(session_factory, site_id)
+    else:
+        _watch_build(monkeypatch)
+        await generator._generator_lock.acquire()
+        job = asyncio.create_task(run(session_factory, site_id))
+        try:
+            await asyncio.sleep(1)  # the job is built and waits for the generator
+            await at_once_only_from_the_cv()
+        finally:
+            generator._generator_lock.release()
+        await job
+    after = await row(session_factory, site_id)
+    assert _page(after) == page and "Harbor Light" not in _page(after)
+    assert after.content == before.content and after.revision == before.revision
+    assert after.status == "queued" and after.documents == [{"id": cv, "name": "cv.txt"}]
+
+    # the job that replaced it fails for lack of a model: the page and the text from before stay
+    assert (await client.delete("/api/settings/api-keys/anthropic", headers=person.headers)).status_code == 204
+    await run(session_factory, site_id)
+    failed = await row(session_factory, site_id)
+    assert failed.status == "failed" and "No AI model" in failed.error_message
+    assert _page(failed) == page and failed.content == before.content
+
+
+async def test_a_choice_replaced_by_another_while_it_builds_publishes_only_the_last(client, session_factory, stand, monkeypatch):
+    person = await new_person(client, PROFILE)
+    cv, other = await two_documents(client, session_factory, person)
+    notes = await add_document(session_factory, person, "notes.txt", NOTES)
+    site_id = (await portfolio(client, person, [cv])).json()["id"]
+    stand.scope = [SCOPE_CV, SCOPE_NOTES]
+
+    async def another():
+        assert (await portfolio(client, person, [notes])).status_code == 201
+
+    _watch_build(monkeypatch, another)
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert site.content is None and site.status == "queued" and not (Path(await _output(session_factory, site_id)) / "index.html").exists()
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert site.status == "ready" and "Tidepool" in _page(site) and "Northwind" not in _page(site)
+
+
+async def test_the_same_choice_asked_for_twice_goes_on_as_before(client, session_factory, stand, monkeypatch):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = (await portfolio(client, person, [cv])).json()["id"]
+
+    async def again():
+        assert (await portfolio(client, person, [cv])).status_code == 201
+
+    _watch_build(monkeypatch, again)
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert "Northwind" in _page(site) and site.content is not None and site.status == "queued"
+
+
+async def test_a_saved_text_waiting_to_be_published_is_not_overtaken_by_a_build_from_the_profile(client, session_factory, stand, monkeypatch):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = await made_portfolio(client, session_factory, person, None)
+    before = await row(session_factory, site_id)
+    page = _page(before)
+    assert (await portfolio(client, person, None)).status_code == 201
+
+    async def saved_meanwhile():
+        # What a save does once the site is no longer being made from the profile.
+        await change(session_factory, site_id, build_from="content")
+
+    _watch_build(monkeypatch, saved_meanwhile)
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert _page(site) == page and site.content == before.content and site.revision == before.revision
+
+
+async def test_a_text_being_published_is_not_published_when_documents_were_asked_for_meanwhile(client, session_factory, stand, monkeypatch):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = await made_portfolio(client, session_factory, person, None)
+    opened = await _opened(client, person, site_id)
+    edited = {**opened["content"], "basics": {**opened["content"]["basics"], "title": "Saved title"}}
+    saved = await client.put(f"/api/sites/{site_id}/content", headers=person.headers, json={"revision": opened["revision"], "content": edited})
+    assert saved.status_code == 200
+    assert (await portfolio(client, person, [cv])).status_code == 201  # before the save's job began
+    await run(session_factory, site_id)  # the save's job: the row is another making now
+    assert "Saved title" not in _page(await row(session_factory, site_id))
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert site.status == "ready" and "Northwind" in _page(site) and "Harbor Light" not in _page(site)
+    assert any("Saved title" in shown(v.content) for v in await versions(session_factory, site_id))
+
+
+async def test_a_site_deleted_while_it_builds_leaves_no_folder(client, session_factory, stand, monkeypatch, folders):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = (await targeted(client, person, await new_posting(client, person), [cv])).json()["id"]
+    out = Path(await _output(session_factory, site_id))
+
+    async def deleted():
+        assert (await client.delete(f"/api/sites/{site_id}", headers=person.headers)).status_code == 204
+
+    _watch_build(monkeypatch, deleted)
+    await run(session_factory, site_id)
+    assert not out.exists() and not (folders / "generation" / site_id).exists()
+
+
+async def test_the_build_goes_into_a_folder_of_the_job_and_the_public_folder_gets_every_file(
+    client, session_factory, stand, folders, monkeypatch
+):
+    import app.worker as worker
+
+    seen = []
+    stand_build = worker.run_generator
+
+    async def build(path):
+        data = json.loads(Path(path).read_text())
+        seen.append(data["output_dir"])
+        out = Path(data["output_dir"])
+        (out / "_next/static").mkdir(parents=True, exist_ok=True)
+        (out / "_next/static/app.js").write_text("// script")
+        await stand_build(path)
+
+    person = await new_person(client, PROFILE)
+    site_id = await made_portfolio(client, session_factory, person)
+    public = Path(await _output(session_factory, site_id))
+    (public / "preview").mkdir(parents=True)  # what an earlier generator published
+    (public / "preview/index.html").write_text("old")
+    (public / "keep.txt").write_text("not ours to remove")
+    monkeypatch.setattr("app.worker.run_generator", build)
+    await portfolio(client, person, None)
+    await run(session_factory, site_id)
+    assert seen == [str(folders / "generation" / site_id / "site")]
+    assert (public / "_next/static/app.js").read_text() == "// script" and (public / "index.html").is_file()
+    assert not (public / "preview").exists() and (public / "keep.txt").exists()
+    assert not (folders / "generation" / site_id).exists()
+
+
+# --- a source used again has today's contact details ---------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["portfolio", "targeted"])
+async def test_retry_with_the_stored_source_publishes_todays_contact_details(client, session_factory, stand, kind):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    stand.breaks = True
+    site_id = await (made_portfolio if kind == "portfolio" else made_targeted)(client, session_factory, person, [cv])
+    failed = await row(session_factory, site_id)
+    assert failed.status == "failed" and failed.source["basics"]["phone"] == "+1 555 0100"
+    edited = json.loads(json.dumps(PROFILE))
+    del edited["basics"]["phone"]
+    edited["basics"]["email"] = "bramwell.new@example.com"
+    assert (await client.put("/api/profile", headers=person.headers, json=edited)).status_code == 200
+    stand.breaks = False
+    assert (await client.post(f"/api/sites/{site_id}/retry", headers=person.headers)).status_code == 200
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    assert site.status == "ready" and stand.kinds().count("scope") == 1
+    assert "555 0100" not in _page(site) and "555 0100" not in shown(site.content)
+    assert site.content["basics"]["email"] == "bramwell.new@example.com" and "phone" not in site.content["basics"]
+    assert site.source["basics"]["phone"] == "+1 555 0100" and site.source_read_at == failed.source_read_at
+
+
+# --- a request from a page that is behind -------------------------------------------------------
+
+
+async def _with_a_choice(client, session_factory, stand):
+    person = await new_person(client, PROFILE)
+    cv, other = await two_documents(client, session_factory, person)
+    pid = await made_portfolio(client, session_factory, person, [cv])
+    tid = await made_targeted(client, session_factory, person, [cv, other])
+    return person, cv, other, pid, tid
+
+
+def _routes(client, person, pid, tid):
+    async def portfolio_route(**body):
+        return await client.post("/api/sites/portfolio", headers=person.headers, json={"theme": "minimal", **body})
+
+    async def again_route(**body):
+        return await client.post(f"/api/sites/{tid}/again", headers=person.headers, json=body or None)
+
+    return {"portfolio": portfolio_route, "again": again_route}
+
+
+@pytest.mark.parametrize("route", ["portfolio", "again"])
+async def test_a_page_that_shows_another_choice_than_the_row_is_refused_and_nothing_is_started(client, session_factory, stand, route):
+    from app.services.site_service import STALE_PAGE, STALE_SEEN
+
+    person, cv, other, pid, tid = await _with_a_choice(client, session_factory, stand)
+    send = _routes(client, person, pid, tid)[route]
+    target = pid if route == "portfolio" else tid
+    row_ids = [cv] if route == "portfolio" else [cv, other]
+    before = await row(session_factory, target)
+
+    for body, sentence in (
+        ({"document_ids": row_ids, "documents_seen": []}, STALE_SEEN),
+        ({"document_ids": row_ids, "documents_seen": None}, STALE_SEEN),  # the page saw no choice, the row has one
+        ({"document_ids": None, "documents_seen": [other] if route == "portfolio" else [cv]}, STALE_SEEN),
+        ({"document_ids": row_ids}, None),  # no documents_seen at all: an old page that does send the field
+        ({}, STALE_PAGE),  # a body without document_ids: a page from before this version
+        ({"documents_seen": row_ids}, STALE_PAGE),
+    ):
+        answer = await send(**body)
+        if sentence is None:
+            assert answer.status_code in (200, 201), (body, answer.text)
+            await run(session_factory, target)
+            before = await row(session_factory, target)
+            continue
+        assert answer.status_code == 409 and answer.json()["detail"] == sentence, (body, answer.text)
+        now = await row(session_factory, target)
+        assert (now.status, now.documents, now.updated_at, now.source) == (before.status, before.documents, before.updated_at, before.source)
+    assert stand.kinds().count("scope") >= 2
+
+    # the same ids in another order, or an explicit null on a row without a choice, go through
+    ok = await send(document_ids=row_ids, documents_seen=list(reversed(row_ids)))
+    assert ok.status_code in (200, 201), ok.text
+    await run(session_factory, target)
+    whole = await send(document_ids=None, documents_seen=row_ids)
+    assert whole.status_code in (200, 201)
+    await run(session_factory, target)
+    assert (await row(session_factory, target)).documents is None
+    # without a choice on the row a body with no field is not behind anything
+    plain = await send()
+    assert plain.status_code in (200, 201), plain.text
+
+
+async def test_an_explicit_null_without_documents_seen_is_the_whole_profile_as_before(client, session_factory, stand):
+    person, cv, other, pid, tid = await _with_a_choice(client, session_factory, stand)
+    answer = await client.post("/api/sites/portfolio", headers=person.headers, json={"theme": "minimal", "document_ids": None})
+    assert answer.status_code == 201 and answer.json()["documents"] is None
+    fresh = await new_person(client, PROFILE)  # no portfolio yet: nothing to be behind
+    assert (await client.post("/api/sites/portfolio", headers=fresh.headers, json={"theme": "minimal"})).status_code == 201

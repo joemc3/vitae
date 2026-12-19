@@ -39,3 +39,13 @@ export function choiceCanBeSent(
 export function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x) => b.includes(x));
 }
+
+/** The same last choice (null is none), whatever the order. */
+export function sameChoice(a: string[] | null, b: string[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  return sameIds(a, b);
+}
+
+export function statusOf(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } } | null)?.response?.status;
+}

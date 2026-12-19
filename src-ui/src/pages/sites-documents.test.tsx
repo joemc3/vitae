@@ -157,7 +157,7 @@ describe('the portfolio dialog', () => {
     expect(box('garden-notes')).toBeChecked();
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1'] });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1'], documents_seen: ['d1'] });
   });
 
   it('never changes a choice the person has already made in the dialog', async () => {
@@ -185,7 +185,7 @@ describe('the portfolio dialog', () => {
     expect(whole()).toBeChecked();
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null, documents_seen: null });
   });
 
   it('opens with the last choice, also after a save took the text back, and sends what is ticked', async () => {
@@ -197,7 +197,7 @@ describe('the portfolio dialog', () => {
     fireEvent.click(box('orchard-cv'));
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1', 'd2'] });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1', 'd2'], documents_seen: ['d1'] });
   });
 
   it('follows the row at the second opening', async () => {
@@ -237,7 +237,7 @@ describe('the portfolio dialog', () => {
     expect(press('Regenerate')).toBeEnabled();
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1'] });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1'], documents_seen: ['d1', 'd9'] });
   });
 
   it('says it in the plural, and with no document left says what it says for none', async () => {
@@ -272,7 +272,7 @@ describe('the portfolio dialog', () => {
     expect(press('Regenerate')).toBeEnabled();
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null, documents_seen: ['d1'] });
   });
 
   it('shows a refusal inside the dialog, unticks what cannot be used, and keeps the choice', async () => {
@@ -317,6 +317,135 @@ describe('the portfolio dialog', () => {
       expect(offeredResumeWords([ch('a', 'a.pdf'), ch('b', 'b.pdf')], ['b', 'a'])).toBeNull();
       expect(offeredResumeWords([ch('a', 'a.pdf'), ch('b', 'b.pdf')], ['a'])).toContain('from 2 documents: a.pdf, b.pdf.');
     });
+  });
+});
+
+describe('the line about the general resume needs one', () => {
+  const chosen = [ch('d1', 'garden-notes.pdf')];
+  it('says nothing when there is no general resume', async () => {
+    getResumes.mockResolvedValue([resume({ newest_general: false })]);
+    getSites.mockResolvedValue([site({ documents_asked: chosen })]);
+    await openPortfolio();
+    expect(dialog()).not.toHaveTextContent('Visitors can still download');
+  });
+  it('says nothing when the list could not be loaded', async () => {
+    getResumes.mockRejectedValue(new Error('down'));
+    getSites.mockResolvedValue([site({ documents_asked: chosen })]);
+    await openPortfolio();
+    expect(dialog()).not.toHaveTextContent('Visitors can still download');
+  });
+  it('is in the dialog of the portfolio page too', async () => {
+    getResumes.mockResolvedValue([resume({ documents: [ch('d5', 'x.pdf')] })]);
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: chosen }));
+    renderAt('/app/sites/s1');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
+    await settle();
+    expect(dialog()).toHaveTextContent('It was made from 1 other document: x.pdf.');
+    expect(within(dialog()).getByRole('link', { name: 'Resumes' })).toBeInTheDocument();
+  });
+});
+
+describe('a page that is behind', () => {
+  const other = [ch('d2', 'orchard-cv.docx')];
+  const conflict = { response: { status: 409, data: { detail: 'The choice was changed since this was shown.' } } };
+
+  it('a new portfolio sends documents_seen null; a new targeted site sends none', async () => {
+    getSites.mockResolvedValue([]);
+    await openPortfolio();
+    fireEvent.click(press('Generate'));
+    await settle();
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null, documents_seen: null });
+    getSites.mockResolvedValue([]);
+  });
+
+  it('the list: after a 409 with another choice on the row the dialog stays and takes it', async () => {
+    const row = site({ documents_asked: [ch('d1', 'garden-notes.pdf')] });
+    getSites.mockResolvedValue([row]);
+    await openPortfolio();
+    getSites.mockResolvedValue([site({ documents_asked: other })]);
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(within(dialog()).getByText('The choice was changed since this was shown.')).toBeInTheDocument();
+    expect(box('orchard-cv')).toBeChecked();
+    expect(box('garden-notes')).not.toBeChecked();
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(generatePortfolio).toHaveBeenLastCalledWith({ theme: 'onyx', document_ids: ['d2'], documents_seen: ['d2'] });
+  });
+
+  it('the list: a 409 with the same choice leaves the ticks', async () => {
+    getSites.mockResolvedValue([site({ documents_asked: [ch('d1', 'garden-notes.pdf'), ch('d2', 'orchard-cv.docx')] })]);
+    await openPortfolio();
+    fireEvent.click(box('orchard-cv'));
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(within(dialog()).getByText('The choice was changed since this was shown.')).toBeInTheDocument();
+    expect(box('garden-notes')).toBeChecked();
+    expect(box('orchard-cv')).not.toBeChecked();
+  });
+
+  it('the page with a dialog: another choice on the row is taken, the next press sends it as seen', async () => {
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: [ch('d1', 'garden-notes.pdf')] }));
+    renderAt('/app/sites/s1');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
+    await settle();
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: other }));
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(within(dialog()).getByText('The choice was changed since this was shown.')).toBeInTheDocument();
+    expect(box('orchard-cv')).toBeChecked();
+    expect(box('garden-notes')).not.toBeChecked();
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(generatePortfolio).toHaveBeenLastCalledWith({ theme: 'onyx', document_ids: ['d2'], documents_seen: ['d2'] });
+  });
+
+  it('the page with a dialog: a 409 with the same choice leaves the ticks', async () => {
+    getSite.mockResolvedValue(targeted({ documents_asked: [ch('d1', 'garden-notes.pdf'), ch('d2', 'orchard-cv.docx')] }));
+    renderAt('/app/sites/s2');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Make again' }));
+    await settle();
+    fireEvent.click(box('orchard-cv'));
+    makeAgain.mockRejectedValueOnce({ response: { status: 409, data: { detail: 'It is being made.' } } });
+    fireEvent.click(press('Make again'));
+    await settle();
+    expect(within(dialog()).getByText('It is being made.')).toBeInTheDocument();
+    expect(box('garden-notes')).toBeChecked();
+    expect(box('orchard-cv')).not.toBeChecked();
+    expect(makeAgain).toHaveBeenCalledWith('s2', ['d1'], ['d1', 'd2']);
+  });
+
+  it('the page without a dialog: opens it with the row\'s choice after a 409', async () => {
+    getSite.mockResolvedValue(site({ stale: true }));
+    renderAt('/app/sites/s1');
+    await settle();
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    // The first look (before the press) is as the page has it; the one after the refusal has another choice.
+    getSite.mockResolvedValueOnce(site({ stale: true }));
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: other }));
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
+    await settle();
+    expect(dialog()).toHaveTextContent('The choice was changed since this was shown.');
+    expect(box('orchard-cv')).toBeChecked();
+    expect(generatePortfolio).toHaveBeenCalledTimes(1);
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null, documents_seen: null });
+  });
+
+  it('the page without a dialog: a 409 with the same choice shows the sentence and opens nothing', async () => {
+    getSite.mockResolvedValue(site({ stale: true }));
+    renderAt('/app/sites/s1');
+    await settle();
+    generatePortfolio.mockRejectedValueOnce({ response: { status: 409, data: { detail: 'It is being made.' } } });
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('It is being made.')).toBeInTheDocument();
   });
 });
 
@@ -481,7 +610,7 @@ describe('the site page', () => {
     fireEvent.click(box('orchard-cv'));
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1', 'd2'] });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: ['d1', 'd2'], documents_seen: ['d1'] });
   });
 
   it('Regenerate without a dialog reads the row first: a choice made in another tab opens the dialog', async () => {
@@ -517,7 +646,7 @@ describe('the site page', () => {
     expect(dialog()).toHaveTextContent('Its text is written anew from your profile as it is now.');
     fireEvent.click(press('Regenerate'));
     await settle();
-    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null });
+    expect(generatePortfolio).toHaveBeenCalledWith({ theme: 'onyx', document_ids: null, documents_seen: ['d1'] });
   });
 
   it('Make again sends what is ticked, and null for the whole profile', async () => {
@@ -530,7 +659,7 @@ describe('the site page', () => {
     expect(box('orchard-cv')).toBeChecked();
     fireEvent.click(press('Make again'));
     await settle();
-    expect(makeAgain).toHaveBeenCalledWith('s2', ['d2']);
+    expect(makeAgain).toHaveBeenCalledWith('s2', ['d2'], ['d2']);
   });
 
   it('Make again without a choice starts with the whole profile', async () => {
@@ -544,7 +673,7 @@ describe('the site page', () => {
     fireEvent.click(box('garden-notes'));
     fireEvent.click(press('Make again'));
     await settle();
-    expect(makeAgain).toHaveBeenCalledWith('s2', ['d1']);
+    expect(makeAgain).toHaveBeenCalledWith('s2', ['d1'], null);
   });
 
   it('a refusal stays in the dialog with the choice kept', async () => {
