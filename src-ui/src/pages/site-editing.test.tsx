@@ -233,7 +233,7 @@ describe('Typing, saving and publishing', () => {
     expect(bar()).toBeNull();
     expect(screen.getByText('Click a text to change it.')).toBeInTheDocument();
     expect(screen.getByText('Changes here are on this site only. Your profile stays as it is.')).toBeInTheDocument();
-    expect(screen.getByText(/Not changed here: your photo, the titles of the sections, a job's location, and the addresses behind links/)).toBeInTheDocument();
+    expect(screen.getByText(/Not typed here: your photo, the titles of the sections, a job's location, and the addresses behind links/)).toBeInTheDocument();
   });
 
   it('saves with the revision it began from, then says it is publishing and that visitors see the old page', async () => {
@@ -373,7 +373,7 @@ describe('Somebody else saved, or the site was made again', () => {
     await settle();
     await click('Load the stored one');
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText(/Your changes here are thrown away, and the stored site is shown instead\.$/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Your changes here are thrown away, and the stored site is shown instead. The conversation stays\.$/)).toBeInTheDocument();
     await act(async () => void fireEvent.click(within(dialog).getByRole('button', { name: 'Load the stored one' })));
     await settle();
     expect(drafts.get('site:s1')).toBeUndefined();

@@ -337,7 +337,10 @@ async def test_a_wrong_answer_is_asked_again_once_and_then_ends_in_a_sentence(cl
     bad = reply({"experience": [{"company": "Lantern Yard", "mood": "calm", "bullets": ["a"]}]})
     api.answer(bad, reply({"summary": "Plans."}))
     found = events((await ask(client, person, resume_id)).text)
-    assert found[-1] == ("change", {"sections": {"summary": "Plans."}, "note": "Done.", "check": [], "renamed": []})
+    assert found[-1] == (
+        "change",
+        {"sections": {"summary": "Plans."}, "note": "Done.", "check": [], "renamed": [], "unmarked": [], "not_shown": []},
+    )
     assert len(api.requests) == 2 and "experience 1, mood" in json.dumps(api.requests[1])
     api.answer(bad, bad)
     found = events((await ask(client, person, resume_id)).text)

@@ -504,7 +504,8 @@ def test_a_reworded_title_on_an_entry_that_is_there_is_renamed_not_invented():
     # An entry beyond the draft's, or at another place, is not a rewording.
     extra = [*DRAFT["experience"], {"company": "Moss & Co.", "title": "Head of Cloud", "start_date": "2010", "bullets": ["x"]}]
     result = renamed_of({"experience": extra})
-    assert result.renamed == [] and result.check == ["Experience: Head of Cloud, Moss & Co."]
+    # (2010 stands in no known text: a date nobody said is named too.)
+    assert result.renamed == [] and result.check == ["Experience: Head of Cloud, Moss & Co.", "the date 2010"]
     # The posting's company is never a rewording (and is refused outright when nobody spoke of it).
     assert "never worked at the company of the posting" in told_of(
         answer({"experience": [{**DRAFT["experience"][0], "company": "Acme Rockets", "title": "X"}, DRAFT["experience"][1]]}),
@@ -564,7 +565,8 @@ def test_an_invented_position_does_not_pass_as_renamed():
     kase = case(draft=draft, source=draft)
     for answered in ([new, a, b], [{**new, "start_date": "2024"}, a], [a, b, new]):
         change = check_answer(answer({"experience": answered}), kase)
-        assert change.check == ["Experience: Head of Orchards, Larkfield Orchards"] and change.renamed == []
+        invented_year = ["the date 2024"] if "2024" in json.dumps(answered) else []
+        assert change.check == ["Experience: Head of Orchards, Larkfield Orchards", *invented_year] and change.renamed == []
     # The old one really gone: a fact, unless the new title is the posting's own.
     assert check_answer(answer({"experience": [new, b]}), kase).renamed == [{"from": "Senior Bookkeeper", "to": "Head of Orchards"}]
     asked = case(draft=draft, source=draft, posting={**POSTING, "title": "Head of Orchards"})

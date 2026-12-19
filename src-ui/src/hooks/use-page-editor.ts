@@ -12,7 +12,7 @@ import { companiesOfHtml } from '@/components/page-editor/experience-rules';
 import type { HeldEvent } from '@/components/page-editor/frame';
 import { draftKey, type DraftKind } from '@/lib/draft-storage';
 import { useChats } from '@/contexts/chats-context';
-import { afterReplaced, afterThrownAway, inEffectIds, markSaved, saveReason } from '@/lib/chat';
+import { afterReplaced, afterThrownAway, inEffectIds, markSaved, rememberRevision, saveReason, tellRevision } from '@/lib/chat';
 
 export const UNKNOWN =
   'The server did not answer, or failed: it is not known whether this was saved. Saving again is safe.';
@@ -184,10 +184,10 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
     return next;
   };
   /** What was stored holds what was sent (a save that was answered, or found to be ours): its changes are saved as they are now. */
-  const markSent = () => {
+  const markSent = (revision: number) => {
     const ids = sending.current?.ids ?? inEffectIds(chats.now(key).turns);
     sending.current = null;
-    chats.update(key, (c) => ({ ...c, turns: markSaved(c.turns, ids) }));
+    chats.update(key, (c) => rememberRevision({ ...c, turns: markSaved(c.turns, ids) }, revision));
   };
 
   // On opening.
@@ -222,24 +222,40 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
       ...st, base: stored, now, unanswered: null, conflict: false,
     });
     if (!hasUnsaved(s)) {
-      if (sameContent(shape, s.now, stored.content)) drafts.edit(key, null, (st) => rebase(st));
-      else {
+      if (sameContent(shape, s.now, stored.content)) {
+        drafts.edit(key, null, (st) => rebase(st));
+        // The same text under another number: what the turns said still holds.
+        chats.update(key, (c) => rememberRevision(c, stored.revision));
+      } else {
         // A draft begun anew has no undo steps: what the turns began from is not known any more.
         chats.forgetSteps(key);
-        chats.update(key, afterReplaced);
+        chats.update(key, (c) => afterReplaced(c, stored.revision));
         const fresh = drafts.edit(key, null, () => startDraft(shape, stored));
         if (fresh) ask(fresh.now);
       }
     } else if (sameContent(shape, s.now, stored.content) || (s.unanswered !== null && sameContent(shape, s.unanswered, stored.content))) {
       // It was our own save.
       drafts.edit(key, null, (st) => rebase(st));
-      markSent();
+      markSent(stored.revision);
       setNotice((n) => (n === UNKNOWN ? '' : n));
     } else if (!s.conflict) {
       drafts.edit(key, null, (st) => ({ ...st, conflict: true }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server]);
+
+  // No draft, and the stored text is another one than the turns spoke of (a new making, another tab, a
+  // page opened again): no change of the conversation is in the page. With a draft the rules above decide.
+  const heldRevision = server?.revision;
+  useEffect(() => {
+    if (heldRevision === undefined || draft || savingRef.current) return;
+    const c = chats.now(key);
+    const next = tellRevision(c, heldRevision);
+    if (next === c) return;
+    if (next.turns !== c.turns || next.before !== c.before) chats.forgetSteps(key);
+    chats.update(key, () => next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heldRevision, !!draft]);
 
   const edit = useCallback(
     (fn: (s: DraftState) => DraftState) => {
@@ -810,11 +826,13 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
             // Also while holding: the line the cursor goes to may not be in what is stored (blank lines go).
             const holdBack = !typedSince && (!!cursor.current || holdRef.current) && !sameStructure(shape, data.content, sent);
             takeLater.current = holdBack ? data : null;
+            // Said before the page reads what was stored: it is our own, and no turn is told undone for it.
+            chats.update(key, (c) => rememberRevision(c, data.revision));
             swapNow((st) => ({
               ...st, base: baseOf(data), now: st.now === sent && !holdBack ? data.content : st.now, unanswered: null, conflict: false,
             }));
             await putStored(data);
-            markSent();
+            markSent(data.revision);
             setSaved(true);
             if (!holdBack && !same(data.content, sent)) {
               const now = drafts.get(key)?.now;
@@ -860,10 +878,11 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
             (now.unanswered !== null && sameContent(shape, now.unanswered, fresh.content))
           ) {
             // It was our own: go on from what is stored.
+            chats.update(key, (c) => rememberRevision(c, fresh.revision));
             swapNow((st) => ({
               ...st, base: baseOf(fresh), now: st.now === sent ? fresh.content : st.now, unanswered: null, conflict: false,
             }));
-            markSent();
+            markSent(fresh.revision);
             continue;
           }
           drafts.edit(key, null, (st) => ({ ...st, unanswered: null, conflict: true }));
@@ -886,7 +905,8 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
     await putStored(fresh);
     drafts.forget(key);
     chats.forgetSteps(key);
-    chats.update(key, (c) => ({ ...c, turns: afterThrownAway(c.turns) }));
+    // Somebody else's text (another tab, a new making) may not even have what was saved here before.
+    chats.update(key, (c) => tellRevision({ ...c, turns: afterThrownAway(c.turns) }, fresh.revision));
     clearSaying();
     ask(fresh.content);
   }, [drafts, chats, key, fetchStored, putStored, ask]);
@@ -898,6 +918,8 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
     holding,
     bare,
     asking,
+    /** The revision of the stored text the draft began from (or the stored one). */
+    revision: draft?.base.revision ?? server?.revision,
     beginAsking, endAsking, applyChange, releaseCursor, undoChange, focusGuard,
     where,
     groups,

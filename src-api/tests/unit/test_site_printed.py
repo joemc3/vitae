@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 from app.services.profile_transform import transform_profile_for_generator
-from app.services.site_printed import PRINTED, printed
+from app.services.content_rules import SITE
+from app.services.site_printed import PRINTED, not_shown, printed, unmarked
 
 from .test_marked_data import MARKED_PROFILE, PIXEL
 
@@ -82,3 +83,78 @@ def test_a_missing_renderer_fails_and_says_how_to_build_it(monkeypatch, tmp_path
     monkeypatch.setitem(globals(), "DIST", tmp_path)
     with pytest.raises(AssertionError, match="npm run build:view"):
         _renderer()
+
+
+_DATES = ("start_date", "end_date", "date", "date_obtained", "expiration")
+
+
+def _marker(section: str, field: str) -> str:
+    """What stands nowhere else: a word, and for a date a year of its own (the page takes dates apart)."""
+    if field in _DATES:
+        return str(1900 + 10 * list(SITE).index(section) + _DATES.index(field))
+    return f"zq{section}{field}".replace("_", "")
+
+
+def _profile_with_a_value_in_every_field() -> dict:
+    """One entry per section, each field holding a text that stands nowhere else; an address
+    field holds an address that has it in its path; a date holds a date (the page takes it apart)."""
+    profile: dict = {}
+    for name, section in SITE.items():
+        entry: dict = {}
+        for field, kind in section.fields.items():
+            if field in ("employer_group", "current"):
+                continue
+            mark = _marker(name, field)
+            if field in ("start_date", "end_date", "date", "date_obtained", "expiration"):
+                entry[field] = _marker(name, field)
+            elif field in ("url", "linkedin", "website"):
+                entry[field] = f"https://{mark}.example.com/p"
+            elif kind == "list":
+                entry[field] = [mark]
+            else:
+                entry[field] = mark
+        profile[name] = entry if name == "basics" else [entry]
+    profile["basics"]["email"] = "zqbasicsemail@example.com"
+    return profile
+
+
+def _draw_profile(profile: dict, theme: str, kind: str) -> str:
+    data = transform_profile_for_generator(
+        profile, theme, kind, job_posting={"company": "Cairn & Compass", "title": "Head of Maps", "description": "x"},
+        has_resume=False, photo=None, paths=True,
+    )
+    run = subprocess.run(
+        ["node", str(_renderer())], input=json.dumps({"data": data, "policy": "default-src 'none'"}),
+        capture_output=True, text=True, timeout=20,
+    )
+    assert run.returncode == 0, run.stderr
+    return run.stdout
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("theme", sorted(PRINTED))
+def test_what_is_printed_unmarked_or_not_shown_is_what_the_page_does(theme, kind):
+    html = _draw_profile(_profile_with_a_value_in_every_field(), theme, kind)
+    shown, loose, hidden = printed(theme, kind), unmarked(theme, kind), not_shown(theme, kind)
+    wrong = []
+    for name, section in SITE.items():
+        for field in section.fields:
+            if field in ("employer_group", "current"):
+                continue
+            there = _marker(name, field) in html or _marker(name, field) in html.replace("&#x27;", "'")
+            is_shown = field in shown.get(name, ()) or field in loose.get(name, ())
+            if there != is_shown:
+                wrong.append((name, field, "on the page" if there else "not on the page"))
+            # Each field is in exactly one of the three tables.
+            places = [field in shown.get(name, ()), field in loose.get(name, ()), field in hidden.get(name, ())]
+            assert sum(places) == 1, (name, field)
+    assert not wrong, wrong
+
+
+def test_not_shown_has_every_field_of_a_section_that_is_not_shown_at_all():
+    assert set(not_shown("onyx", "targeted")["awards"]) == set(SITE["awards"].fields)
+    assert "employer_group" not in not_shown("onyx", "targeted").get("experience", ())
+    assert "current" not in not_shown("onyx", "targeted").get("experience", ())
+    assert "publications" not in not_shown("jade", "targeted")
+    assert not_shown("jade", "targeted")["education"] == ("start_date",)
+    assert not_shown("coral", "portfolio") == {"basics": ("location",), "experience": ("description",)}

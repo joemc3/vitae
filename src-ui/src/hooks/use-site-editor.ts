@@ -8,6 +8,9 @@ import type { SiteContent, SiteContentResponse } from '@/types/api';
 // shown as they are, and the draft stays.
 export const SITE_CONFLICT = 'This site was changed since you opened it. Nothing was saved.';
 
+/** Said when an answer comes after the site was changed or made anew. */
+export const SITE_CHANGED_MEANWHILE = 'This site was changed meanwhile, so the answer was not put in. Ask again.';
+
 const SITE: PageKind<SiteContentResponse> = {
   kind: 'site',
   shape: SITE_SHAPE_ALL,

@@ -70,6 +70,11 @@ class SiteResponse(BaseModel):
     documents_asked: list[DocumentRef] | None = None
     left_out: list[LeftOut] | None = None
     step: Literal["reading"] | None = None
+    # What a conversation beside the page may use besides its text, the posting and the person's
+    # words: what was read from the chosen documents, the profile as it is now (no choice of
+    # documents), or only the site's last saved text (documents were chosen, nothing read from
+    # them is there; the profile is never used then).
+    chat_source: Literal["profile", "documents", "text"] = "profile"
 
 
 class SiteContentResponse(BaseModel):
