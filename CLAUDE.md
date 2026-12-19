@@ -110,7 +110,7 @@ make check-image                          # Build the API image and start it wit
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
 
-**A Linux machine without the Docker daemon:** the `make` targets use rootless Podman's socket when there is no usable Docker socket (`Makefile`); for a bare `docker compose` or `pytest` set `DOCKER_HOST=unix:///run/user/<uid>/podman/podman.sock`. Host ports of the dev stack are set with `DEV_*_PORT` in `.env`. A real model without a key: Ollama beside the dev stack, see `docs/superpowers/plans/2026-12-18-build-order.md`.
+**A Linux machine without the Docker daemon:** the `make` targets use rootless Podman's socket when there is no usable Docker socket (`Makefile`); for a bare `docker compose` or `pytest` set `DOCKER_HOST=unix:///run/user/<uid>/podman/podman.sock`. Host ports of the dev stack are set with `DEV_*_PORT` in `.env`. A real model without a key: a local one through `ANTHROPIC_API_BASE` in `.env`, see `docs/superpowers/plans/2026-12-18-build-order.md`.
 
 ## The API/worker image fetches nothing at start
 

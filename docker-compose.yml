@@ -59,6 +59,8 @@ services:
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
       # A local model for development, on an address the containers can reach.
       OLLAMA_URL: ${OLLAMA_URL:-http://localhost:11434}
+      # Set only when .env has it: sends calls for Anthropic's models to a local stand-in.
+      ANTHROPIC_API_BASE:
     volumes:
       - ./src-api/app:/app/app
       - ./src-api/migrations:/app/migrations
@@ -102,6 +104,8 @@ services:
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
       # A local model for development, on an address the containers can reach.
       OLLAMA_URL: ${OLLAMA_URL:-http://localhost:11434}
+      # Set only when .env has it: sends calls for Anthropic's models to a local stand-in.
+      ANTHROPIC_API_BASE:
     volumes:
       - ./src-api/app:/app/app
       - uploads-data:/data/uploads

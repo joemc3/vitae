@@ -15,7 +15,7 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 ## What the app does today
 
 - A document is stored as a file and as text (`documents.parsed_text`). Documents reach anything else in one way only: **Synthesize** sends the text of **all** documents with status `completed` to the model in one prompt (`profile_synthesizer.synthesize_profile`) and the answer replaces the whole profile.
-- The profile does not say which document a fact came from. What a document held and the profile left out is not used anywhere.
+- The profile does not say which document a fact came from, and nothing on the screen does. What a document held and the profile left out is not used anywhere.
 - Resumes and targeted sites are written by the model from the profile and the posting; a portfolio is the profile without an AI call. None of them reads a document.
 - So a choice of documents cannot be made by filtering what is stored. It needs the documents' texts again, for this one output.
 
@@ -37,7 +37,7 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 ## The rules
 
 1. **No choice, no change.** With "My whole profile" no new call is made, and prompt and result are those of today. `documents` is null.
-2. **Facts only from the chosen documents.** The model gets their texts and the profile. The profile is there for one purpose: where both speak of the same position, project or certificate, the profile's names, titles, dates and wording win, because the person may have corrected them.
+2. **Facts only from the chosen documents.** (And never from the posting: in the walk of 2026-12-18 a small model made the posting's own title and company into a past job, in the resume and in the site. The scope call therefore does not get the posting at all. `left_out` has a counterpart in the tests: a position that stands neither in the profile nor in a chosen document.) The model gets their texts and the profile. The profile is there for one purpose: where both speak of the same position, project or certificate, the profile's names, titles, dates and wording win, because the person may have corrected them.
 3. **Contact by code, not by the model:** `name`, `email`, `phone`, `location`, `linkedin`, `website` are copied from the profile. `title` and `summary` come from the answer.
 4. **What was typed in by hand and stands in no chosen document is left out,** and named under Left out. It is not possible to tell "typed by hand" from "from another document": the profile does not keep that.
 5. **Grouping of employers** comes from the profile: `employers.strip_groups` before the prompt, `employers.with_groups_from` on the answer.

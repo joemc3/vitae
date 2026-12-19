@@ -55,18 +55,23 @@ Two dev stacks on one machine need different ports (`DEV_*_PORT` in `.env`) and 
 Three ways, in the order to use them:
 
 1. **Tests:** `src-api/tests/fake_messages_api.py`, a local server that speaks Anthropic's Messages API. LiteLLM's real reading of answers, errors and refusals is exercised; the answers are written by the test.
-2. **Walks: a real, small model, where the machine has no key.** Tried on 2026-12-18: Ollama in a container, `qwen2.5:3b` (1.9 GB), about 13 tokens a second written and 40 read, on the processor alone. The app knows Ollama as a provider; the dev stack passes `OLLAMA_URL` on.
+2. **Walks: a real, small model, on a machine without a key.** Tried on 2026-12-18: Ollama in a container, `qwen2.5:3b` (1.9 GB), about 13 tokens a second written and 40 read, on the processor alone. Settings offers no Ollama (its list and the API's `VALID_PROVIDERS` have the four services only), so the dev stack goes the app's Anthropic way instead: Ollama speaks the Messages API too, and LiteLLM takes its address from `ANTHROPIC_API_BASE`. Every screen then works as with a real key.
 
    ```bash
-   # after `make up`; OLLAMA_URL=http://vitae-ollama:11434 in .env
+   # in .env, before `make up`:  ANTHROPIC_API_BASE=http://vitae-ollama:11434
    podman run -d --name vitae-ollama --network vitae_app-network \
      -v vitae-ollama-models:/root/.ollama \
      -e OLLAMA_CONTEXT_LENGTH=16384 -e OLLAMA_KEEP_ALIVE=60m docker.io/ollama/ollama:latest
    podman exec vitae-ollama ollama pull qwen2.5:3b     # once; the volume keeps it
+   # sign in with the invented person, TOKEN from POST /api/auth/login, then:
+   curl -X POST localhost:8000/api/settings/api-keys -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"provider":"anthropic","api_key":"not-a-key"}'
+   curl -X PUT localhost:8000/api/settings/api-keys/anthropic/model -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"model":"qwen2.5:3b"}'
    # at the end: podman rm -f vitae-ollama, then `make tidy`
    ```
 
-   Keep the invented documents short: a resume's call ends after 120 s. Run nothing heavy beside it. It shows that the right text goes out, that a real answer is taken apart, and how waiting looks. It does not show how well Claude writes or keeps to the rules.
+   Do not open the model list in Settings with the invented key: that list is asked of Anthropic itself. Keep the invented documents short: a resume's call ends after 120 s, a small change in the profile takes 30 s, a synthesis of three short documents under two minutes. Run nothing heavy beside it. It shows that the right text goes out, that a real answer is taken apart, and how waiting looks. It does not show how well Claude writes or keeps to the rules: this model invented a job out of the posting.
 3. **How good Claude's answers are** is judged with a real key, in the app itself, after the merge of D1 and of C1. No stage waits for it.
 
 ## Every stage
