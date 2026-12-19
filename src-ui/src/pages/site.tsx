@@ -293,20 +293,22 @@ function SiteView({ id }: { id: string }) {
           <Alert variant="destructive">
             <AlertDescription>{s.error_message || 'This site could not be made.'}</AlertDescription>
           </Alert>
-          <Button variant="outline" disabled={retry.isPending} onClick={() => void retryNow()}>
-            {retry.isPending ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-2 h-4 w-4" />
-            )}
-            Retry
-          </Button>
-          {retryReplaces && stored && (
-            <Button variant="outline" className="ml-2" disabled={unsaved || publishingText} onClick={() => void publishText()}>
-              {publishingText && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Publish this text
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={retry.isPending} onClick={() => void retryNow()}>
+              {retry.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-2 h-4 w-4" />
+              )}
+              Retry
             </Button>
-          )}
+            {retryReplaces && stored && (
+              <Button variant="outline" disabled={unsaved || publishingText} onClick={() => void publishText()}>
+                {publishingText && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Publish this text
+              </Button>
+            )}
+          </div>
           {s.has_content && (
             <p className="text-sm text-muted-foreground">
               {s.edited && s.build_from === 'content'
