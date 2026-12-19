@@ -198,6 +198,11 @@ POSTING_DELETED = (
     "The job posting this site was made for has been deleted, so it cannot be built. "
     "Delete the site and make a new one for another posting."
 )
+# The same for a site that has a text: Retry publishes that one, so nobody should delete it.
+POSTING_DELETED_HAS_TEXT = (
+    "The job posting this site was made for has been deleted, so its text cannot be written anew. "
+    "Press Retry to publish the text it has."
+)
 
 
 @dataclass
@@ -359,7 +364,7 @@ async def _generate_site(ctx, run: _SiteRun):
                         job_posting = result.scalar_one_or_none()
                     if job_posting is None:
                         # Building it from the whole profile would publish what was meant to be tailored.
-                        raise JobError(POSTING_DELETED)
+                        raise JobError(POSTING_DELETED if site.content is None else POSTING_DELETED_HAS_TEXT)
                     job_posting_dict = {
                         "title": job_posting.title,
                         "company": job_posting.company,

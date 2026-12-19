@@ -17,9 +17,12 @@ const SITE: PageKind<SiteContentResponse> = {
   save: (id, body) => api.saveSiteContent(id, { ...body, content: body.content as SiteContent }),
   isConflict: (detail) => detail === SITE_CONFLICT,
   take: takeSiteText,
+  askRow: (queryClient, id) => void queryClient.invalidateQueries({ queryKey: ['sites', id] }),
 };
 
 /** The draft of one site's text and everything done with it, in the shape of what its page prints. */
-export function useSiteEditor(id: string, server: SiteContentResponse | undefined) {
-  return usePageEditor(SITE, id, server, siteShape(server?.printed));
+export function useSiteEditor(id: string, server: SiteContentResponse | undefined, theme = '') {
+  // A new theme, text or set of printed fields is a new picture, though the text may be equal.
+  const viewKey = `${theme}|${server?.revision ?? ''}|${JSON.stringify(server?.printed ?? null)}`;
+  return usePageEditor(SITE, id, server, siteShape(server?.printed), viewKey);
 }

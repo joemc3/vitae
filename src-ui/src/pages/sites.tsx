@@ -166,7 +166,19 @@ export default function SitesPage() {
     }
   };
 
-  const handleRetry = async (site: SiteResponse) => {
+  // Retrying a failed site whose saved text never became public writes the text anew: asked first.
+  // A targeted site whose posting is gone is retried from its text, which replaces nothing.
+  const replacesText = (site: SiteResponse) =>
+    site.edited && site.build_from === 'profile' && !(site.type === 'targeted' && !site.job_posting_id);
+  const [retryAsk, setRetryAsk] = useState<SiteResponse | null>(null);
+  const retryUnsaved = !!retryAsk && drafts.isUnsaved(draftKey('site', retryAsk.id));
+
+  const handleRetry = async (site: SiteResponse, confirmed = false) => {
+    if (!confirmed && replacesText(site)) {
+      setRetryAsk(site);
+      return;
+    }
+    setRetryAsk(null);
     setGenError('');
     try {
       await retryMut.mutateAsync(site.id);
@@ -488,6 +500,34 @@ export default function SitesPage() {
               >
                 {genTargeted.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Retry that writes the text anew */}
+        <Dialog open={!!retryAsk} onOpenChange={(open) => !open && setRetryAsk(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Try this site again?</DialogTitle>
+              <DialogDescription>Its text is written anew from your profile as it is now.</DialogDescription>
+            </DialogHeader>
+            {retryUnsaved ? (
+              <p className="text-sm">
+                You have changes that are not saved. Save or discard them first.{' '}
+                <Link to={`/app/sites/${retryAsk!.id}`} className="underline" onClick={() => setRetryAsk(null)}>
+                  Go to this site&apos;s page
+                </Link>
+              </p>
+            ) : (
+              <p className="text-sm">The changes you made on this page are replaced. The old text is kept under Earlier versions.</p>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRetryAsk(null)}>
+                Cancel
+              </Button>
+              <Button disabled={retryMut.isPending || retryUnsaved} onClick={() => retryAsk && void handleRetry(retryAsk, true)}>
+                Retry
               </Button>
             </DialogFooter>
           </DialogContent>

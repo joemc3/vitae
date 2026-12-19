@@ -37,6 +37,8 @@ export interface PageKind<R extends Stored> {
   isConflict: (detail: string) => boolean;
   /** An answer (a save's, or a fresh look at what is stored) goes into the caches the page reads. */
   take: (queryClient: QueryClient, id: string, data: R) => Promise<void>;
+  /** The row the page belongs to is asked for (after a 409 or a lost answer, whatever else is read). */
+  askRow?: (queryClient: QueryClient, id: string) => void;
 }
 
 type Sent<R> =
@@ -77,7 +79,7 @@ const baseOf = (d: Stored): Base => ({ content: d.content, revision: d.revision 
  * (also when an answer is lost, or somebody else saved), and asking for a new view of the page.
  * `shape` is the shape of this page when it is known (a site's depends on its theme).
  */
-export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, server: R | undefined, shape: Shape = kind.shape) {
+export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, server: R | undefined, shape: Shape = kind.shape, viewKey?: string) {
   const key = draftKey(kind.kind, id);
   const contentKey = kind.contentKey(id);
   const allDrafts = useDrafts();
@@ -190,11 +192,24 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
 
   // On opening.
   const opened = useRef(false);
+  const justOpened = useRef(false);
   useEffect(() => {
     if (opened.current || !server) return;
     opened.current = true;
+    justOpened.current = true;
     ask();
   }, [server, ask]);
+
+  // Something that changes the picture without changing the text (the theme of the row, what the page prints): a new view.
+  const viewKeyRef = useRef(viewKey);
+  useEffect(() => {
+    if (viewKeyRef.current === viewKey) return;
+    viewKeyRef.current = viewKey;
+    // The view asked for on opening is the one for this key.
+    if (justOpened.current) justOpened.current = false;
+    else if (opened.current) ask();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey]);
 
   // What is stored changed (opened again, somebody else saved, our own save came back).
   useEffect(() => {
@@ -221,6 +236,7 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
       // It was our own save.
       drafts.edit(key, null, (st) => rebase(st));
       markSent();
+      setNotice((n) => (n === UNKNOWN ? '' : n));
     } else if (!s.conflict) {
       drafts.edit(key, null, (st) => ({ ...st, conflict: true }));
     }
@@ -811,6 +827,7 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
             break;
           }
           if (result.kind === 'unknown') {
+            kind.askRow?.(queryClient, id);
             setNotice(UNKNOWN);
             return;
           }
@@ -828,6 +845,7 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
             return;
           }
           // 409: somebody else saved, or the page is being made or published: said as it is, the draft stays.
+          kind.askRow?.(queryClient, id);
           if (!kind.isConflict(result.detail)) {
             drafts.edit(key, null, (st) => ({ ...st, unanswered: null }));
             setNotice(result.detail || 'This could not be saved.');

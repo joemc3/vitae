@@ -10,6 +10,7 @@ import type { SiteResponse } from '@/types/api';
 vi.mock('@/services/api', () => ({
   getSites: vi.fn(),
   generatePortfolio: vi.fn(),
+  retrySite: vi.fn(),
   deleteSite: vi.fn(),
   isLeaving: vi.fn(() => false),
   isStoringStopped: vi.fn(() => false),
@@ -22,6 +23,7 @@ vi.mock('@/components/PreviewModal', () => ({ PreviewModal: () => null }));
 const getSites = vi.mocked(api.getSites);
 const generatePortfolio = vi.mocked(api.generatePortfolio);
 const deleteSite = vi.mocked(api.deleteSite);
+const retrySite = vi.mocked(api.retrySite);
 
 const settle = async () => {
   for (let i = 0; i < 3; i++) await act(() => new Promise((r) => setTimeout(r, 20)));
@@ -131,5 +133,45 @@ describe('The rows', () => {
     await act(async () => done());
     await settle();
     expect(drafts.get('site:t1')).toBeUndefined();
+  });
+});
+
+describe('Retry on a failed row', () => {
+  const failed = (over: Partial<SiteResponse> = {}) =>
+    portfolio({ status: 'failed', error_message: 'No.', edited: true, build_from: 'profile', ...over });
+
+  it('asks first when the saved text would be written anew, then retries', async () => {
+    getSites.mockResolvedValue([failed()]);
+    retrySite.mockResolvedValue(portfolio({ status: 'queued' }));
+    renderList();
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry generation' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Its text is written anew from your profile as it is now.');
+    expect(dialog).toHaveTextContent('The changes you made on this page are replaced. The old text is kept under Earlier versions.');
+    expect(retrySite).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    await settle();
+    expect(retrySite).toHaveBeenCalledWith('p1');
+  });
+
+  it('is off with unsaved changes', async () => {
+    getSites.mockResolvedValue([failed()]);
+    renderList();
+    await settle();
+    typeSomething('p1');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry generation' }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Retry' })).toBeDisabled();
+  });
+
+  it('retries without a question when nothing was edited, or the posting is gone', async () => {
+    getSites.mockResolvedValue([failed({ edited: false }), failed({ id: 't1', type: 'targeted', job_posting_id: null })]);
+    retrySite.mockResolvedValue(portfolio({ status: 'queued' }));
+    renderList();
+    await settle();
+    for (const b of screen.getAllByRole('button', { name: 'Retry generation' })) fireEvent.click(b);
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(retrySite).toHaveBeenCalledTimes(2);
   });
 });

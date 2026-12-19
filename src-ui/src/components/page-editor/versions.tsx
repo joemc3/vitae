@@ -46,6 +46,8 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   putBack: (versionId: string, revision: number) => Promise<S>;
   /** Called when the server has put a version back, before the page takes it: whatever was said about the old text is out of date. */
   onPutBack?: () => void;
+  /** A put back whose answer was lost: it may have been done. */
+  onDoubt?: () => void;
   /** What is stored now, asked for afresh. */
   loadStored: () => Promise<S>;
   /** An answer or a fresh look at what is stored: the page takes it. */
@@ -190,6 +192,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
       const { response, status, detail } = reply(err);
       if (!response || status >= 500) {
         setDoubt(true);
+        p.onDoubt?.();
         setProblem(UNKNOWN);
         await lookAgain();
         void queryClient.invalidateQueries({ queryKey: [...p.scope, 'list'] });
@@ -366,6 +369,7 @@ export function SiteVersions(props: {
   publishing: boolean;
   photo?: string | null;
   onPutBack?: () => void;
+  onDoubt?: () => void;
 }) {
   const tools = useSiteVersionTools(props.id);
   return (
@@ -379,6 +383,7 @@ export function SiteVersions(props: {
       show={tools.show}
       putBack={tools.putBack}
       onPutBack={props.onPutBack}
+      onDoubt={props.onDoubt}
       loadStored={tools.loadStored}
       takeStored={tools.takeStored}
       unsaved={props.unsaved}

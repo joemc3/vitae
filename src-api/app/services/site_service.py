@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,11 +89,18 @@ def openable_refusal(site: Site) -> tuple[int, str] | None:
 
 
 async def _requeue(db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str) -> Site:
-    existing.theme = theme
-    existing.profile_id = profile_id
-    existing.status = "queued"
-    existing.error_message = None
-    existing.build_from = "profile"
+    """Queue the person's portfolio to be built from the profile again.
+
+    Every value is written, whatever the row said when it was read: a save that commits in
+    between sets `build_from`, and a value set on the loaded row is not sent when it looks the
+    same as before, so the site would be built from the text and never regenerated.
+    """
+    await db.execute(
+        update(Site)
+        .where(Site.id == existing.id)
+        .values(theme=theme, profile_id=profile_id, status="queued", error_message=None, build_from="profile")
+        .execution_options(synchronize_session=False)
+    )
     await db.commit()
     await db.refresh(existing)
     return existing

@@ -118,6 +118,8 @@ const completed = (c: Obj): Obj => {
 // The server's answer to a save, as the contract says.
 function serverSave(body: { revision: number; content: unknown }): SiteSavedResponse {
   const same = sameContent(SITE_SHAPE_ALL, body.content, text.content);
+  // An equal text on a failed site is published again, whatever revision is named.
+  if (same && row.status === 'failed') row = { ...row, status: 'queued', build_from: 'content', error_message: null };
   if (!same && publishingNow()) throw reply(409, PUBLISHING);
   if (!same && body.revision !== text.revision) throw reply(409, CONFLICT);
   if (!same) {
@@ -417,6 +419,8 @@ describe('When an answer is lost', () => {
     });
     const { client } = open();
     const doc = await frameDoc();
+    // The row does not show the save yet: the page finds out only by sending it again.
+    getSite.mockImplementation(async () => baseRow());
     typeInto(doc, 'basics.summary', 'Mine');
     await click('Save and publish');
     await settle();
@@ -443,10 +447,9 @@ describe('When an answer is lost', () => {
     typeInto(doc, 'basics.website', 'larkhollow.example.com');
     await click('Save and publish');
     await settle();
-    expect(screen.getByText(/it is not known whether this was saved/)).toBeInTheDocument();
     expect((text.content as Obj).basics?.website).toBe('https://larkhollow.example.com');
-    // The stored text is looked at again: the typed address and the completed one are one value.
-    await act(async () => void (await client.refetchQueries({ queryKey: ['site-content', 's1'] })));
+    // The row said the text is newer, so it was looked at again: the typed address and the completed one are one value.
+    void client;
     await settle();
     expect(drafts.get('site:s1')?.conflict).toBe(false);
     expect(screen.queryByText(/changed somewhere else/)).toBeNull();
@@ -462,6 +465,7 @@ describe('When an answer is lost', () => {
     text = { ...baseText(), content: { basics: { name: 'Perrin Larkhollow', website: 'https://perrin.example.com' } } };
     open();
     const doc = await frameDoc();
+    getSite.mockImplementation(async () => baseRow());
     typeInto(doc, 'basics.website', 'larkhollow.example.com');
     await click('Save and publish');
     await settle();
@@ -588,7 +592,7 @@ describe('A site that failed', () => {
     open();
     await frameDoc();
     expect(
-      screen.getByText('This is the text as you last saved it. Visitors may still see an older page. You can press Retry, or change the text here and publish it.')
+      screen.getByText('This is the text as you last saved it. Visitors may still see an older page. Publish this text, or press Retry to have it written anew from your profile.')
     ).toBeInTheDocument();
   });
 
@@ -637,7 +641,7 @@ describe('Regenerate and Make again', () => {
   });
 
   it('a targeted site a model wrote and nobody edited says the old text is kept', async () => {
-    row = baseRow({ id: 's2', type: 'targeted', tailored: true, job_posting_title: 'Staff Engineer', job_posting_company: 'Acme' });
+    row = baseRow({ id: 's2', type: 'targeted', job_posting_id: 'j1', tailored: true, job_posting_title: 'Staff Engineer', job_posting_company: 'Acme' });
     getContent.mockResolvedValue(clone(text));
     open('/app/sites/s2');
     await settle();
@@ -649,7 +653,7 @@ describe('Regenerate and Make again', () => {
   });
 
   it('a targeted site not tailored and nobody edited says nothing of a version', async () => {
-    row = baseRow({ id: 's2', type: 'targeted', tailored: false, job_posting_title: 'Staff Engineer' });
+    row = baseRow({ id: 's2', type: 'targeted', job_posting_id: 'j1', tailored: false, job_posting_title: 'Staff Engineer' });
     open('/app/sites/s2');
     await settle();
     fireEvent.click(screen.getByRole('button', { name: 'Make again' }));
@@ -709,5 +713,143 @@ describe('Earlier versions', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('You have changes that are not saved. Save or discard them first.')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Put back and publish' })).toBeDisabled();
+  });
+});
+
+describe('The row follows the text', () => {
+  it('a put back whose answer is lost, while the server publishes it: Publishing…, then Published. when the row says ready', async () => {
+    getVersions.mockResolvedValue([{ id: 'v1', reason: 'edit', created_at: '2026-12-02T10:00:00Z' }]);
+    getVersion.mockResolvedValue({ id: 'v1', reason: 'edit', created_at: '2026-12-02T10:00:00Z', content: { basics: { name: 'Before' } } });
+    putBack.mockImplementationOnce(async () => {
+      text = { ...text, content: { basics: { name: 'Before' } }, revision: 2, edited: true };
+      row = { ...row, status: 'queued', build_from: 'content', revision: 2, edited: true };
+      throw new Error('Network Error');
+    });
+    const { client } = open();
+    await frameDoc();
+    await settle();
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: /Look at the version of/ })));
+    await settle();
+    await act(async () => void fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Put back and publish' })));
+    await settle();
+    await settle();
+    // The text and the row were both looked at again.
+    expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
+    expect(screen.queryByText('Published.')).toBeNull();
+    await rowIs(client, { status: 'ready' });
+    expect(within(bar()!).getByText('Published.')).toBeInTheDocument();
+  });
+
+  it('a save that meets "still being published" from another tab asks for the row, which then says Publishing…', async () => {
+    const { client } = open();
+    const doc = await frameDoc();
+    // Another tab saved and the row here still says ready.
+    text = { ...baseText(), revision: 2, edited: true };
+    row = { ...row, status: 'queued', build_from: 'content', revision: 2, edited: true };
+    typeInto(doc, 'basics.summary', 'Mine');
+    await click('Save and publish');
+    await settle();
+    expect(screen.getAllByText(PUBLISHING).length).toBeGreaterThan(0);
+    expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
+    void client;
+  });
+
+  it('does not say Published. while the row is behind the text', async () => {
+    const { client } = open();
+    const doc = await frameDoc();
+    typeInto(doc, 'basics.summary', 'Mine');
+    await click('Save and publish');
+    await settle();
+    // A row from before the save (a slow answer): the text is newer than the row.
+    getSite.mockImplementation(async () => baseRow({ status: 'ready' }));
+    await act(async () => void (await client.refetchQueries({ queryKey: ['sites', 's1'] })));
+    await settle();
+    expect(screen.queryByText('Published.')).toBeNull();
+    // The page asked for the row again by itself; now it says the text was published.
+    getSite.mockImplementation(async () => clone({ ...row, status: 'ready' }));
+    await act(async () => void (await client.refetchQueries({ queryKey: ['sites', 's1'] })));
+    await settle();
+    expect(within(bar()!).getByText('Published.')).toBeInTheDocument();
+  });
+});
+
+describe('A saved text that never became public', () => {
+  const stuck = (over: Partial<SiteResponse> = {}) => {
+    text = { ...baseText(), revision: 2, edited: true };
+    row = baseRow({ status: 'failed', error_message: 'The build failed.', edited: true, build_from: 'profile', revision: 2, ...over });
+  };
+
+  it('has Publish this text, which sends the stored text with its revision and says Publishing…', async () => {
+    stuck();
+    open();
+    await frameDoc();
+    await click('Publish this text');
+    await settle();
+    expect(saveContent).toHaveBeenCalledWith('s1', { revision: 2, content: text.content, reason: 'edit' });
+    expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
+  });
+
+  it('has it off while there are changes that are not saved', async () => {
+    stuck();
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'basics.summary', 'Mine');
+    expect(screen.getByRole('button', { name: 'Publish this text' })).toBeDisabled();
+  });
+
+  it('asks before Retry writes the text anew, and Cancel changes nothing', async () => {
+    stuck();
+    retrySite.mockResolvedValue(baseRow({ status: 'queued' }));
+    open();
+    await frameDoc();
+    await click('Retry');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Its text is written anew from your profile as it is now.');
+    expect(dialog).toHaveTextContent('The changes you made on this page are replaced. The old text is kept under Earlier versions.');
+    expect(retrySite).not.toHaveBeenCalled();
+    await act(async () => void fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' })));
+    await settle();
+    expect(retrySite).toHaveBeenCalledWith('s1');
+  });
+
+  it('a targeted site whose posting is gone retries without a question, with its own sentence and no Make again', async () => {
+    stuck({ id: 's2', type: 'targeted', job_posting_id: null, job_posting_title: null });
+    retrySite.mockResolvedValue(baseRow({ status: 'queued' }));
+    open('/app/sites/s2');
+    await settle();
+    expect(screen.getByText('This is the text as you last saved it. Visitors may still see an older page. Press Retry to publish it.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Publish this text' })).toBeNull();
+    await click('Retry');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(retrySite).toHaveBeenCalledWith('s2');
+  });
+
+  it('not edited and the posting gone says to press Retry', async () => {
+    stuck({ id: 's2', type: 'targeted', job_posting_id: null, edited: false });
+    open('/app/sites/s2');
+    await settle();
+    expect(
+      screen.getByText('Visitors still see the last page that was made. This is its text. Press Retry to publish it again, or change the text here and publish it.')
+    ).toBeInTheDocument();
+  });
+});
+
+describe('The view follows the theme', () => {
+  it('asks for a new view when the row\'s theme changes, though the text is equal', async () => {
+    const { client } = open();
+    await frameDoc();
+    expect(viewSite).toHaveBeenCalledTimes(1);
+    await rowIs(client, { theme: 'jade' });
+    expect(viewSite).toHaveBeenCalledTimes(2);
+    expect(viewSite).toHaveBeenLastCalledWith('s1', text.content);
+  });
+
+  it('asks for the draft\'s view when there are unsaved changes', async () => {
+    const { client } = open();
+    const doc = await frameDoc();
+    typeInto(doc, 'basics.summary', 'Mine');
+    await rowIs(client, { theme: 'jade' });
+    expect(viewSite).toHaveBeenLastCalledWith('s1', expect.objectContaining({ basics: expect.objectContaining({ summary: 'Mine' }) }));
   });
 });

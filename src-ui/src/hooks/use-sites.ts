@@ -89,7 +89,9 @@ export async function takeSiteText(queryClient: QueryClient, id: string, data: S
   await queryClient.cancelQueries({ queryKey: siteContentKey(id) });
   const { site, ...text } = data as SiteSavedResponse;
   queryClient.setQueryData<SiteContentResponse>(siteContentKey(id), text);
+  // No row in the answer (a fresh look, or after a lost answer): the row says what became of the text.
   if (site) await showSite(queryClient, site);
+  else void queryClient.invalidateQueries({ queryKey: ['sites'] });
 }
 
 export function useSiteVersionTools(id: string) {
@@ -101,7 +103,10 @@ export function useSiteVersionTools(id: string) {
       loadOne: (versionId: string) => api.getSiteVersion(id, versionId),
       show: (content: unknown) => api.viewSite(id, content as SiteContent),
       putBack: (versionId: string, revision: number) => api.putBackSiteVersion(id, versionId, revision),
-      loadStored: () => api.getSiteContent(id),
+      loadStored: () => {
+        void queryClient.invalidateQueries({ queryKey: ['sites', id] });
+        return api.getSiteContent(id);
+      },
       takeStored: (data: SiteContentResponse) => takeSiteText(queryClient, id, data),
     }),
     [id, queryClient]

@@ -10,14 +10,14 @@ import copy
 import json
 import uuid
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.main import app
 from app.models.job_posting import JobPosting
 from app.models.output_version import OutputVersion
 from app.models.site import Site
-from app.services import content_rules, site_printed, site_service
-from app.worker import generate_site_job
+from app.services import content_rules, output_content, site_printed, site_service
+from app.worker import POSTING_DELETED_HAS_TEXT, generate_site_job
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     client,
     db_url,
@@ -647,3 +647,70 @@ async def db_row_versions(session_factory, site_id) -> int:
     async with session_factory() as db:
         found = await db.execute(select(OutputVersion).where(OutputVersion.site_id == uuid.UUID(site_id)))
         return len(found.scalars().all())
+
+
+# --- What the review found ----------------------------------------------------------------
+
+
+async def test_a_saved_text_that_never_became_public_can_still_be_published(client, session_factory, folders, monkeypatch):
+    """Its publish failed, then a build from the profile failed too: the same text sent again is published."""
+    person = await new_person(client, ODALYS)
+    site_id = await built(client, session_factory, person, monkeypatch)
+    body = await opened(client, person, site_id)
+    saved = (await save(client, person, site_id, 1, retitled(body["content"], "Harbour Master"))).json()
+    await change(session_factory, site_id, status="failed", error_message="No credit.", build_from="profile")
+    app.state.arq_pool.enqueue_job.reset_mock()
+
+    again = await save(client, person, site_id, saved["revision"], saved["content"])
+    assert again.status_code == 200, again.text
+    assert (again.json()["site"]["status"], again.json()["site"]["build_from"]) == ("queued", "content")
+    app.state.arq_pool.enqueue_job.assert_awaited_once_with("generate_site_job", site_id)
+    after = await row(session_factory, site_id)
+    assert (after.revision, after.error_message) == (2, None)
+    assert len(await versions(session_factory, site_id)) == 1
+
+
+async def test_a_regenerate_is_not_lost_when_a_save_commits_in_between(client, session_factory, folders, monkeypatch):
+    person = await new_person(client, ODALYS)
+    site_id = await built(client, session_factory, person, monkeypatch)
+    async with session_factory() as db:
+        read_before = await db.get(Site, uuid.UUID(site_id))
+        # A save commits now; the row as read still says "ready", built from the profile.
+        await change(session_factory, site_id, status="queued", build_from="content")
+        await site_service._requeue(db, read_before, read_before.profile_id, "jade")
+    after = await row(session_factory, site_id)
+    assert (after.status, after.build_from, after.theme) == ("queued", "profile", "jade")
+
+
+async def test_a_site_deleted_the_moment_after_a_save_is_not_found(client, session_factory, folders, monkeypatch):
+    person = await new_person(client, ODALYS)
+    site_id = await built(client, session_factory, person, monkeypatch, targeted=True)
+    body = await opened(client, person, site_id)
+    real_commit = output_content.AsyncSession.commit
+    deleted = []
+
+    async def commit_then_delete(self):
+        saving = any(isinstance(o, Site) for o in self.dirty) or any(isinstance(o, Site) and o.revision == 2 for o in self)
+        await real_commit(self)
+        if saving and not deleted:
+            deleted.append(True)
+            async with session_factory() as other:
+                await other.execute(delete(Site).where(Site.id == uuid.UUID(site_id)))
+                await real_commit(other)
+
+    monkeypatch.setattr(output_content.AsyncSession, "commit", commit_then_delete)
+    answer = await save(client, person, site_id, 1, retitled(body["content"], "Harbour Master"))
+    assert deleted and answer.status_code == 404, answer.text
+
+
+async def test_a_posting_deleted_before_make_again_ran_does_not_tell_to_delete_a_site_with_a_text(
+    client, session_factory, folders, monkeypatch
+):
+    person = await new_person(client, ODALYS)
+    site_id = await built(client, session_factory, person, monkeypatch, targeted=True)
+    assert (await client.post(f"/api/sites/{site_id}/again", headers=person.headers)).status_code == 200
+    await change(session_factory, site_id, job_posting_id=None)
+    await generate_site_job({"session_factory": session_factory}, site_id)
+    failed = await row(session_factory, site_id)
+    assert (failed.status, failed.error_message) == ("failed", POSTING_DELETED_HAS_TEXT)
+    assert (await client.post(f"/api/sites/{site_id}/retry", headers=person.headers)).json()["build_from"] == "content"

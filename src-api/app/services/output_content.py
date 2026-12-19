@@ -12,6 +12,7 @@ import copy
 import uuid
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.output_version import OutputVersion
@@ -264,20 +265,21 @@ async def _replace_site_content(
 
     UNCHANGED, REPUBLISH, BUSY, CONFLICT or SAVED; raises `ContentRefused` with `problems` (then
     `new` is None). In this order: what equals the stored text is a success whatever revision it
-    names (a call whose answer was lost can be sent again; a publish that had failed is asked for
-    again); a text still being published is BUSY; another revision than the stored one is a
+    names (a call whose answer was lost can be sent again; on a failed site it is published,
+    from the text); a text still being published is BUSY; another revision than the stored one is a
     CONFLICT, before the problems, so that what another tab stored does not turn this person's
     untouched texts into typed ones; then problems. Otherwise the old text is kept as a version and
     the new one takes the next revision, queued to be published from the text, with no model.
     `generated_at`, `tailored`, the theme and the address are not touched. Ends the transaction.
     """
     if new is not None and new == content_rules.tidied("site", stored):
-        if site.status == "failed" and site.build_from == "content":
+        if site.status == "failed":
+            # Whatever the last try was: the text may never have become public (its publish failed,
+            # then a build from the profile failed too), and saving it again means to publish it.
             site.status = "queued"
             site.error_message = None
-            await db.commit()
-            await db.refresh(site)
-            return site, REPUBLISH
+            site.build_from = "content"
+            return await _committed(db, site, REPUBLISH)
         await db.rollback()
         return site, UNCHANGED
 
@@ -297,9 +299,17 @@ async def _replace_site_content(
     site.build_from = "content"
     site.status = "queued"
     site.error_message = None
+    return await _committed(db, site, SAVED)
+
+
+async def _committed(db: AsyncSession, site: Site, outcome: str) -> tuple[Site | None, str]:
+    """End the transaction. A site deleted the moment after is NOT_FOUND: nothing is left to publish."""
     await db.commit()
-    await db.refresh(site)
-    return site, SAVED
+    try:
+        await db.refresh(site)
+    except InvalidRequestError:
+        return None, NOT_FOUND
+    return site, outcome
 
 
 async def save_site(
