@@ -1,6 +1,7 @@
 import React from 'react';
 import { Profile, Contact } from '../types/portfolio';
 import { PhotoFrame } from './PhotoFrame';
+import { mark } from '../lib/mark';
 
 interface HeroBannerProps {
   profile: Profile;
@@ -25,6 +26,8 @@ export function HeroBanner({
   summaryClassName,
   children,
 }: HeroBannerProps) {
+  const title = mark(profile, 'title');
+  const summary = mark(profile, 'summary');
   return (
     <div className={className}>
       <PhotoFrame
@@ -33,10 +36,10 @@ export function HeroBanner({
         shape={photoShape}
         size={photoSize}
       />
-      <h1 className={nameClassName}>{profile.fullName}</h1>
-      {profile.title && <p className={titleClassName}>{profile.title}</p>}
-      {profile.summary && (
-        <p className={summaryClassName}>{profile.summary}</p>
+      <h1 className={nameClassName}>{mark(profile, 'fullName')}</h1>
+      {title && <p className={titleClassName}>{title}</p>}
+      {summary && (
+        <p className={summaryClassName}>{summary}</p>
       )}
       {children}
     </div>

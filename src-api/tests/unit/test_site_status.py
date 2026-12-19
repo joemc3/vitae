@@ -28,6 +28,7 @@ def test_the_server_writes_only_these_words():
     queue = (ROOT / "src-api/app/services/job_queue.py").read_text()
     written = re.findall(r'\.values\(status="(\w+)"', site_part)
     written += re.findall(r'\b_finish_site\([^)]*?"(\w+)"', site_part)
+    written += re.findall(r'\bsite\.status = "(\w+)"', site_part)
     written += re.findall(r'\bstatus ?= ?"(\w+)"', service)
     written += re.findall(r'\.values\(status="(\w+)"', router)
     written += re.findall(r'\.values\(status="(\w+)"', queue)

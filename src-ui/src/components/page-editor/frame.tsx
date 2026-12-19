@@ -35,6 +35,19 @@ function caretKey(e: KeyboardEvent, key: string): 'start' | 'end' | 'left' | 'ri
   return null;
 }
 
+// The picture the document came with (a transparent one) is kept, so that no photo can be put back.
+function putPhoto(doc: Document, url: string | null | undefined) {
+  for (const img of Array.from(doc.querySelectorAll<HTMLImageElement>('img[data-photo]'))) {
+    if (url) {
+      if (!img.hasAttribute('data-photo-was')) img.setAttribute('data-photo-was', img.getAttribute('src') ?? '');
+      if (img.getAttribute('src') !== url) img.setAttribute('src', url);
+    } else if (img.hasAttribute('data-photo-was')) {
+      img.setAttribute('src', img.getAttribute('data-photo-was') ?? '');
+      img.removeAttribute('data-photo-was');
+    }
+  }
+}
+
 export interface PageFrameProps {
   html: string;
   title: string;
@@ -71,6 +84,8 @@ export interface PageFrameProps {
   onToolbar?: () => void;
   /** A place with nothing in it was asked to be filled (`data-add`). */
   onAdd?: (section: string) => void;
+  /** The person's photo as an address made with `URL.createObjectURL`: put into `img[data-photo]`. */
+  photo?: string | null;
   /** The page `html` is really in the document now (also when it was already). */
   onDrawn?: (html: string) => void;
   /** The page shown is not the draft's yet: what is typed goes to `onHeld`, nothing into the page. */
@@ -433,6 +448,7 @@ export function PageFrame(props: PageFrameProps) {
     try {
       replaceDocument(d, newHtml);
       mark(d, editing(), dr?.shape, plaintext.current, adding(), !!latest.current.frozen, tint());
+      putPhoto(d, latest.current.photo);
       if (dr) syncTexts(d, drawnFor !== undefined ? drawnFor : lastContent.current, dr.content);
       if (activePath !== null) {
         const target = findEdit(d, activePath);
@@ -812,6 +828,7 @@ export function PageFrame(props: PageFrameProps) {
     void d.fonts?.ready.then(measureNow);
 
     // What was asked of the editing before the document was there.
+    putPhoto(d, latest.current.photo);
     mark(d, editing(), latest.current.draft?.shape, plaintext.current, adding(), !!latest.current.frozen, tint());
     const { draft: dr, drawnFor, holding } = latest.current;
     if (!holding) {
@@ -879,6 +896,11 @@ export function PageFrame(props: PageFrameProps) {
     lastContent.current = content;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, shape, canEdit, adds, props.holding, frozen, tintPaths]);
+
+  // A new photo, or none any more: the document is not drawn again for it.
+  useLayoutEffect(() => {
+    if (doc.current?.body) putPhoto(doc.current, props.photo);
+  }, [props.photo]);
 
   // Scrolls to the first tinted text, as the page is laid out (the frame has no scrolling of its own).
   useEffect(() => {

@@ -221,72 +221,42 @@ def stored_content(tailored_content: object, revision: int, profile_data: object
     return _complete(content, profile_data)
 
 
-def _blank_company(entry: object) -> bool:
-    """A position whose company is there and says nothing (a new position, or one emptied)."""
-    return isinstance(entry, dict) and isinstance(entry.get("company"), str) and not entry["company"].strip()
-
-
 def _experience_groups(experience: object, profile_experience: object, marks: bool = False) -> list[dict]:
     """The resume's positions grouped by employer, for the template.
 
     `profile_experience` is the profile the content was made from: the model's entries get
     its grouping back (employers.with_groups_from), since the model never saw it. Each
     position carries `index`, its place in the content's own list (before anything that is
-    not an entry is left out), for the marks of the editing view. With `marks` it also says
-    which positions were emptied of their company name (`empty_company`), and, for a company
-    that has no name at all, which position carries the empty heading and which others share it.
+    not an entry is left out), for the marks of the editing view. Who carries a heading and who
+    prints a name of its own is decided by `employers.layout`, as for a site's page. With `marks`
+    it also says which positions were emptied of their company name (`empty_company`), and, for
+    a company that has no name at all, which position carries the empty heading and which others
+    share it.
     """
     if not isinstance(experience, list):
         return []
     entries = employers.with_groups_from(experience, profile_experience) if profile_experience else experience
     groups = []
-    for indexes in employers.group_indexes(entries):
-        if not isinstance(entries[indexes[0]], dict):
-            continue  # not an entry: always alone
-        company = employers.heading(entries, indexes)
+    for one in employers.layout(entries, marks):
         positions = [
             {
                 **entries[i],
                 "index": i,
-                "show_company": employers.shows_own_company(entries[i], company),
+                "show_company": one["show"][i],
                 # Emptied under a heading that has a name: its own empty place (view only).
-                "empty_company": bool(marks and company and _blank_company(entries[i])),
+                "empty_company": one["empty"][i],
             }
-            for i in indexes
+            for i in one["order"]
         ]
-        # The heading is the name on the first position shown that has one (employers.heading).
-        named = next(
-            (
-                i
-                for i in indexes
-                if isinstance(entries[i].get("company"), str) and entries[i]["company"].strip()
-            ),
-            None,
-        )
-        # Typing in the heading renames these too: they print no name of their own, and would
-        # otherwise stand under the new heading with the old name stored. Only the view uses it.
-        shares = [
-            f"experience.{p['index']}.company"
-            for p in positions
-            if p["index"] != named and not p["show_company"] and isinstance(p.get("company"), str) and p["company"].strip()
-        ]
-        # A heading with no name over positions some of which were emptied: the heading is an empty
-        # place for the first of them, and typing in it writes the others too (view only).
-        empty_heading, empty_shares = None, []
-        if marks and not company and len(positions) > 1:
-            blank = [p["index"] for p in positions if _blank_company(entries[p["index"]])]
-            if blank:
-                empty_heading = blank[0]
-                empty_shares = [f"experience.{i}.company" for i in blank[1:]]
         groups.append(
             {
-                "company": company,
-                "company_index": named,
+                "company": one["company"],
+                "company_index": one["named"],
                 "positions": positions,
-                "shares": shares,
-                "indexes": sorted(indexes),
-                "empty_heading": empty_heading,
-                "empty_shares": empty_shares,
+                "shares": [f"experience.{i}.company" for i in one["shares"]],
+                "indexes": one["indexes"],
+                "empty_heading": one["empty_heading"],
+                "empty_shares": [f"experience.{i}.company" for i in one["empty_shares"]],
             }
         )
     return groups

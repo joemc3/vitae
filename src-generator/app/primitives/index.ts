@@ -14,4 +14,4 @@ export { CertificationItem } from './CertificationItem';
 export { PublicationItem } from './PublicationItem';
 export { AwardItem } from './AwardItem';
 export { LanguageItem } from './LanguageItem';
-export { degreeLine } from './degreeLine';
+export { degreeLine, degreeText } from './degreeLine';

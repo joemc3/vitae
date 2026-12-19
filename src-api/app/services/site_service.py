@@ -53,11 +53,36 @@ def is_portfolio_stale(
     return profile_updated_at > site_generated_at
 
 
+# What a site that cannot be opened is told; `openable_refusal` picks one.
+BEING_MADE = "This site is being made. It can be opened when it is ready."
+MADE_BEFORE_PORTFOLIO = "This site was made before its text was kept. Regenerate it once to open it here."
+MADE_BEFORE_TARGETED = (
+    "This site was made before its text was kept. Make it again to open it here; its text will be written anew."
+)
+NEVER_MADE = "This site has not been made yet, so there is nothing to open."
+
+
+def openable_refusal(site: Site) -> tuple[int, str] | None:
+    """Why a site's text cannot be opened: the HTTP status and the sentence; None when it can.
+
+    A site that failed and has text is openable: a build that failed leaves the old text, and
+    the old page stays public. One place for `content` and `view`, so that they answer alike.
+    """
+    if site.status in ("queued", "generating"):
+        return 409, BEING_MADE
+    if site.content is None:
+        if site.generated_at is None:
+            return 404, NEVER_MADE
+        return 404, MADE_BEFORE_PORTFOLIO if site.type == "portfolio" else MADE_BEFORE_TARGETED
+    return None
+
+
 async def _requeue(db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str) -> Site:
     existing.theme = theme
     existing.profile_id = profile_id
     existing.status = "queued"
     existing.error_message = None
+    existing.build_from = "profile"
     await db.commit()
     await db.refresh(existing)
     return existing

@@ -25,6 +25,8 @@ import type {
   PortfolioGenerateRequest,
   TargetedGenerateRequest,
   SiteResponse,
+  SiteContent,
+  SiteContentResponse,
   PreviewRequest,
   PreviewResponse,
   APIKeySaveRequest,
@@ -546,6 +548,23 @@ export async function generateTargeted(
   data: TargetedGenerateRequest
 ): Promise<SiteResponse> {
   const res = await api.post<SiteResponse>('/api/sites/targeted', data);
+  return res.data;
+}
+
+export async function getSiteContent(id: string): Promise<SiteContentResponse> {
+  const res = await api.get<SiteContentResponse>(`/api/sites/${id}/content`);
+  return res.data;
+}
+
+/** The content as one HTML document. Stores nothing. */
+export async function viewSite(id: string, content: SiteContent): Promise<{ html: string }> {
+  const res = await api.post<{ html: string }>(`/api/sites/${id}/view`, { content });
+  return res.data;
+}
+
+/** Writes the text of a targeted site anew; the address and the theme stay. */
+export async function makeSiteAgain(id: string): Promise<SiteResponse> {
+  const res = await api.post<SiteResponse>(`/api/sites/${id}/again`);
   return res.data;
 }
 

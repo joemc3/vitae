@@ -1,8 +1,10 @@
 import asyncio
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -12,17 +14,34 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.site import Site
 from app.models.user import User
-from app.schemas.sites import PortfolioGenerateRequest, SiteResponse, TargetedGenerateRequest
-from app.services import site_service
+from app.schemas.sites import (
+    PortfolioGenerateRequest,
+    SiteContentResponse,
+    SiteResponse,
+    SiteViewRequest,
+    SiteViewResponse,
+    TargetedGenerateRequest,
+)
+from app.services import content_rules, site_service, site_view
 from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.public_files import remove_site_files
+from app.services.resume_service import has_public_resume
 
 router = APIRouter(prefix="/api/sites", tags=["sites"])
 
+logger = logging.getLogger(__name__)
+
 RETRY_ACTION = "Press Retry"
+DRAW_FAILED = "The page could not be drawn. Try again."
+ONLY_TARGETED_AGAIN = "Only a site made for a job posting can be made again. Regenerate the portfolio instead."
+POSTING_GONE = (
+    "The job posting this site was made for has been deleted, so it cannot be made again. "
+    "The site stays as it is."
+)
+BEING_MADE_ALREADY = "This site is being made already."
 
 
-def _to_response(site, stale: bool = False) -> SiteResponse:
+def _to_response(site, stale: bool = False, posting: tuple[str, str] | None = None) -> SiteResponse:
     public_url = f"{settings.site_url}/{site.output_path}"
     return SiteResponse(
         id=str(site.id),
@@ -36,10 +55,32 @@ def _to_response(site, stale: bool = False) -> SiteResponse:
         stale=stale,
         job_posting_id=str(site.job_posting_id) if site.job_posting_id else None,
         tailored=site.tailored,
+        job_posting_title=posting[0] if posting else None,
+        job_posting_company=posting[1] if posting else None,
+        has_content=site.content is not None,
         generated_at=site.generated_at.isoformat() if site.generated_at else None,
         created_at=site.created_at.isoformat(),
         updated_at=site.updated_at.isoformat(),
     )
+
+
+async def _postings(db: AsyncSession, user_id: uuid.UUID, sites) -> dict[uuid.UUID, tuple[str, str]]:
+    """The title and company of the person's postings that `sites` were made for: one query."""
+    ids = {s.job_posting_id for s in sites if s.job_posting_id}
+    if not ids:
+        return {}
+    found = await db.execute(
+        select(JobPosting.id, JobPosting.title, JobPosting.company).where(
+            JobPosting.id.in_(ids), JobPosting.user_id == user_id
+        )
+    )
+    return {row.id: (row.title, row.company) for row in found}
+
+
+async def _answer(db: AsyncSession, site: Site, user_id: uuid.UUID) -> SiteResponse:
+    """The site as the app gets it: with its staleness and the posting's words."""
+    postings = await _postings(db, user_id, [site])
+    return _to_response(site, stale=await _is_stale(db, site, user_id), posting=postings.get(site.job_posting_id))
 
 
 async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
@@ -86,7 +127,7 @@ async def generate_portfolio(
 
     await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 
-    return _to_response(site)
+    return await _answer(db, site, user_id)
 
 
 @router.post("/targeted", response_model=SiteResponse, status_code=status.HTTP_201_CREATED)
@@ -120,7 +161,7 @@ async def generate_targeted(
 
     await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
 
-    return _to_response(site)
+    return await _answer(db, site, user_id)
 
 
 @router.get("", response_model=list[SiteResponse])
@@ -136,12 +177,13 @@ async def list_sites(
     result = await db.execute(select(Profile).where(Profile.user_id == user_id))
     profile = result.scalar_one_or_none()
 
+    postings = await _postings(db, user_id, sites)
     responses = []
     for s in sites:
         stale = False
         if s.type == "portfolio" and profile:
             stale = site_service.is_portfolio_stale(profile.updated_at, s.generated_at)
-        responses.append(_to_response(s, stale=stale))
+        responses.append(_to_response(s, stale=stale, posting=postings.get(s.job_posting_id)))
     return responses
 
 
@@ -165,7 +207,115 @@ async def get_site(
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
 
-    return _to_response(site, stale=await _is_stale(db, site, user_id))
+    return await _answer(db, site, user_id)
+
+
+async def _openable_site(db: AsyncSession, site_id: uuid.UUID, user_id: uuid.UUID) -> Site:
+    """The person's site when its text can be opened; else the HTTP answer for why not."""
+    await fail_overdue(db, Site, user_id)
+    site = await site_service.get_site(db, site_id, user_id)
+    if site is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    refusal = site_service.openable_refusal(site)
+    if refusal is not None:
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
+    return site
+
+
+@router.get("/{site_id}/content", response_model=SiteContentResponse)
+async def get_site_content(
+    site_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """What the site says, brought into shape. Stores nothing."""
+    site = await _openable_site(db, site_id, uuid.UUID(current_user["id"]))
+    return SiteContentResponse(
+        content=content_rules.normalise("site", site.content),
+        revision=site.revision,
+        edited=site.content_saved_at is not None,
+    )
+
+
+@router.post("/{site_id}/view", response_model=SiteViewResponse)
+async def view_site_draft(
+    site_id: uuid.UUID,
+    request: SiteViewRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """A draft as the site's page, with marks, in the site's theme. Stores nothing."""
+    user_id = uuid.UUID(current_user["id"])
+    site = await _openable_site(db, site_id, user_id)
+    try:
+        draft = content_rules.shape("site", request.content)
+    except content_rules.ContentRefused as refused:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=refused.problems)
+
+    # What the next build would find, read now; the transaction ends before node runs.
+    has_resume = await has_public_resume(db, user_id)
+    photo_path = (await db.execute(select(Profile.photo_path).where(Profile.id == site.profile_id))).scalar_one_or_none()
+    posting = None
+    if site.job_posting_id:
+        row = (
+            await db.execute(
+                select(JobPosting.title, JobPosting.company).where(
+                    JobPosting.id == site.job_posting_id, JobPosting.user_id == user_id
+                )
+            )
+        ).first()
+        if row is not None:
+            posting = {"title": row.title, "company": row.company}
+    # Let go of the row's state first: a rollback expires what is loaded, and drawing reads the site.
+    db.expunge(site)
+    await db.rollback()
+
+    try:
+        html = await site_view.draw(draft, site, posting, has_resume, bool(photo_path))
+    except site_view.DrawFailed:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=DRAW_FAILED)
+    return SiteViewResponse(html=html)
+
+
+@router.post("/{site_id}/again", response_model=SiteResponse)
+async def make_site_again(
+    site_id: uuid.UUID,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Build a targeted site anew from the profile and the posting: same address and theme."""
+    user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Site, user_id)
+    site = await site_service.get_site(db, site_id, user_id)
+    if site is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    if site.type != "targeted":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ONLY_TARGETED_AGAIN)
+    # One conditional UPDATE, so that two quick presses queue one job. A deleted posting
+    # empties job_posting_id: the build would have nothing to tailor to.
+    moved = await db.execute(
+        update(Site)
+        .where(
+            Site.id == site_id,
+            Site.user_id == user_id,
+            Site.status.in_(("ready", "failed")),
+            Site.job_posting_id.is_not(None),
+        )
+        .values(status="queued", error_message=None, build_from="profile")
+    )
+    await db.commit()
+    try:
+        await db.refresh(site)
+    except InvalidRequestError:  # deleted this moment
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found") from None
+    if moved.rowcount == 0:
+        if site.status in ("queued", "generating"):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=BEING_MADE_ALREADY)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=POSTING_GONE)
+
+    await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
+    return await _answer(db, site, user_id)
 
 
 @router.post("/{site_id}/retry", response_model=SiteResponse)
@@ -191,7 +341,7 @@ async def retry_site(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only a site that failed can be retried.")
 
     await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
-    return _to_response(site, stale=await _is_stale(db, site, user_id))
+    return await _answer(db, site, user_id)
 
 
 @router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)

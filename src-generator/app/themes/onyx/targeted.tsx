@@ -1,11 +1,12 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { OnyxSkillGrid } from './components/OnyxSkillGrid';
 import { OnyxFooter } from './components/OnyxFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface OnyxTargetedProps {
   data: PortfolioData;
@@ -26,19 +27,19 @@ export default function OnyxTargeted({ data }: OnyxTargetedProps) {
             />
             <div>
               <h1 className="text-4xl font-heading font-bold text-white">
-                {data.profile.fullName}
+                {mark(data.profile, 'fullName')}
               </h1>
               {data.jobPosting && (
                 <p className="text-xl text-[var(--accent-blue)] mt-1">
                   for {data.jobPosting.title} at {data.jobPosting.company}
                 </p>
               )}
-              {data.profile.title && <p className="text-gray-400 mt-2">{data.profile.title}</p>}
+              {mark(data.profile, 'title') && <p className="text-gray-400 mt-2">{mark(data.profile, 'title')}</p>}
             </div>
           </div>
-          {data.profile.summary && (
+          {mark(data.profile, 'summary') && (
             <p className="text-gray-300 mt-6 max-w-3xl leading-relaxed">
-              {data.profile.summary}
+              {mark(data.profile, 'summary')}
             </p>
           )}
         </div>
@@ -95,9 +96,11 @@ export default function OnyxTargeted({ data }: OnyxTargetedProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 endDate={edu.endDate}
+                owner={edu}
+                attributes={item(edu)}
                 className="card"
                 titleClassName="text-lg font-bold text-white mb-1"
                 subtitleClassName="text-[var(--accent-blue)]"

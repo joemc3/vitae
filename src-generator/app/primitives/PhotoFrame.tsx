@@ -1,4 +1,5 @@
 import React from 'react';
+import { photoMark } from '../lib/mark';
 
 interface PhotoFrameProps {
   src?: string;
@@ -24,6 +25,7 @@ export function PhotoFrame({ src, alt, shape = 'rounded', size = 'w-32 h-32', cl
         alt={alt}
         className="w-full h-full object-cover"
         loading="lazy"
+        {...photoMark()}
       />
     </div>
   );

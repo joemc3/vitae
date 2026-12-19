@@ -1,6 +1,7 @@
 import React from 'react';
 import { Profile, JobPosting } from '@/types/portfolio';
 import { PhotoFrame } from '@/primitives';
+import { mark } from '@/lib/mark';
 
 interface QuartzHeaderProps {
   profile: Profile;
@@ -22,9 +23,9 @@ export function QuartzHeader({ profile, jobPosting, hasResume }: QuartzHeaderPro
           />
           <div>
             <h1 className="text-3xl md:text-4xl font-heading font-bold">
-              {profile.fullName}
+              {mark(profile, 'fullName')}
             </h1>
-            {profile.title && <p className="text-lg text-blue-300 mt-1">{profile.title}</p>}
+            {mark(profile, 'title') && <p className="text-lg text-blue-300 mt-1">{mark(profile, 'title')}</p>}
             {jobPosting && (
               <p className="text-sm text-blue-200/80 mt-1">
                 {jobPosting.title} at {jobPosting.company}
@@ -32,9 +33,9 @@ export function QuartzHeader({ profile, jobPosting, hasResume }: QuartzHeaderPro
             )}
           </div>
         </div>
-        {profile.summary && (
+        {mark(profile, 'summary') && (
           <p className="text-white/80 mt-6 max-w-3xl leading-relaxed">
-            {profile.summary}
+            {mark(profile, 'summary')}
           </p>
         )}
         {hasResume && (

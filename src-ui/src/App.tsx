@@ -17,6 +17,7 @@ import JobPostingEditPage from '@/pages/job-posting-edit';
 import SitesPage from '@/pages/sites';
 import ResumesPage from '@/pages/resumes';
 import ResumePage from '@/pages/resume';
+import SitePage from '@/pages/site';
 import SettingsPage from '@/pages/settings';
 
 // Open Profile forms and unsaved drafts of resumes are kept for the person who is signed in; a proposal for a change to the
@@ -89,6 +90,7 @@ export default function App() {
         <Route path="sites" element={<SitesPage />} />
         <Route path="resumes" element={<ResumesPage />} />
         <Route path="resumes/:id" element={<ResumePage />} />
+        <Route path="sites/:id" element={<SitePage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/app" replace />} />

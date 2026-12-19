@@ -105,7 +105,7 @@ npm run lint                              # Lint
 npm test                                  # UI tests (vitest)
 
 # Whole repo
-make check                                # Everything a PR must pass: API tests (they build two real sites and fetch every file their pages ask for), the generator's tests (all ten theme pages rendered and compared with recorded markup), UI lint, type-check, UI tests (Docker must be running; needs `npm ci` done in src-generator and src-ui)
+make check                                # Everything a PR must pass: API tests (they build two real sites and fetch every file their pages ask for), the generator's tests (all ten theme pages rendered and compared with recorded markup, and the view of a site's page), UI lint, type-check, UI tests (Docker must be running; needs `npm ci` done in src-generator and src-ui)
 make check-image                          # Build the API image and start it with no network (needs the network to build)
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
@@ -143,9 +143,9 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 
 ## A resume's and a site's own content
 
-Every resume and site made since migration 014 keeps what it shows, apart from the profile: a profile change never changes it. Built so far: stored and, for a resume, edited at `/app/resumes/:id` with its earlier versions (stages E1 to E3 of `docs/superpowers/plans/2026-12-18-build-order.md`); a site's page follows, and its rules are in the editing plan.
+Every resume and site made since migration 014 keeps what it shows, apart from the profile: a profile change never changes it. Built so far: stored and, for a resume, edited at `/app/resumes/:id` with its earlier versions (stages E1 to E3 of `docs/superpowers/plans/2026-12-18-build-order.md`); a site is opened, read-only, at `/app/sites/:id` (stage E4); editing it is E5, and its rules are in the editing plan.
 
-- **Where:** `resumes.tailored_content` (with `basics` and each position's `employer_group`) and `sites.content` (the shape of a profile after tailoring, without `basics.photo`). The worker writes it in the transaction that says `ready`, with `revision` +1 (a resume's `pdf_revision` is the revision its PDF shows), and what it stores is what it printed. A failed job stores nothing. A resume of `revision` 0 was made before migration 014: `resume_generator.stored_content` completes it from the profile when it is read, and throws away a `basics` the model wrote. A site without `content` was made before it too. `output_versions` (migration 014) holds what a save replaced, the newest 20 of each resume.
+- **Where:** `resumes.tailored_content` (with `basics` and each position's `employer_group`) and `sites.content` (the shape of a profile after tailoring, without `basics.photo`). The worker writes it in the transaction that says `ready`, with `revision` +1 (a resume's `pdf_revision` is the revision its PDF shows), and what it stores is what it printed. A failed job stores nothing. A resume of `revision` 0 was made before migration 014: `resume_generator.stored_content` completes it from the profile when it is read, and throws away a `basics` the model wrote. A site without `content` was made before it too. `output_versions` (migration 014) holds what a save replaced, the newest 20 of each resume or site.
 - **`app/services/content_rules.py`**, for both kinds: `normalise` never fails and brings what a model wrote (or an older row holds) into shape, known fields only; `shape` is for a draft that is only shown: strict, and it keeps empty texts so that indexes stay; `check` is for what a person saves. The fields of a site are those of `section_rules` plus what `profile_transform` prints besides (`experience.location`, `projects.url`): a field newly printed has to be known there, or it vanishes from the public page. An answer with nothing usable in it fails the job, and so does a site's tailored answer in which a whole section cannot be read (`lost_sections`); for a resume the log names the section.
 - **Saving** (`app/services/output_content.py`): `save_resume` locks the resume's row and only reads the profile (`write_profile` locks the profile before the resumes). What equals the stored content, both trimmed (`content_rules.tidied`, which also drops a position with nothing but a company name that another one of its group says), is a success that writes nothing, whatever revision it names, so a save whose answer was lost can be sent again; another revision is a conflict; otherwise the old content goes into `output_versions` and the new one gets `revision` +1, in one transaction. `status`, `stale` and `generated_at` stay (`generated_at` decides which general resume is the portfolio's).
 - **Put back** (`output_content.put_back_version`) goes through the same function as a save, `_replace_content`: the version already is the text: success, nothing kept; another revision: conflict; otherwise the present text is kept with reason `put_back`. A version without a name can be put back, though it could not be saved. The card in the app (`page-editor/versions.tsx`) has Put back off while the page has unsaved changes.
@@ -156,6 +156,19 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 - **Holding:** after such a step the indexes of the page shown no longer fit the draft. Until the new view is there nothing typed goes into the page: it goes into the draft at the step's target (`onHeld`), and the cursor goes there with the view. The page shown stays as it was meanwhile, so a press on a text means the text seen there: `placeOf` finds it in the draft, and where that is not certain the press does nothing. What a key or a press does is drawn before the next key (`flushSync`: the frame's events are not React's), and a view that comes for an earlier step ends nothing. Tried with a real browser typing at 0 ms a key; jsdom does not show these faults.
 - **The cursor's text** is settled (`settle`: grouping, dates) when it is left, at every operation and before a Save. The buttons never take the focus out of the page; `finishWord` ends the word an input method is in the middle of, which on a phone is nearly always.
 - **Typing** (`page-editor/draft.ts`, `contexts/drafts-context.tsx`, `hooks/use-resume-editor.ts`, `hooks/use-draft-view.ts`): the draft lives above the pages and, while there is something to lose, in the tab's `sessionStorage` under the person's id; Log out clears it after a question, and another person's is removed, never shown. The page is redrawn only for a draft that is still the present one and never under a cursor that is typing; while the page shown has another structure than the draft (`sameStructure`) nothing can be typed, so that no key reaches a shifted index. A save that got no answer is kept and sent again first.
+
+## A site's page in the admin app
+
+`POST /api/sites/:id/view` draws a site's content with the generator's own themes, without `next build`: `services/site_view.py` runs `node <site_view_dir>/render.mjs` (10 s, three at once) with the data on stdin and gets one HTML document, the policy first in its head.
+
+- **The renderer** is `src-generator/edit-view/`, built by `npm run build:view` into `edit-view/dist/` (not in git): the Dockerfile does it in the image, `make check` before the API's tests; run it by hand after a change to a theme when you run the API's tests alone. It is outside the type-check of `next build`, so that an error in it never stops a public site; `make check` checks it by itself. Its errors say the kind and the place, never the message, which could quote the person's text.
+- **The marks** are those of a resume's view (`data-edit`, `data-with`, `data-item`, `data-company`, `data-add`). `app/lib/mark.tsx` writes them, only after the renderer has switched them on; a build never does, and the markup of a public page must not change by a byte. A theme or primitive prints a text of the person with `mark(owner, 'field')` and asks the value it got whether there is something to print, so that a field that is there and empty keeps a place. The paths come with the data: `transform_profile_for_generator(..., paths=True)`.
+- A path stands once in a page: the name is marked in the heading, not in the navigation and the copyright line. Printed without a mark, so not editable: a position's location, the LinkedIn, publication and project addresses, what the theme writes itself. `services/site_printed.py` says what each theme prints on each kind of page; a test draws the pages and compares.
+- **No `vh` reaches the view's stylesheet** (`build.mjs` writes 1vh as 8 px): the app's frame is as high as its page, and `min-h-screen` would make the two push each other without end.
+- Which position carries a company's heading, and which share it, is decided in `employers.layout`, for resumes and sites.
+- The photo: the document has a transparent picture marked `data-photo`, and the admin app puts the `blob:` address of today's photo in.
+- Openable: a site with content that is not being made, a failed one included (its last try failed; the old page is still public).
+- **A new build keeps the old text** as a version (`again`), in the transaction that stores the new one (`worker._store_site_content`), when the person had saved changes or a model wrote it. A portfolio nobody edited is only the profile, which has its own versions. A build that fails, or that was asked for again meanwhile, stores nothing.
 
 ## A resume from chosen documents
 
@@ -227,8 +240,11 @@ Beside a finished resume (`/app/resumes/:id`) the person asks for changes; the a
 - `DELETE /api/job-postings/:id` — Delete job posting (JWT required)
 - `POST /api/sites/portfolio` — Generate portfolio site (JWT required; 409 when `/<username>` is another person's portfolio, 400 without a username; a person with a portfolio regenerates it at its address, whatever their username is now)
 - `POST /api/sites/targeted` — Generate targeted site for a job posting (JWT required; the same 409). Without a model it is built from the whole profile: the worker sets `sites.tailored` false (true when tailored, null for portfolios and sites made before migration 013), and the Sites page and the dialog say it is not tailored
-- `GET /api/sites` — List all sites with stale detection (JWT required)
-- `GET /api/sites/:id` — Get site details (JWT required)
+- `GET /api/sites` — List all sites with stale detection, `job_posting_title`, `job_posting_company` and `has_content` (it can be opened when it is not being made) (JWT required)
+- `GET /api/sites/:id` — Get site details, the same fields (JWT required)
+- `GET /api/sites/:id/content` — What the site says: `{content, revision, edited}` (JWT required; 409 while it is being made, 404 with a sentence when it has no text; stores nothing)
+- `POST /api/sites/:id/view` — A draft as the site's page with marks, body `{content}`, answer `{html}` (JWT required; stores nothing; 404 and 409 as for `content`, 422 with a `{loc, msg}` list, 503 when it could not be drawn)
+- `POST /api/sites/:id/again` — Make a targeted site anew from the profile and the posting, at its address and in its theme (JWT required; one AI call; 400 for a portfolio, 409 while it is being made or when the posting is gone)
 - `POST /api/sites/:id/retry` — Run a failed site again, portfolio or targeted (JWT required; 409 unless it failed)
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
 - `POST /api/resumes/general` — Generate general resume PDF (JWT required; optional `document_ids`, 1 to 50 of the person's own documents that have text, together at most 400,000 characters, else 422 with a sentence; 422 too for an unknown theme; 400 "No AI model is set up. Add a key and choose a model in Settings." and no row when no model is set)
@@ -342,7 +358,7 @@ Practices:
 
 Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
 
-Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2, D1, E3, C1.
+Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2, D1, E3, C1, E4.
 
 ## Current Phase
 

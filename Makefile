@@ -59,12 +59,15 @@ test:
 
 # Everything a pull request must pass: API tests (unit + integration, which
 # start a throwaway PostgreSQL through testcontainers, so Docker must be running),
-# then the generator's tests (every theme page rendered), UI lint, type-check and
-# tests. Stops at the first failure.
+# then the generator's tests (every theme page rendered) and the type-check of the page
+# renderer, then UI lint, type-check and tests. The renderer of a site's page is built
+# first: the API's tests draw with it. Stops at the first failure.
 .PHONY: check
 check:
+	cd src-generator && npm run build:view
 	cd src-api && .venv/bin/python -m pytest -q
 	cd src-generator && npm test
+	cd src-generator && npx tsc --noEmit -p edit-view/tsconfig.json
 	cd src-ui && npm run lint
 	cd src-ui && npx tsc --noEmit
 	cd src-ui && npm test

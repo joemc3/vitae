@@ -5,7 +5,9 @@
    the package's own is asked, as the app asks it, of a stub on this machine. None may
    be sent the low default for an unknown model, and the limit the table gave when the
    image was built must be what is sent.
-3. The test packages are still not installed, after the `uv run` calls above.
+3. The page renderer the image built draws a portfolio and a targeted page of an invented
+   person, with no network: each answer is a page with the policy first and a mark on the text.
+4. The test packages are still not installed, after the `uv run` calls above.
 """
 
 import asyncio
@@ -16,10 +18,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from importlib.resources import files
 from importlib.util import find_spec
 from pathlib import Path
+from types import SimpleNamespace
 
 import litellm
 from arq import create_pool
 
+from app.services import site_view
 from app.services.llm_service import litellm_model
 from app.worker import get_redis_settings
 
@@ -93,9 +97,27 @@ async def current_models_get_their_full_limit() -> None:
     print(f"ok: full output limit sent for {full} of {len(sent)} current models (table taken {record['taken_at']})")
 
 
+async def renderer_draws_both_kinds_of_page() -> None:
+    person = {
+        "basics": {"name": "Ines Valderrama", "title": "Ceramics Engineer", "summary": "Kilns and glazes."},
+        "experience": [
+            {"company": "Quillfeather Works", "title": "Lead Potter", "start_date": "2019-02", "current": True,
+             "highlights": ["Fired two thousand pieces without a loss."]}
+        ],
+        "skills": [{"category": "Craft", "items": ["Glazing"]}],
+    }
+    for kind, posting in (("portfolio", None), ("targeted", {"title": "Studio Lead", "company": "Marlowe Kilns"})):
+        site = SimpleNamespace(id=uuid.uuid4(), theme="onyx", type=kind)
+        page = await site_view.draw(person, site, posting, False, False)
+        assert "data-edit=" in page and "Ines Valderrama" in page, f"{kind}: the page has no marks or no name"
+        assert "<script" not in page, f"{kind}: the page holds a script"
+        print(f"ok: the {kind} page was drawn ({len(page)} bytes)")
+
+
 async def main() -> None:
     await worker_takes_a_job()
     await current_models_get_their_full_limit()
+    await renderer_draws_both_kinds_of_page()
     present = [p for p in ("pytest", "testcontainers") if find_spec(p)]
     assert not present, f"test packages in the production image: {present}"
     print("ok: no test packages in the image")

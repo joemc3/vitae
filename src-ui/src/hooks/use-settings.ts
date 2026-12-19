@@ -76,3 +76,9 @@ export function useTestConnection() {
     mutationFn: (data: TestConnectionRequest) => api.testConnection(data),
   });
 }
+
+// Whether a model is set up: only a loaded answer that says none is a reason to warn.
+export function useNoModel(): boolean {
+  const { data } = useApiKeyStatuses();
+  return !!data && !data.some((s) => s.is_set && s.selected_model);
+}

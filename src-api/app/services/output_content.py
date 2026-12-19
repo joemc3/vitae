@@ -1,8 +1,9 @@
-"""Saving what a resume (and later a site) shows, with the version it replaces.
+"""Saving what a resume shows, with the version it replaces; keeping what a site showed before a new build.
 
 Everything here runs in the caller's session. `keep_version` adds to the caller's
 transaction and never commits; `save_resume` ends the transaction it begins (commit when
-something was stored, rollback otherwise, so that the row's lock is let go).
+something was stored, rollback otherwise, so that the row's lock is let go). The worker's
+`_store_site_content` calls `keep_version` for a site, in the transaction that stores the new text.
 """
 
 import copy

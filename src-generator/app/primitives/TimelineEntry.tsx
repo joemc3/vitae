@@ -1,15 +1,20 @@
 import React from 'react';
 import { DateRange } from './DateRange';
+import { hasText, Marked } from '../lib/mark';
 
 interface TimelineEntryProps {
-  title: string;
-  subtitle?: string;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
   startDate?: string;
   endDate?: string;
+  /** The entry the dates are from (see DateRange). */
+  owner?: Marked;
   location?: string;
-  description?: string;
-  highlights?: string[];
-  notes?: string;
+  description?: React.ReactNode;
+  highlights?: React.ReactNode[];
+  notes?: React.ReactNode;
+  /** More attributes of the entry's own element (the editing view's marks). */
+  attributes?: Record<string, string>;
   className?: string;
   titleClassName?: string;
   subtitleClassName?: string;
@@ -23,10 +28,12 @@ export function TimelineEntry({
   subtitle,
   startDate,
   endDate,
+  owner,
   location,
   description,
   highlights,
   notes,
+  attributes,
   className,
   titleClassName,
   subtitleClassName,
@@ -36,10 +43,13 @@ export function TimelineEntry({
 }: TimelineEntryProps) {
   // An entry saved with only one of the two (a company without a title, an institution
   // without a degree, or the other way round) shows it as the heading, not an empty one.
-  const heading = title || subtitle;
-  const sub = title ? subtitle : '';
+  // `hasText`: a place that only exists to be typed in says nothing, so the other line is the
+  // heading then, as on the public page, and the empty place stands below it.
+  const turned = !hasText(title) && hasText(subtitle);
+  const heading = turned ? subtitle : title || subtitle;
+  const sub = turned ? title : title ? subtitle : '';
   return (
-    <div className={className}>
+    <div className={className} {...attributes}>
       {heading && (
         <div>
           <h3 className={titleClassName}>{heading}</h3>
@@ -47,16 +57,16 @@ export function TimelineEntry({
         </div>
       )}
       <div>
-        <DateRange startDate={startDate} endDate={endDate} className={dateClassName} />
+        <DateRange startDate={startDate} endDate={endDate} owner={owner} className={dateClassName} />
         {location && <p className={dateClassName}>{location}</p>}
       </div>
       {description && <p>{description}</p>}
       {highlights && highlights.length > 0 && (
         <ul>
-          {highlights.map((item, idx) => (
+          {highlights.map((line, idx) => (
             <li key={idx} className={highlightClassName}>
               {highlightBullet && <span>{highlightBullet}</span>}
-              <span>{item}</span>
+              <span>{line}</span>
             </li>
           ))}
         </ul>

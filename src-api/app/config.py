@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     output_dir: str = "/data/output"
     generator_script: str = "/app/generator/generate.js"
     generator_dir: str = "/app/generator"
+    # Where `npm run build:view` puts render.mjs and site.css (the page of a site in the admin app).
+    site_view_dir: str = "/app/generator/edit-view/dist"
     preview_port: int = 3002
     preview_timeout_seconds: int = 300  # 5 minutes of inactivity
 

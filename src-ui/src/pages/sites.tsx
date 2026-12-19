@@ -8,7 +8,7 @@ import {
 } from '@/hooks/use-sites';
 import { useJobPostings } from '@/hooks/use-job-postings';
 import { useResumes } from '@/hooks/use-resumes';
-import { useApiKeyStatuses } from '@/hooks/use-settings';
+import { useNoModel } from '@/hooks/use-settings';
 import { ThemeGallery } from '@/components/ThemeGallery';
 import { PreviewModal } from '@/components/PreviewModal';
 import { Button } from '@/components/ui/button';
@@ -52,6 +52,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { SiteResponse, SiteStatus } from '@/types/api';
+import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
 
 // No default: a status without a badge is a type error.
 function statusBadge(status: SiteStatus): ReactElement {
@@ -96,12 +97,13 @@ function errorText(err: unknown): string {
 // when it does (docs/future-work.md).
 const PREVIEW_WORKS: boolean = false;
 
-export const NOT_TAILORED =
-  'Not tailored to the posting: no AI model was set up, so it shows your whole profile. ' +
-  'Set up a model in Settings, then make this site again to tailor it.';
-export const NO_MODEL_FOR_TARGETED =
-  'No AI model is set up, so this site will not be tailored to the posting: it will show your whole profile. ' +
-  'Set up a model in Settings first to have it tailored.';
+export { NOT_TAILORED, NO_MODEL_FOR_TARGETED };
+
+// A site being made has no page yet; a finished one without its own text opens to say what to do.
+function opens(site: SiteResponse): boolean {
+  const making = site.status === 'queued' || site.status === 'generating';
+  return (!!site.has_content && !making) || site.status === 'ready';
+}
 
 export default function SitesPage() {
   const { data: sites, isLoading, error } = useSitesPolling();
@@ -110,8 +112,7 @@ export default function SitesPage() {
   const { data: resumes } = useResumes();
   const offeredResumeIsOld = resumes?.find((r) => r.newest_general)?.stale === true;
   // Whether a model is set up: only a loaded answer that says none is a reason to warn.
-  const { data: apiKeyStatuses } = useApiKeyStatuses();
-  const noModel = !!apiKeyStatuses && !apiKeyStatuses.some((s) => s.is_set && s.selected_model);
+  const noModel = useNoModel();
   const genPortfolio = useGeneratePortfolio();
   const genTargeted = useGenerateTargeted();
   const retryMut = useRetrySite();
@@ -245,7 +246,7 @@ export default function SitesPage() {
                   <TableHead>Status</TableHead>
                   <TableHead>Generated</TableHead>
                   <TableHead>URL</TableHead>
-                  <TableHead className="w-24" />
+                  <TableHead className="w-32" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -262,11 +263,16 @@ export default function SitesPage() {
                               <AlertTriangle className="h-4 w-4 text-yellow-500" />
                             </TooltipTrigger>
                             <TooltipContent>
-                              Profile updated since last generation. Consider regenerating.
+                              {STALE_PORTFOLIO}
                             </TooltipContent>
                           </Tooltip>
                         )}
                       </div>
+                      {site.type === 'targeted' && site.job_posting_title && (
+                        <p className="mt-1 max-w-[14rem] break-words text-xs text-muted-foreground">
+                          {site.job_posting_title}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>{site.theme}</TableCell>
                     <TableCell>
@@ -299,6 +305,18 @@ export default function SitesPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
+                        {opens(site) && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button variant="ghost" size="icon" asChild>
+                                <Link to={`/app/sites/${site.id}`} aria-label="Open site">
+                                  <Eye className="h-4 w-4" />
+                                </Link>
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Open</TooltipContent>
+                          </Tooltip>
+                        )}
                         {site.status === 'failed' && (
                           <Tooltip>
                             <TooltipTrigger asChild>

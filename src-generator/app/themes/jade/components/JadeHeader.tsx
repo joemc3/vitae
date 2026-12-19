@@ -1,6 +1,7 @@
 import React from 'react';
 import { Profile } from '@/types/portfolio';
 import { PhotoFrame } from '@/primitives';
+import { mark } from '@/lib/mark';
 
 interface JadeHeaderProps {
   profile: Profile;
@@ -22,17 +23,17 @@ export function JadeHeader({ profile, subtitle, hasResume }: JadeHeaderProps) {
           />
           <div>
             <h1 className="text-4xl md:text-5xl font-heading font-bold">
-              {profile.fullName}
+              {mark(profile, 'fullName')}
             </h1>
-            {profile.title && <p className="text-xl text-[var(--jade-secondary)] mt-2">{profile.title}</p>}
+            {mark(profile, 'title') && <p className="text-xl text-[var(--jade-secondary)] mt-2">{mark(profile, 'title')}</p>}
             {subtitle && (
               <p className="text-white/80 mt-1 text-sm">{subtitle}</p>
             )}
           </div>
         </div>
-        {profile.summary && (
+        {mark(profile, 'summary') && (
           <p className="text-white/90 mt-8 max-w-3xl leading-relaxed text-lg">
-            {profile.summary}
+            {mark(profile, 'summary')}
           </p>
         )}
         {hasResume && (

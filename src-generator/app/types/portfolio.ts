@@ -4,7 +4,21 @@
  * the Python backend and the Next.js generator.
  */
 
+/** Where an object stands in the content and where each of its fields is typed. Only the
+ *  editing view's data has it (`transform_profile_for_generator(paths=True)`); a build has none. */
+export interface Marks {
+  /** The place of the entry in the content: "experience.2". Not on profile, contact or a group. */
+  item?: string;
+  /** On a group: the content indexes of its positions, ascending, as data-company says them: "0 2". */
+  company?: string;
+  /** The generator's field name -> the content's path, only for fields that are there in the content. */
+  fields: Record<string, string>;
+  /** A heading over several positions: the other paths the same typing writes. */
+  shared?: Record<string, string[]>;
+}
+
 export interface Profile {
+  marks?: Marks;
   fullName: string;
   title: string;
   summary?: string;
@@ -18,6 +32,7 @@ export interface SocialLink {
 }
 
 export interface Contact {
+  marks?: Marks;
   email?: string;
   phone?: string;
   website?: string;
@@ -36,16 +51,19 @@ export interface WorkExperience {
 /** A position as shown under its company. `showCompany` is set when its own company
  *  name really differs from the heading (positions grouped by hand). */
 export interface WorkPosition extends WorkExperience {
+  marks?: Marks;
   showCompany?: boolean;
 }
 
 /** One employer with its positions, in the order to show them. */
 export interface WorkExperienceGroup {
+  marks?: Marks;
   company: string;
   positions: WorkPosition[];
 }
 
 export interface Project {
+  marks?: Marks;
   name: string;
   description: string;
   role?: string;
@@ -55,6 +73,7 @@ export interface Project {
 }
 
 export interface Education {
+  marks?: Marks;
   institution: string;
   degree: string;
   fieldOfStudy?: string;
@@ -64,11 +83,13 @@ export interface Education {
 }
 
 export interface SkillCategory {
+  marks?: Marks;
   category: string;
   items: string[];
 }
 
 export interface Certification {
+  marks?: Marks;
   name: string;
   issuer?: string;
   dateObtained?: string;
@@ -77,6 +98,7 @@ export interface Certification {
 }
 
 export interface Publication {
+  marks?: Marks;
   title: string;
   venue?: string;
   date?: string;
@@ -84,6 +106,7 @@ export interface Publication {
 }
 
 export interface Award {
+  marks?: Marks;
   title: string;
   issuer?: string;
   date?: string;
@@ -91,6 +114,7 @@ export interface Award {
 }
 
 export interface Volunteer {
+  marks?: Marks;
   organization: string;
   role?: string;
   startDate?: string;
@@ -99,6 +123,7 @@ export interface Volunteer {
 }
 
 export interface LanguageSkill {
+  marks?: Marks;
   language: string;
   proficiency?: string;
 }

@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { JadeHeader } from './components/JadeHeader';
 import { JadeFooter } from './components/JadeFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface JadePortfolioProps {
   data: PortfolioData;
@@ -40,11 +41,13 @@ export default function JadePortfolio({ data }: JadePortfolioProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 startDate={edu.startDate}
                 endDate={edu.endDate}
-                notes={edu.notes}
+                owner={edu}
+                attributes={item(edu)}
+                notes={mark(edu, 'notes')}
                 className="card"
                 titleClassName="text-xl font-heading font-bold text-[var(--jade-text)] mb-1"
                 subtitleClassName="text-lg text-[var(--jade-primary)]"
@@ -147,11 +150,13 @@ export default function JadePortfolio({ data }: JadePortfolioProps) {
             renderItem={(vol, idx) => (
               <TimelineEntry
                 key={idx}
-                title={vol.role || ''}
-                subtitle={vol.organization}
+                title={mark(vol, 'role') || ''}
+                subtitle={mark(vol, 'organization')}
                 startDate={vol.startDate}
                 endDate={vol.endDate}
-                description={vol.description}
+                owner={vol}
+                attributes={item(vol)}
+                description={mark(vol, 'description')}
                 className="card"
                 titleClassName="text-lg font-heading font-bold text-[var(--jade-text)] mb-1"
                 subtitleClassName="text-[var(--jade-primary)]"

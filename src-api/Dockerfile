@@ -55,6 +55,12 @@ COPY src-api/alembic.ini ./
 COPY src-generator/ generator/
 RUN rm -rf generator/__tests__ generator/vitest.config.ts
 
+# The page of a site in the admin app is drawn by the themes themselves, bundled into
+# edit-view/dist (render.mjs and site.css), which the API runs with `node`. Built here, after
+# the code is in and before the layers that change on every release, since it needs no network
+# and a container fetches nothing when it starts.
+RUN cd generator && npm run build:view
+
 # LiteLLM's model table (each model's output limit among it). LiteLLM would download
 # it at every start; the copy inside the locked package lacks current models, and for
 # a model it does not know LiteLLM asks Anthropic for 4096 tokens of output at most.

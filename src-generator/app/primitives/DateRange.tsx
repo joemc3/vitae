@@ -1,9 +1,12 @@
 import React from 'react';
+import { Marked, marksOn, markAs } from '../lib/mark';
 
 interface DateRangeProps {
   startDate?: string;
   endDate?: string;
   className?: string;
+  /** The entry the dates are from: with marks on, each date is a place of its own. */
+  owner?: Marked;
 }
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -24,22 +27,32 @@ function formatDate(date: string): string {
   return year;
 }
 
-export function DateRange({ className, ...dates }: DateRangeProps) {
+export function DateRange({ className, owner, ...dates }: DateRangeProps) {
   const startDate = dates.startDate?.trim();
   const endDate = dates.endDate?.trim();
-  if (!startDate && !endDate) return null;
-
-  if (!startDate && endDate) {
-    const year = YEAR_MONTH.exec(endDate)?.[1];
-    return <span className={className}>{year ?? (endDate.toLowerCase() === 'present' ? 'Present' : endDate)}</span>;
+  if (!startDate && !endDate) {
+    // Nothing to print, but dates that are there and empty are places to type them.
+    const fields = marksOn() ? owner?.marks?.fields : undefined;
+    const places = fields && ((dates.startDate !== undefined && 'startDate' in fields) || (dates.endDate !== undefined && 'endDate' in fields));
+    if (!places) return null;
   }
 
+  // Only an end date: just its year, the way a bare year reads best.
+  const onlyEnd = !startDate && endDate;
   const start = startDate ? formatDate(startDate) : '';
-  const end = endDate ? formatDate(endDate) : '';
+  const end = !endDate
+    ? ''
+    : onlyEnd
+      ? (YEAR_MONTH.exec(endDate)?.[1] ?? (endDate.toLowerCase() === 'present' ? 'Present' : endDate))
+      : formatDate(endDate);
+
+  // A date the page does not print (a targeted page has no start date) is not a place either.
+  const startPlace = dates.startDate === undefined ? start : markAs(owner, 'startDate', start);
+  const endPlace = dates.endDate === undefined ? end : markAs(owner, 'endDate', end);
 
   return (
     <span className={className}>
-      {start}{start && end ? ' \u2013 ' : ''}{end}
+      {startPlace}{start && end ? ' \u2013 ' : ''}{endPlace}
     </span>
   );
 }
