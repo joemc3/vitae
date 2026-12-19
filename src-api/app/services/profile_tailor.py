@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import employers, llm_service
+from app.services.resume_generator import with_only_source
 
 # Tailoring rewrites the whole profile, as long an answer as synthesis itself.
 TAILOR_TIMEOUT_SECONDS = 300
@@ -61,12 +62,15 @@ async def tailor_profile(
     model: str,
     user_id: uuid.UUID,
     db: AsyncSession,
+    only: bool = False,
 ) -> dict:
     """Produce a tailored profile variant for a specific job posting.
 
     The positions it returns are given back the grouping of the profile it was made from.
+    `only`: the profile is a source made of chosen documents, and the model is told to add nothing
+    to it (the caller holds the answer to that too: `resume_generator.only_from_source`).
     """
-    tailored = await _tailor(profile_data, job_posting, model, user_id, db)
+    tailored = await _tailor(profile_data, job_posting, model, user_id, db, only)
     if isinstance(tailored, dict) and "experience" in tailored:
         # [] and not None: a group the model made up goes also when the profile has no positions.
         original = profile_data.get("experience")
@@ -82,8 +86,12 @@ async def _tailor(
     model: str,
     user_id: uuid.UUID,
     db: AsyncSession,
+    only: bool = False,
 ) -> dict:
     messages = build_tailoring_prompt(profile_data, job_posting)
+    if only:
+        # The second try is these messages with two more: the rule stays in it.
+        messages = with_only_source(messages)
 
     response_text = await llm_service.complete(model, messages, user_id, db, timeout=TAILOR_TIMEOUT_SECONDS)
 

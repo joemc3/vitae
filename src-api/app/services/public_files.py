@@ -201,6 +201,35 @@ def publish_photo(site_dir: Path, source: Path | None, name: str | None) -> None
             other.unlink(missing_ok=True)
 
 
+def publish_pages(built: Path, public: Path) -> None:
+    """Copy a finished build into the site's public folder. Called while the site's row is locked.
+
+    The files of `_next` go first and the pages last, so that no page names a file that is not
+    there yet; each file is written beside its place and moved into it, so that nobody reads half
+    of one. Contents only, not modes or times. A `preview` folder an earlier version of the
+    generator published is removed; nothing else is.
+    """
+    public.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(public / "preview", ignore_errors=True)
+
+    def order(path: Path) -> int:
+        relative = path.relative_to(built)
+        if relative.parts[0] == "_next":
+            return 0
+        return 2 if path.suffix == ".html" or path.name == "404" else 1
+
+    files = sorted((p for p in built.rglob("*") if p.is_file()), key=lambda p: (order(p), str(p)))
+    for source in files:
+        target = public / source.relative_to(built)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.parent / f".{uuid.uuid4().hex}.tmp"
+        try:
+            shutil.copyfile(source, temporary)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _identity(path: Path) -> tuple[int, int, int] | None:
     """Which file this is right now: a PDF is replaced at its path, so the path alone says nothing."""
     try:

@@ -590,8 +590,12 @@ export async function putBackSiteVersion(id: string, versionId: string, revision
 }
 
 /** Writes the text of a targeted site anew; the address and the theme stay. */
-export async function makeSiteAgain(id: string): Promise<SiteResponse> {
-  const res = await api.post<SiteResponse>(`/api/sites/${id}/again`);
+export async function makeSiteAgain(
+  id: string,
+  document_ids: string[] | null,
+  documents_seen: string[] | null
+): Promise<SiteResponse> {
+  const res = await api.post<SiteResponse>(`/api/sites/${id}/again`, { document_ids, documents_seen });
   return res.data;
 }
 

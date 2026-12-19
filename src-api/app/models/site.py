@@ -27,8 +27,11 @@ class Site(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     output_path: Mapped[str] = mapped_column(String(500), nullable=False)
-    # Targeted sites only: true when a model tailored it, false when it was built from the whole
-    # profile because no model was set up. Null for a portfolio and for sites made before this.
+    # True when a model wrote its text: a targeted site that was tailored, or a portfolio made from
+    # chosen documents (the scope call's answer would differ next time). False for a targeted site
+    # built from the whole profile because no model was set up. Null for a portfolio of the whole
+    # profile and for sites made before this. Written with the text, so it says whose words the
+    # stored text is, also after a Regenerate that failed.
     tailored: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # What the site was built from: the shape of a profile after tailoring, without basics.photo.
     # Null for a site made before contents were kept.

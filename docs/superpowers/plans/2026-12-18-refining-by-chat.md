@@ -97,6 +97,7 @@ Leaves `main` with: the same beside a site. Needs C1 and E5; no migration. Files
 
 - [ ] The site's description and prompt: what the theme does not print is named in the prompt, so that the model does not "add" awards to a targeted site and nothing is seen. The list per theme and kind is the table made in E4.
 - [ ] The editor's hook serves both kinds since E5 (`hooks/use-page-editor.ts`), the conversation's part of it included; `use-resume-chat.ts` and the server's route are still the resume's. While an edit is being published the page can be typed in, so a question can be asked then too; Save waits.
+- [ ] What the chat reads as facts (D2): `sites.source` when `source_read_at` is set. When `documents` is set and `source_read_at` is null, the text is from an earlier making and nobody knows from what: the profile then, but the answer's "Check this" has to name what the text does not say, since the person may have left it out on purpose. `site_service` works out `documents`; do not read the column by itself.
 - [ ] A posting that was deleted: the chat works without it and the first answer says so.
 - [ ] Tests and walk as in C1, with a portfolio and a targeted site; after Save and publish the public page shows the change. `make check`, review, pull request. Update `CLAUDE.md`.
 

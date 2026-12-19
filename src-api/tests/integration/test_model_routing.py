@@ -258,9 +258,14 @@ async def _profile_username_and_posting(client: AsyncClient, headers: dict) -> s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider,stored,model_id", STORED_FORMS, ids=STORED_IDS)
-async def test_worker_targeted_site_tailoring(client, session_factory, provider, stored, model_id):
+async def test_worker_targeted_site_tailoring(client, session_factory, tmp_path, monkeypatch, provider, stored, model_id):
+    from app.config import settings
     from app.models.site import Site
     from app.worker import generate_site_job
+
+    # The build is a stand-in, but its pages are copied into the public folder: a folder of this test.
+    monkeypatch.setattr(settings, "output_dir", str(tmp_path / "output"))
+    monkeypatch.setattr(settings, "generation_dir", str(tmp_path / "generation"))
 
     headers = await _user_with_model(client, provider, stored)
     posting_id = await _profile_username_and_posting(client, headers)

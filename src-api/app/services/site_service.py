@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models.site import Site
 
@@ -34,6 +35,18 @@ async def _taken_by_another(db: AsyncSession, user_id: uuid.UUID, username: str)
         select(Site.id).where(Site.type == "portfolio", Site.output_path == username, Site.user_id != user_id)
     )
     return result.first() is not None
+
+
+async def check_address(db: AsyncSession, user_id: uuid.UUID, username: str, portfolio: bool) -> None:
+    """Raise AddressTaken when a new site would be written into another person's portfolio.
+
+    Said before anything is written, as the creating functions say it again for a request that
+    lost a race. A person who has a portfolio regenerates it at its own address.
+    """
+    if portfolio and await _own_portfolio(db, user_id) is not None:
+        return
+    if await _taken_by_another(db, user_id, username):
+        raise AddressTaken(username)
 
 
 def generate_slug() -> str:
@@ -88,22 +101,97 @@ def openable_refusal(site: Site) -> tuple[int, str] | None:
     return None
 
 
-async def _requeue(db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str) -> Site:
+def choice_values(documents: list[dict] | None) -> dict:
+    """What a request that asks for a making writes about the choice: the choice, and nothing of an earlier one.
+
+    A source of an earlier request is never used by a new one. None is SQL NULL (the columns
+    are `none_as_null`), which is what "not made yet" and "the whole profile" are.
+    """
+    return {"documents": documents, "source": None, "source_read_at": None, "left_out": None}
+
+
+def forget_source(site: Site) -> None:
+    """The stored text is not made from the row's documents (any more): the row stops saying so.
+
+    `documents` stays as the last choice asked for, so that the next Regenerate opens with it
+    and one press does not publish the whole profile of a site made from two documents. A text
+    published as it is (a save, a put back, "Publish this text") after a making that failed, or
+    an earlier text put back from before the last new build, comes here.
+    """
+    site.source = None
+    site.source_read_at = None
+    site.left_out = None
+
+
+def choice_fields(site: Site) -> dict:
+    """What a site's answer says about documents. Needs no `source`: its date says it is there.
+
+    `documents` is the choice while the site is made from the profile, or such a making failed;
+    otherwise the choice the stored text was made from, which is there only when its source is.
+    """
+    making = site.build_from == "profile" and site.status in ("queued", "generating", "failed")
+    documents = site.documents if making or site.source_read_at is not None else None
+    return {
+        "documents": documents,
+        "documents_asked": site.documents,
+        "left_out": site.left_out if documents is not None else None,
+        "step": "reading"
+        if site.status == "generating" and site.build_from == "profile" and site.documents is not None and site.source_read_at is None
+        else None,
+    }
+
+
+async def _requeue(
+    db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str, documents: list[dict] | None = None
+) -> Site:
     """Queue the person's portfolio to be built from the profile again.
 
     Every value is written, whatever the row said when it was read: a save that commits in
     between sets `build_from`, and a value set on the loaded row is not sent when it looks the
-    same as before, so the site would be built from the text and never regenerated.
+    same as before, so the site would be built from the text and never regenerated. The same for
+    the choice, null included: asking for the whole profile must clear what was chosen.
     """
     await db.execute(
         update(Site)
         .where(Site.id == existing.id)
-        .values(theme=theme, profile_id=profile_id, status="queued", error_message=None, build_from="profile")
+        .values(
+            theme=theme,
+            profile_id=profile_id,
+            status="queued",
+            error_message=None,
+            build_from="profile",
+            **choice_values(documents),
+        )
         .execution_options(synchronize_session=False)
     )
     await db.commit()
     await db.refresh(existing)
     return existing
+
+
+STALE_SEEN = "What this site is made from was changed since you opened this. Nothing was started. Look at the choice again."
+STALE_PAGE = "This page is older than the site's last choice of documents. Reload it and try again. Nothing was started."
+
+
+def page_is_behind(site: Site | None, fields_set: set[str], seen: object) -> str | None:
+    """The sentence for a 409 when a request comes from a page that does not know the site's choice; else None.
+
+    `fields_set` is what the body held (an `again` without a body holds nothing). Present and
+    different from the row's ids as a set: the page showed another choice. No `document_ids` at all,
+    and the row has a choice: an older page, or another tab, that cannot know of it, and whose
+    press would publish the whole profile. An explicit null without `documents_seen` is the whole
+    profile, as it always was. No site yet, or none with a choice: nothing to be behind.
+    """
+    if site is None:
+        return None
+    row = {str(d.get("id")) for d in site.documents if isinstance(d, dict)} if site.documents is not None else None
+    if "documents_seen" in fields_set:
+        shown = {str(x) for x in seen} if isinstance(seen, list) else None
+        if shown != row:
+            return STALE_SEEN
+    if "document_ids" not in fields_set and row is not None:
+        return STALE_PAGE
+    return None
 
 
 async def _own_portfolio(db: AsyncSession, user_id: uuid.UUID) -> Site | None:
@@ -117,6 +205,7 @@ async def create_portfolio_site(
     profile_id: uuid.UUID,
     username: str,
     theme: str,
+    documents: list[dict] | None = None,
 ) -> Site:
     """Create or re-queue a portfolio site for generation.
 
@@ -125,7 +214,7 @@ async def create_portfolio_site(
     """
     existing = await _own_portfolio(db, user_id)
     if existing:
-        return await _requeue(db, existing, profile_id, theme)
+        return await _requeue(db, existing, profile_id, theme, documents)
 
     if await _taken_by_another(db, user_id, username):
         raise AddressTaken(username)
@@ -138,6 +227,7 @@ async def create_portfolio_site(
         theme=theme,
         status="queued",
         output_path=username,
+        documents=documents,
     )
     db.add(site)
     try:
@@ -147,7 +237,7 @@ async def create_portfolio_site(
         await db.rollback()
         existing = await _own_portfolio(db, user_id)
         if existing:
-            return await _requeue(db, existing, profile_id, theme)
+            return await _requeue(db, existing, profile_id, theme, documents)
         if await _taken_by_another(db, user_id, username):
             raise AddressTaken(username) from None
         raise
@@ -162,6 +252,7 @@ async def create_targeted_site(
     job_posting_id: uuid.UUID,
     username: str,
     theme: str,
+    documents: list[dict] | None = None,
 ) -> Site:
     """Create a targeted site for generation.
 
@@ -180,6 +271,7 @@ async def create_targeted_site(
         theme=theme,
         status="queued",
         output_path=f"{username}/{slug}",
+        documents=documents,
     )
     db.add(site)
     await db.commit()
@@ -191,7 +283,7 @@ async def get_site(
     db: AsyncSession, site_id: uuid.UUID, user_id: uuid.UUID
 ) -> Site | None:
     result = await db.execute(
-        select(Site).where(Site.id == site_id, Site.user_id == user_id)
+        select(Site).options(defer(Site.source)).where(Site.id == site_id, Site.user_id == user_id)
     )
     return result.scalar_one_or_none()
 
@@ -201,6 +293,7 @@ async def list_sites(
 ) -> list[Site]:
     result = await db.execute(
         select(Site)
+        .options(defer(Site.source))
         .where(Site.user_id == user_id)
         .order_by(Site.created_at.desc())
     )

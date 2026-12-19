@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   useSitesPolling,
   useGeneratePortfolio,
@@ -9,6 +9,11 @@ import {
 import { useJobPostings } from '@/hooks/use-job-postings';
 import { useResumes } from '@/hooks/use-resumes';
 import { useNoModel } from '@/hooks/use-settings';
+import { useChoiceCanBeSent, useDropUnusable } from '@/hooks/use-documents';
+import { DocumentChoice } from '@/components/document-choice';
+import { NO_MODEL, idsOf, sameChoice, statusOf } from '@/lib/document-choice';
+import { count, documentNames, madeFromWords } from '@/lib/made-from';
+import { OfferedResumeLine } from '@/components/offered-resume-line';
 import { useDrafts } from '@/contexts/drafts-context';
 import { draftKey } from '@/lib/draft-storage';
 import { ThemeGallery } from '@/components/ThemeGallery';
@@ -54,12 +59,21 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { SiteResponse, SiteStatus } from '@/types/api';
+import type { ChosenDocument } from '@/types/resume';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
 
 // A site that is only published (its text is stored, `build_from` 'content') is not "being made".
 // No default: a status without a badge is a type error.
 function statusBadge(site: SiteResponse): ReactElement {
   const status: SiteStatus = site.status;
+  if ((status === 'queued' || status === 'generating') && site.build_from !== 'content' && site.step === 'reading') {
+    return (
+      <Badge variant="secondary">
+        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+        Reading your documents
+      </Badge>
+    );
+  }
   if ((status === 'queued' || status === 'generating') && site.build_from === 'content') {
     return (
       <Badge variant="secondary">
@@ -117,8 +131,29 @@ function opens(site: SiteResponse): boolean {
   return (!!site.has_content && !making) || site.status === 'ready';
 }
 
+function GenError({ text }: { text: string }) {
+  // The dialogs scroll: the sentence comes into view as a whole.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // In braces: newer browsers return a promise, which React would take for the clean-up.
+    ref.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [text]);
+  return (
+    <Alert variant="destructive" ref={ref}>
+      <AlertDescription>
+        {text}{' '}
+        {text.includes('username') && (
+          <Link to="/app/settings" className="underline">
+            Go to Settings
+          </Link>
+        )}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 export default function SitesPage() {
-  const { data: sites, isLoading, error } = useSitesPolling();
+  const { data: sites, isLoading, error, refetch: readSites } = useSitesPolling();
   const { data: jobPostings } = useJobPostings();
   // Only for a line in the portfolio dialog: a list that cannot be loaded changes nothing else.
   const { data: resumes } = useResumes();
@@ -140,29 +175,72 @@ export default function SitesPage() {
   const [selectedJobId, setSelectedJobId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<SiteResponse | null>(null);
   const [genError, setGenError] = useState('');
+  // null: the whole profile. The portfolio dialog opens with the last choice, the targeted one with none.
+  const [portfolioIds, setPortfolioIds] = useState<string[] | null>(null);
+  const [portfolioAsked, setPortfolioAsked] = useState<ChosenDocument[] | null>(null);
+  const [targetedIds, setTargetedIds] = useState<string[] | null>(null);
+  // The person has changed the choice of the open dialog (or pressed its button): it is theirs now.
+  const choiceTouched = useRef(false);
+  const openPortfolioDialog = () => {
+    const show = (row: SiteResponse | undefined) => {
+      setPortfolioAsked(row?.documents_asked ?? null);
+      setPortfolioIds(idsOf(row?.documents_asked));
+    };
+    setGenError('');
+    choiceTouched.current = false;
+    show(portfolio);
+    setShowPortfolioDialog(true);
+    // The list may be minutes old, and another tab may have chosen since: read again, and followed.
+    void readSites().then(({ data }) => {
+      if (data && !choiceTouched.current) show(data.find((s) => s.type === 'portfolio'));
+    });
+  };
+  const portfolioOk = useChoiceCanBeSent(portfolioIds, noModel);
+  const targetedOk = useChoiceCanBeSent(targetedIds, noModel);
+  const dropUnusable = useDropUnusable();
   const [showPreview, setShowPreview] = useState(false);
   const [previewSiteType, setPreviewSiteType] = useState<'portfolio' | 'targeted'>('portfolio');
 
   const handleGeneratePortfolio = async () => {
     setGenError('');
+    choiceTouched.current = true;
+    const ids = portfolioIds;
+    const seen = idsOf(portfolioAsked);
     try {
-      await genPortfolio.mutateAsync({ theme: selectedTheme });
+      await genPortfolio.mutateAsync({ theme: selectedTheme, document_ids: ids, documents_seen: seen });
       setShowPortfolioDialog(false);
     } catch (err) {
       setGenError(errorText(err));
+      if (statusOf(err) === 409) {
+        // This page may be behind: if the row has another choice now, the dialog takes it. Ticks are
+        // never turned into the whole profile: only the person does that.
+        try {
+          const { data } = await readSites();
+          const row = data?.find((s) => s.type === 'portfolio');
+          if (row && !sameChoice(idsOf(row.documents_asked), seen)) {
+            setPortfolioAsked(row.documents_asked ?? null);
+            if (row.documents_asked || !ids) setPortfolioIds(idsOf(row.documents_asked));
+          }
+        } catch {
+          // The row could not be read: the sentence stands.
+        }
+      } else if (ids) await dropUnusable(setPortfolioIds);
     }
   };
 
   const handleGenerateTargeted = async () => {
     setGenError('');
+    const ids = targetedIds;
     try {
       await genTargeted.mutateAsync({
         job_posting_id: selectedJobId,
         theme: selectedTheme,
+        document_ids: ids,
       });
       setShowTargetedDialog(false);
     } catch (err) {
       setGenError(errorText(err));
+      if (ids) await dropUnusable(setTargetedIds);
     }
   };
 
@@ -204,10 +282,10 @@ export default function SitesPage() {
           <div className="flex gap-2">
             <Button
               variant="outline"
-              onClick={() => {
-                setGenError('');
-                setShowPortfolioDialog(true);
-              }}
+              // Before the list is here nobody knows whether the portfolio was made from chosen documents: the
+              // dialog would open with the whole profile.
+              disabled={!sites}
+              onClick={openPortfolioDialog}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
               {portfolio ? 'Regenerate Portfolio' : 'Generate Portfolio'}
@@ -215,6 +293,7 @@ export default function SitesPage() {
             <Button
               onClick={() => {
                 setGenError('');
+                setTargetedIds(null);
                 setShowTargetedDialog(true);
               }}
             >
@@ -224,18 +303,8 @@ export default function SitesPage() {
           </div>
         </div>
 
-        {genError && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              {genError}{' '}
-              {genError.includes('username') && (
-                <Link to="/app/settings" className="underline">
-                  Go to Settings
-                </Link>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
+        {/* Behind a dialog it is not seen: the dialog shows it itself. */}
+        {genError && !showPortfolioDialog && !showTargetedDialog && <GenError text={genError} />}
 
         {error && (
           <Alert variant="destructive">
@@ -260,7 +329,7 @@ export default function SitesPage() {
                 <strong>targeted site</strong> tailored to a specific job posting.
               </p>
               <p className="text-sm text-muted-foreground">
-                Start with your portfolio — it uses your full profile.
+                Start with your portfolio — it uses your full profile, or only documents you choose.
               </p>
             </CardContent>
           </Card>
@@ -301,6 +370,14 @@ export default function SitesPage() {
                       {site.type === 'targeted' && site.job_posting_title && (
                         <p className="mt-1 max-w-[14rem] break-words text-xs text-muted-foreground">
                           {site.job_posting_title}
+                        </p>
+                      )}
+                      {madeFromWords(site.documents, site.status, site.build_from) && (
+                        <p
+                          className="mt-1 max-w-[14rem] break-words text-xs text-muted-foreground"
+                          title={documentNames(site.documents ?? [])}
+                        >
+                          {madeFromWords(site.documents, site.status, site.build_from)}
                         </p>
                       )}
                     </TableCell>
@@ -389,7 +466,7 @@ export default function SitesPage() {
               <DialogTitle>
                 {portfolio ? 'Regenerate Portfolio Site' : 'Generate Portfolio Site'}
               </DialogTitle>
-              <DialogDescription>Choose a theme.</DialogDescription>
+              <DialogDescription>Choose a theme, and what it is made from.</DialogDescription>
             </DialogHeader>
             {offeredResumeIsOld && (
               <p className="text-sm text-muted-foreground">
@@ -409,13 +486,27 @@ export default function SitesPage() {
                 </Link>
               </p>
             ) : (
-              portfolio?.edited && (
+              (portfolio?.edited ? (
                 <p className="text-sm">
                   The changes you made on this page are replaced. The old text is kept under Earlier versions.
                 </p>
-              )
+              ) : portfolio?.tailored ? (
+                <p className="text-sm">The old text is kept under Earlier versions.</p>
+              ) : null)
             )}
+            <DocumentChoice
+              value={portfolioIds}
+              onChange={(ids) => {
+                choiceTouched.current = true;
+                setPortfolioIds(ids);
+              }}
+              unavailable={noModel ? NO_MODEL : undefined}
+              asked={portfolioAsked}
+            />
+            <OfferedResumeLine chosen={portfolioIds} />
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
+            {/* Beside the button: the dialog scrolls, and a refusal at its top would not be seen. */}
+            {genError && <GenError text={genError} />}
             <DialogFooter>
               {PREVIEW_WORKS && (
                 <Button
@@ -428,7 +519,7 @@ export default function SitesPage() {
                   <Eye className="mr-2 h-4 w-4" /> Preview
                 </Button>
               )}
-              <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending || portfolioUnsaved}>
+              <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending || portfolioUnsaved || !portfolioOk}>
                 {genPortfolio.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {portfolio ? 'Regenerate' : 'Generate'}
               </Button>
@@ -470,7 +561,7 @@ export default function SitesPage() {
                   </p>
                 )}
               </div>
-              {noModel && (
+              {noModel && targetedIds === null && (
                 <Alert>
                   <AlertDescription>
                     {NO_MODEL_FOR_TARGETED}{' '}
@@ -480,8 +571,14 @@ export default function SitesPage() {
                   </AlertDescription>
                 </Alert>
               )}
+              <DocumentChoice
+                value={targetedIds}
+                onChange={setTargetedIds}
+                unavailable={noModel ? NO_MODEL : undefined}
+              />
               <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="targeted" />
             </div>
+            {genError && <GenError text={genError} />}
             <DialogFooter>
               {PREVIEW_WORKS && (
                 <Button
@@ -496,7 +593,7 @@ export default function SitesPage() {
               )}
               <Button
                 onClick={handleGenerateTargeted}
-                disabled={!selectedJobId || genTargeted.isPending}
+                disabled={!selectedJobId || genTargeted.isPending || !targetedOk}
               >
                 {genTargeted.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate
@@ -510,7 +607,11 @@ export default function SitesPage() {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Try this site again?</DialogTitle>
-              <DialogDescription>Its text is written anew from your profile as it is now.</DialogDescription>
+              <DialogDescription>
+                {retryAsk?.documents?.length
+                  ? `Its text is written anew from the ${count(retryAsk.documents.length)} you chose.`
+                  : 'Its text is written anew from your profile as it is now.'}
+              </DialogDescription>
             </DialogHeader>
             {retryUnsaved ? (
               <p className="text-sm">

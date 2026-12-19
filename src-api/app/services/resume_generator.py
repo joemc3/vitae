@@ -161,22 +161,14 @@ def _alike(name: str, known: set[str]) -> bool:
     return bool(name) and any(f" {name} " in f" {k} " or f" {k} " in f" {name} " for k in known)
 
 
-def only_from_source(answer: object, source: dict, posting_company: str | None = None) -> tuple[object, int]:
-    """The answer without what a model made up beside the source, and how many things that were.
-
-    For chosen documents only. A section the source has nothing for goes (the summary is
-    always written, and skills may be drawn from what a position says). So does a position or
-    education of which neither name is like one of the source's, and a position at the
-    posting's company that the source does not have, whatever its title. It leans to keeping.
-    """
-    if not isinstance(answer, dict):
-        return answer, 0
-    kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
-    dropped = sum(1 for k in content_rules.RESUME if k in answer and k not in kept and k != "basics" and answer[k])
+def _positions_and_degrees(kept: dict, source: dict, posting_company: str | None, kind: str) -> int:
+    """Take from `kept` the positions and degrees that neither name is like one of the source's, and
+    a position at the posting's company that the source does not have. Returns how many."""
+    dropped = 0
     posting = employers.normalise_company(posting_company)
     for section, place, title in (("experience", "company", "title"), ("education", "institution", "degree")):
         known = [e for e in source.get(section) or [] if isinstance(e, dict)]
-        entries = content_rules.normalise("resume", {section: kept.get(section)}).get(section)
+        entries = content_rules.normalise(kind, {section: kept.get(section)}).get(section)
         if not entries:
             continue  # nothing that can be read: `lost_sections` says so
         places = {employers.normalise_company(e.get(place)) for e in known} - {""}
@@ -189,6 +181,211 @@ def only_from_source(answer: object, source: dict, posting_company: str | None =
                 true.append(entry)
         dropped += len(entries) - len(true)
         kept[section] = true
+    return dropped
+
+
+def only_from_source(
+    answer: object, source: dict, posting_company: str | None = None, kind: str = "resume"
+) -> tuple[object, int]:
+    """The answer without what a model made up beside the source, and how many things that were.
+
+    For chosen documents only. A section the source has nothing for goes (the summary is
+    always written, and skills may be drawn from what a position says). So does a position or
+    education of which neither name is like one of the source's, and a position at the
+    posting's company that the source does not have, whatever its title. It leans to keeping.
+    `kind` "site" is for a site's tailored profile: see `_only_from_site_source`.
+    """
+    if kind == "site":
+        return _only_from_site_source(answer, source, posting_company)
+    if not isinstance(answer, dict):
+        return answer, 0
+    kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
+    dropped = sum(1 for k in content_rules.RESUME if k in answer and k not in kept and k != "basics" and answer[k])
+    dropped += _positions_and_degrees(kept, source, posting_company, "resume")
+    return kept, dropped
+
+
+def _same_when(one: object, other: object) -> bool:
+    """Two dates are the same as far as both say it: "2015" and "2015-03" agree, "2015-03" and "2015-04" do not."""
+    first, second = employers.parse_date(one), employers.parse_date(other)
+    if first is None or second is None or first[0] != second[0]:
+        return False
+    return first[1] is None or second[1] is None or first[1] == second[1]
+
+
+def _same_period(entry: dict, known: dict) -> bool:
+    """It began, or it ended, when the source's entry says."""
+    return _same_when(entry.get("start_date"), known.get("start_date")) or _same_when(
+        entry.get("end_date"), known.get("end_date")
+    )
+
+
+def _has_period(entry: dict) -> bool:
+    return any(employers.parse_date(entry.get(f)) is not None for f in ("start_date", "end_date"))
+
+
+def _position_stands(entry: dict, known: dict, posting: str) -> bool:
+    """Whether a position of a site's answer is the source's entry `known`, worded again or not.
+
+    The same company, and the same title or the same start or end; the company alone when the
+    source's entry has no title and no date. The title alone only when one of the two has no
+    company. Never at the posting's company: the source must have it there, and so must `known`.
+    """
+    at, there = employers.normalise_company(entry.get("company")), employers.normalise_company(known.get("company"))
+    title, theirs = employers.normalise_text(entry.get("title")), employers.normalise_text(known.get("title"))
+    like_title = bool(title and theirs) and _alike(title, {theirs})
+    if at and there:
+        if not _alike(at, {there}):
+            return False
+        if at == posting and there != posting:
+            return False
+        return like_title or _same_period(entry, known) or (not theirs and not _has_period(known))
+    return like_title and not (at and at == posting)
+
+
+def _degree_stands(entry: dict, known: dict) -> bool:
+    """Whether a degree of a site's answer is the source's entry `known`. The school alike, and the
+    degree or the field alike or the same dates; the school alone when `known` has nothing else.
+    The degree alone only when one of the two has no school."""
+    school, there = employers.normalise_text(entry.get("institution")), employers.normalise_text(known.get("institution"))
+    degrees = {
+        employers.normalise_text(v)
+        for v in (known.get("degree"), known.get("field"), f"{known.get('degree') or ''} {known.get('field') or ''}")
+    } - {""}
+    wrote = [employers.normalise_text(entry.get(f)) for f in ("degree", "field")]
+    like = any(w and _alike(w, degrees) for w in wrote)
+    if school and there:
+        if not _alike(school, {there}):
+            return False
+        return like or _same_period(entry, known) or (not degrees and not _has_period(known))
+    return like
+
+
+def _entries_kept(entries: list[dict], known: list[dict], strict, loose) -> list[dict]:
+    """The entries of a site's answer that are entries of the source.
+
+    First the strict test, against any entry of the source, noting which source entries it matched.
+    Then, for what is left, the loose test one to one against the source entries nobody matched: so a
+    position reworded past the strict test finds its place, while an invented second position at a
+    real employer finds none, since the one real position is taken.
+    """
+    taken: set[int] = set()
+    kept: list[bool] = []
+    for entry in entries:
+        hit = next((j for j, k in enumerate(known) if strict(entry, k)), None)
+        if hit is not None:
+            taken.add(hit)
+        kept.append(hit is not None)
+    for i, entry in enumerate(entries):
+        if kept[i]:
+            continue
+        hit = next((j for j, k in enumerate(known) if j not in taken and loose(entry, k)), None)
+        if hit is not None:
+            taken.add(hit)
+            kept[i] = True
+    return [e for e, ok in zip(entries, kept) if ok]
+
+
+def _position_loosely(entry: dict, known: dict, posting: str) -> bool:
+    """A position the strict test refused, against a source entry nobody matched: the same company
+    (nothing else asked), or another name of it (IBM, International Business Machines) with the same
+    title and the same start or end. Never at the posting's company unless the source has it there."""
+    at, there = employers.normalise_company(entry.get("company")), employers.normalise_company(known.get("company"))
+    if not at or not there or (at == posting and there != posting):
+        return False
+    if _alike(at, {there}):
+        return True
+    title, theirs = employers.normalise_text(entry.get("title")), employers.normalise_text(known.get("title"))
+    return bool(title and theirs) and _alike(title, {theirs}) and _same_period(entry, known) and at != posting
+
+
+def _degree_loosely(entry: dict, known: dict) -> bool:
+    """A degree the strict test refused: the same school (nothing else asked), or another form of its
+    name with the degree or the field alike and the same dates."""
+    school, there = employers.normalise_text(entry.get("institution")), employers.normalise_text(known.get("institution"))
+    if not school or not there:
+        return False
+    if _alike(school, {there}):
+        return True
+    degrees = {
+        employers.normalise_text(v)
+        for v in (known.get("degree"), known.get("field"), f"{known.get('degree') or ''} {known.get('field') or ''}")
+    } - {""}
+    wrote = [employers.normalise_text(entry.get(f)) for f in ("degree", "field")]
+    return any(w and _alike(w, degrees) for w in wrote) and _same_period(entry, known)
+
+
+def _site_positions_and_degrees(kept: dict, source: dict, posting_company: str | None) -> int:
+    """Take from a site's answer the positions and degrees the source's entries do not stand behind. Returns how many."""
+    dropped = 0
+    posting = employers.normalise_company(posting_company)
+    for section, strict, loose in (
+        ("experience", lambda e, k: _position_stands(e, k, posting), lambda e, k: _position_loosely(e, k, posting)),
+        ("education", _degree_stands, _degree_loosely),
+    ):
+        known = [e for e in source.get(section) or [] if isinstance(e, dict)]
+        entries = content_rules.normalise("site", {section: kept.get(section)}).get(section)
+        if not entries:
+            continue  # nothing that can be read: `lost_sections` says so
+        true = _entries_kept(entries, known, strict, loose)
+        dropped += len(entries) - len(true)
+        kept[section] = true
+    return dropped
+
+
+# The fields that name an entry of a site's other sections: one of them like the source's keeps it.
+_SITE_NAMES = {
+    "certifications": ("name", "issuer"),
+    "projects": ("name",),
+    "publications": ("title", "venue"),
+    "awards": ("title", "issuer"),
+    "volunteer": ("organization", "role"),
+    "languages": ("language",),
+}
+_SITE_CONTACT = ("name", "email", "phone", "location", "linkedin", "website")
+
+
+def _only_from_site_source(answer: object, source: dict, posting_company: str | None) -> tuple[object, int]:
+    """A site's tailored answer held to the source, for a site made from chosen documents.
+
+    A site is public the moment it is built, and the model writes its contact details itself
+    (a resume's come from the profile by code), so more is held than for a resume: a section the
+    source has nothing for goes (the skills and the basics stay); a position or degree stays only
+    when an entry of the source is the same one (company and title or date, school and degree,
+    field or date: `_position_stands`, `_degree_stands`); an entry of the other sections none of whose names is like one of the source's goes
+    (one match is enough), and so does a language the source does not have. Name, email, phone,
+    place, LinkedIn and website are the source's, and absent when it has none; the title and the
+    summary are the model's, or the source's when it wrote none.
+    """
+    if not isinstance(answer, dict):
+        return answer, 0
+    kept = {k: v for k, v in answer.items() if k in ("basics", "skills") or source.get(k)}
+    dropped = sum(1 for k in content_rules.SITE if k in answer and k not in kept and k != "basics" and answer[k])
+    dropped += _site_positions_and_degrees(kept, source, posting_company)
+    for section, fields in _SITE_NAMES.items():
+        known = [e for e in source.get(section) or [] if isinstance(e, dict)]
+        entries = content_rules.normalise("site", {section: kept.get(section)}).get(section)
+        if not entries:
+            continue
+        names = {f: {employers.normalise_text(e.get(f)) for e in known} - {""} for f in fields}
+        true = [e for e in entries if any(_alike(employers.normalise_text(e.get(f)), names[f]) for f in fields)]
+        dropped += len(entries) - len(true)
+        kept[section] = true
+    wrote = content_rules.normalise("site", {"basics": kept.get("basics")}).get("basics") or {}
+    own = source.get("basics") if isinstance(source.get("basics"), dict) else {}
+    basics = {f: own[f] for f in _SITE_CONTACT if isinstance(own.get(f), str) and own[f].strip()}
+    name = employers.normalise_text(basics.get("name"))
+    for field in ("title", "summary"):
+        value = wrote.get(field) or own.get(field)
+        if field == "title" and name and employers.normalise_text(value) == name:
+            # A small model wrote the person's name as their title: the source's title, if it has one.
+            value = own.get(field) if employers.normalise_text(own.get(field)) != name else None
+        if isinstance(value, str) and value.strip():
+            basics[field] = value
+    if basics:
+        kept["basics"] = basics
+    else:
+        kept.pop("basics", None)
     return kept, dropped
 
 

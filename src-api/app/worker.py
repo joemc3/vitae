@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import os
+import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -36,6 +37,7 @@ from app.services.profile_tailor import tailor_profile
 from app.services.public_files import (
     photo_name,
     publish_general_resume,
+    publish_pages,
     publish_photo,
     remove_deleted_sites,
     remove_files_of_deleted_site,
@@ -63,7 +65,8 @@ logger = logging.getLogger(__name__)
 # How long a job may run. Each job ends itself at its own limit, so that it can record
 # why: arq cancels a job past `job_timeout` and leaves the row as it was. A site's
 # limit counts the wait for another build of the same site. (`next build` has its own,
-# in app.services.site_generator.)
+# in app.services.site_generator.) Two scope calls, two tailoring calls and a build are 25 minutes;
+# a test holds the sum.
 SITE_SECONDS = 30 * 60
 # Two scope calls (document_scope.SCOPE_TIMEOUT_SECONDS) and three resume calls, one render
 # in between: 16 minutes and a little; a test holds the sum.
@@ -241,6 +244,13 @@ async def generate_site_job(ctx, site_id: str):
             await remove_files_of_deleted_site(ctx["session_factory"], run.site_id, run.output_path)
 
 
+def _site_ending(site: Site) -> str:
+    """What a person can do with a site whose making ended, for the sentences of `document_scope`."""
+    if site.type == "portfolio":
+        return "Regenerate the portfolio"
+    return "Make the site again" if site.content is not None else "Delete this site and make a new one"
+
+
 async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> None:
     """Record how a generation ended, unless the site has been requested again since.
 
@@ -255,17 +265,17 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
 async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at) -> bool:
     """Store the text that has just become public, keeping the old one as a version when it cannot be had again.
 
-    Called as soon as the pages are in the public folder, whatever the row says by then (asked
-    for again, ended by the API): the stored text is what visitors see, or the app would show
+    Called by `_publish_site`, in the transaction that holds the row's lock and has just copied the
+    pages into the public folder, so that the stored text is what visitors see, or the app would show
     one text and say it is another. The status is not touched; `_finish_site` does that. The old
     text is kept when the person saved changes to it (`content_saved_at`) or when it was a
-    model's (a tailored site: another build would give another answer). A portfolio nobody
-    edited is only the profile, which has its own versions. False when the row is gone.
+    model's (another build would give another answer: a tailored site, or a portfolio made from
+    chosen documents). A portfolio nobody edited is only the profile, which has its own versions.
+    False when the row is gone.
 
-    Only a job that builds from the profile comes here. A row that says by now that it is built from
-    its text has a text waiting to be published (a save, a put back or "Publish this text" came
-    while this job ran; the last one leaves the revision as it was): this job's own text must not
-    replace it, so nothing is stored and the pages stay as built until that job runs.
+    Only a job that builds from the profile comes here. `_publish_site` has already refused a row that
+    says it is built from its text (a saved text waits to be published): this job's own text must
+    not replace it. The same check is made again here, for any other caller.
     """
     site = (
         await session.execute(
@@ -280,7 +290,8 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
         await session.rollback()
         return True
     old = site.content
-    made_by_a_model = site.type == "targeted" and bool(site.tailored)
+    # `tailored` says a model wrote the text: a tailored targeted site, or a portfolio made from chosen documents.
+    made_by_a_model = bool(site.tailored)
     if old is not None and old != content and (site.content_saved_at is not None or made_by_a_model):
         await output_content.keep_version(session, site, old, "again")
     site.generated_at = read_at
@@ -290,6 +301,86 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     site.content_saved_at = None
     await session.commit()
     return True
+
+
+async def _still_this_making(
+    session, run: _SiteRun, site_id: uuid.UUID, began_with, from_content: bool, lock: bool = False
+) -> bool:
+    """Whether the row still is the making this job began: it exists, its choice is the one the job
+    began with and, for a build from the text, it still says it is built from the text.
+
+    The same choice, or none and none, goes on. A build from the text that finds the row built from
+    the profile again must not go on even with the same choice: the text it holds may be an older
+    one than the person's last request wants public, and that request has a job of its own. With
+    `lock` the row is locked and stays so until the caller's transaction ends. When it is not, the
+    transaction is ended here, so that nothing stays open or locked.
+    """
+    query = select(Site.documents, Site.build_from).where(Site.id == site_id)
+    found = (await session.execute(query.with_for_update() if lock else query)).first()
+    if found is None:
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was deleted while it was made; nothing is published")
+        return False
+    if found[0] != began_with:
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was asked for again with another choice; this build is not published")
+        return False
+    if from_content and found[1] != "content":
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was asked for again while its text was published; this build is not published")
+        return False
+    return True
+
+
+async def _publish_site(
+    session, run: _SiteRun, site_id, began_with, from_content: bool, built: Path, public: Path,
+    content: dict, tailored: bool | None, read_at,
+) -> bool:
+    """Make a finished build public, in one transaction that holds the site's row. False: nothing was published.
+
+    Nothing is published when the row is gone, when its choice is not the one this job began with, when
+    a build from the text finds the row built from the profile again, or, for a build from the profile,
+    when the row says `content` with a text there: a saved text waits to be published. The request that
+    changed the row has a job of its own, or the row ended and says so. Otherwise the pages are copied
+    into the public folder with the lock held and, for a build from the profile, the text is stored
+    before the transaction ends.
+    """
+    if not await _still_this_making(session, run, site_id, began_with, from_content, lock=True):
+        return False
+    site = (
+        await session.execute(select(Site).where(Site.id == site_id).execution_options(populate_existing=True))
+    ).scalar_one()
+    if not from_content and site.build_from == "content" and site.content is not None:
+        await session.rollback()
+        logger.info(f"Site {run.site_id}: a saved text is waiting to be published; this build is not")
+        return False
+    await asyncio.to_thread(publish_pages, built, public)
+    if from_content:
+        # Nothing to store: the pages now show the text that is stored.
+        await session.commit()
+        return True
+    return await _store_site_content(session, site_id, content, tailored, read_at)
+
+
+async def _shielded(work):
+    """Run `work` to its end even when this job is cancelled meanwhile, then let the cancellation through.
+
+    The copy into the public folder runs in a thread that nothing can stop, and the text is stored
+    with it: the public pages and the stored text must never differ, and no thread may go on copying
+    after the job has ended the row.
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(f"Publishing failed after its job was ended: {type(task.exception()).__name__}")
+        raise
 
 
 async def _generate_site(ctx, run: _SiteRun):
@@ -313,6 +404,9 @@ async def _generate_site(ctx, run: _SiteRun):
 
         try:
             from_content = site.build_from == "content" and site.content is not None
+            # The choice this job began with: a request that replaces it while the job runs is a
+            # different making, and this one must not publish what the person has just taken out.
+            began_with = copy.deepcopy(site.documents)
             job_posting_dict = None
             tailored: bool | None = None
 
@@ -352,7 +446,9 @@ async def _generate_site(ctx, run: _SiteRun):
                 photo_path = profile.photo_path
                 await session.commit()
 
-                # For targeted sites, tailor the profile
+                chosen = began_with is not None
+
+                # A targeted site needs its posting, looked for before any call is paid.
                 if site.type == "targeted":
                     job_posting = None
                     if site.job_posting_id:
@@ -370,21 +466,84 @@ async def _generate_site(ctx, run: _SiteRun):
                         "requirements": job_posting.requirements,
                     }
 
-                    # Tailor with the user's chosen model; with none set up, the
-                    # site is built from the untailored profile.
+                # With a choice the site is made by a model or not at all: never from the whole
+                # profile, which is public at once. Without one, a targeted site is tailored with
+                # the user's chosen model and, with none set up, built from the untailored profile.
+                # A portfolio whose source is there already (a Retry) has nothing left to ask a model.
+                model = None
+                if chosen:
+                    if site.source is None or site.type == "targeted":
+                        model = await resolve_model(session, site.user_id)
+                elif site.type == "targeted":
                     try:
                         model = await resolve_model(session, site.user_id)
                     except NoModelConfigured:
                         model = None
+
+                basis = profile_data
+                if chosen:
+                    if site.source is None:
+                        ending = _site_ending(site)
+                        documents = await document_scope.texts(
+                            session, site.user_id, began_with, gone=document_scope.site_documents_deleted(ending)
+                        )
+                        words = document_scope.site_words(ending, SITE_ANSWER_UNUSABLE)
+                        source = await document_scope.scope(session, site.user_id, model, profile_data, documents, words)
+                        left_out = document_scope.left_out(profile_data, source, documents)
+                        # Kept at once, so that a job run again (a Retry, or arq after a restart) does not
+                        # pay twice. Only while the row is still this making: asked for again, taken
+                        # over or deleted meanwhile, this source would be written into the row of
+                        # another request, and the next job would build from the wrong documents.
+                        kept = await session.execute(
+                            update(Site)
+                            .where(
+                                Site.id == site.id,
+                                Site.status == "generating",
+                                Site.build_from == "profile",
+                                Site.documents == began_with,
+                            )
+                            .values(source=source, source_read_at=read_at, left_out=left_out)
+                            .execution_options(synchronize_session=False)
+                        )
+                        if kept.rowcount == 0:
+                            await session.rollback()
+                            logger.info(f"Site {run.site_id} was asked for again or ended while its documents were read; nothing built")
+                            return
+                        await session.commit()
+                    else:
+                        # What an earlier run of this making kept, with its own date: a profile edit
+                        # made since then leaves a portfolio out of date.
+                        # Its contact details are today's: a phone number removed since is not published.
+                        source = document_scope.with_contact(copy.deepcopy(site.source), profile_data)
+                        read_at = site.source_read_at
+                    basis = source
+
+                # For targeted sites, tailor what the site is made from.
+                if site.type == "targeted":
                     tailored = model is not None
                     if model is not None:
+                        # Without a choice, the call is as it always was.
+                        held = {"only": True} if chosen else {}
                         profile_data = await tailor_profile(
-                            profile_data=profile_data,
+                            profile_data=basis,
                             job_posting=job_posting_dict,
                             model=model,
                             user_id=site.user_id,
                             db=session,
+                            **held,
                         )
+                        if chosen:
+                            profile_data, made_up = only_from_source(
+                                profile_data, basis, job_posting_dict["company"], kind="site"
+                            )
+                            if made_up:
+                                logger.warning(
+                                    f"Site {run.site_id}: {made_up} things in the model's answer were not in the source and were left out"
+                                )
+                else:
+                    profile_data = basis
+                    # A model wrote a portfolio's text only from chosen documents.
+                    tailored = True if chosen else None
 
                 # What the site is built from, and what is stored with it: the same, so that what is
                 # shown is what the person can open later. A tailored answer with nothing usable in it
@@ -397,6 +556,11 @@ async def _generate_site(ctx, run: _SiteRun):
                     if lost or not content:
                         logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
                         raise JobError(SITE_ANSWER_UNUSABLE)
+
+            # An early look, to save a build: the person may have asked for another choice (or none)
+            # while the model worked. The one that counts is made under the row's lock after the build.
+            if not await _still_this_making(session, run, site.id, began_with, from_content):
+                return
 
             # The link to the general resume, if one is published for the portfolio.
             has_resume = await has_public_resume(session, site.user_id)
@@ -415,7 +579,13 @@ async def _generate_site(ctx, run: _SiteRun):
                     photo_address = f"profile-photo/{published_name}"
 
             # Build and write input
-            output_dir = str(Path(settings.output_dir) / site.output_path)
+            # The build goes into a folder of this job, never into the public one: the wait behind other
+            # builds and the build itself come after any look at the row, and a making that has been
+            # replaced by then must not become public. The pages are copied over when it is done, under
+            # the row's lock. A killed run may have left files there.
+            output_dir = str(Path(settings.generation_dir) / str(site.id) / "site")
+            await asyncio.to_thread(shutil.rmtree, output_dir, True)
+            public_dir = Path(settings.output_dir) / site.output_path
             input_data = build_input_json(
                 site_id=site.id,
                 site_type=site.type,
@@ -432,19 +602,20 @@ async def _generate_site(ctx, run: _SiteRun):
             # Run generator
             await run_generator(input_path)
 
-            # The pages are public now: their text is stored at once, and the old one goes into a
-            # version, in one transaction that holds the row. Never held over the AI call or the
-            # build. What fails after this leaves the text that visitors see.
-            if from_content:
-                # Nothing to store: the pages now show the text that is stored. Only a deleted row ends it.
-                if await session.get(Site, site.id, populate_existing=True) is None:
-                    logger.info(f"Site {run.site_id} was deleted while it was published; nothing to do")
-                    return
-            elif not await _store_site_content(session, site.id, content, tailored, read_at):
-                logger.info(f"Site {run.site_id} was deleted while it was built; nothing stored")
+            # Public from here on: under the row's lock the pages are copied over and, for a build from
+            # the profile, their text is stored in the same transaction, the old one going into a
+            # version. Never held over the AI call or the build. What fails after this leaves the text
+            # that visitors see.
+            published = await _shielded(
+                _publish_site(
+                    session, run, site.id, began_with, from_content, Path(output_dir), public_dir, content, tailored,
+                    None if from_content else read_at,
+                )
+            )
+            if not published:
                 return
 
-            await asyncio.to_thread(publish_photo, Path(output_dir), photo_source, published_name)
+            await asyncio.to_thread(publish_photo, public_dir, photo_source, published_name)
             if site.type == "portfolio":
                 await publish_general_resume(session, site.user_id)
 
@@ -454,7 +625,11 @@ async def _generate_site(ctx, run: _SiteRun):
             logger.info(f"Generated site {run.site_id} at {site.output_path}")
 
         except Exception as e:
-            logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))
+            if isinstance(e, LLMError):
+                # The provider's words may quote the prompt, a document among it: id and kind only.
+                logger.error(f"Failed to generate site {run.site_id}: the AI call failed ({e.kind})")
+            else:
+                logger.error(f"Failed to generate site {run.site_id}: {e}", exc_info=not isinstance(e, JobError))
             await session.rollback()
             await _finish_site(session, run.site_id, "failed", error_message=reason_for(e, SITE_FAILED))
             await session.commit()

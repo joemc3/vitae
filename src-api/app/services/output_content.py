@@ -260,6 +260,7 @@ async def _replace_site_content(
     problems: list[dict] | None,
     revision: int,
     reason: str,
+    before_last_build: bool = False,
 ) -> tuple[Site, str]:
     """Make `new` (tidied) the site's text, to be published, in the transaction that holds its lock.
 
@@ -271,11 +272,19 @@ async def _replace_site_content(
     untouched texts into typed ones; then problems. Otherwise the old text is kept as a version and
     the new one takes the next revision, queued to be published from the text, with no model.
     `generated_at`, `tailored`, the theme and the address are not touched. Ends the transaction.
+
+    The row stops speaking of documents (`site_service.forget_source`) when the text published is
+    not made from them: after a making from the profile that failed, whatever the saved text is,
+    and when `before_last_build` says an earlier text is put back from before the last new build.
+    A save on a site that is ready keeps them: its text still is made from those documents.
     """
+    not_from_them = before_last_build or (site.status == "failed" and site.build_from == "profile")
     if new is not None and new == content_rules.tidied("site", stored):
         if site.status == "failed":
             # Whatever the last try was: the text may never have become public (its publish failed,
             # then a build from the profile failed too), and saving it again means to publish it.
+            if not_from_them:
+                site_service.forget_source(site)
             site.status = "queued"
             site.error_message = None
             site.build_from = "content"
@@ -296,6 +305,8 @@ async def _replace_site_content(
     site.content = new
     site.revision = site.revision + 1
     site.content_saved_at = func.clock_timestamp()
+    if not_from_them:
+        site_service.forget_source(site)
     site.build_from = "content"
     site.status = "queued"
     site.error_message = None
@@ -360,7 +371,20 @@ async def put_back_site_version(
             return site, NO_VERSION
         stored = content_rules.normalise("site", site.content)
         wanted = content_rules.tidied("site", content_rules.normalise("site", version.content))
-        return await _replace_site_content(db, site, stored, wanted, None, revision, "put_back")
+        # The versions of a site cross builds: a text kept before a new build ("again") was made
+        # from what the row said then, not from what it says now.
+        older = (
+            await db.execute(
+                select(OutputVersion.id)
+                .where(
+                    OutputVersion.site_id == site_id,
+                    OutputVersion.reason == "again",
+                    OutputVersion.created_at >= version.created_at,
+                )
+                .limit(1)
+            )
+        ).first()
+        return await _replace_site_content(db, site, stored, wanted, None, revision, "put_back", older is not None)
     except BaseException:
         await db.rollback()
         raise

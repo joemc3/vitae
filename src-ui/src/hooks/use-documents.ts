@@ -1,16 +1,48 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import * as api from '@/services/api';
 import { uploadEach, type UploadRules } from '@/lib/uploads';
+import type { Dispatch, SetStateAction } from 'react';
+import { choiceCanBeSent } from '@/lib/document-choice';
+import { documentProblem } from '@/lib/document-usable';
 import type { DocumentResponse } from '@/types/api';
 
-export function useDocuments() {
+export function useDocuments(enabled = true) {
   return useQuery({
     queryKey: ['documents'],
     queryFn: () => api.getDocuments(),
+    enabled,
     // Asked again with every answer, failed ones too: the data stays, so the page keeps asking.
     refetchInterval: (query) =>
       query.state.data?.some((d) => d.status === 'processing') ? 3000 : false,
   });
+}
+
+/** Whether a dialog's choice can be sent (see `choiceCanBeSent`); the list is asked for only when documents are chosen. */
+export function useChoiceCanBeSent(value: string[] | null, noModel: boolean): boolean {
+  const docs = useDocuments(value !== null);
+  return choiceCanBeSent(value, docs.data, noModel);
+}
+
+/**
+ * After a refusal the list is read again and what is gone or cannot be used is unticked, so that what
+ * stays ticked is what the button would send. The ticks are those of that moment: the dialog may have
+ * been closed and opened again.
+ */
+export function useDropUnusable() {
+  const queryClient = useQueryClient();
+  return async (set: Dispatch<SetStateAction<string[] | null>>) => {
+    try {
+      const list = await queryClient.fetchQuery({
+        queryKey: ['documents'],
+        queryFn: () => api.getDocuments(),
+        staleTime: 0,
+      });
+      const usable = new Set(list.filter((d) => !documentProblem(d)).map((d) => d.id));
+      set((now) => now && now.filter((id) => usable.has(id)));
+    } catch {
+      // The list could not be read: the ticks stay and the sentence stands.
+    }
+  };
 }
 
 export function useDocument(id: string) {

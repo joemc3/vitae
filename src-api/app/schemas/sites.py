@@ -3,6 +3,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.resume import DocumentRef, LeftOut
+
 # Every state a site can be in. The admin app has the same list (SiteStatus in
 # src-ui/src/types/api.ts) and shows a badge, the polling and the Visit link by it.
 SiteStatus = Literal["queued", "generating", "ready", "failed"]
@@ -10,11 +12,25 @@ SiteStatus = Literal["queued", "generating", "ready", "failed"]
 
 class PortfolioGenerateRequest(BaseModel):
     theme: str
+    # Ids of the documents to make it from; null: the whole profile. Anything is taken here:
+    # `document_scope.choose` answers a wrong choice with one sentence. A body without the field
+    # at all, for a site that has a choice, is a page older than that choice (`model_fields_set`).
+    document_ids: Any = None
+    # The ids of the choice the dialog opened with (null: none). A press from a page that is behind
+    # the site's row is refused instead of publishing something else than was asked for.
+    documents_seen: Any = None
 
 
 class TargetedGenerateRequest(BaseModel):
     job_posting_id: uuid.UUID
     theme: str
+    document_ids: Any = None
+
+
+class AgainRequest(BaseModel):
+    # The whole body is optional; see `PortfolioGenerateRequest` for the two fields.
+    document_ids: Any = None
+    documents_seen: Any = None
 
 
 class SiteResponse(BaseModel):
@@ -44,6 +60,16 @@ class SiteResponse(BaseModel):
     revision: int = 0
     edited: bool = False
     build_from: Literal["profile", "content"] = "profile"
+    # The documents the row speaks of: while it is made from the profile, or such a making failed,
+    # the choice of that making; otherwise the documents the stored text was made from (null when
+    # it was not, or that is not known any more). `documents_asked` is the last choice asked for,
+    # whether or not the text came from it, which is what a dialog opens with; null is the whole
+    # profile. `left_out` is null whenever `documents` is. `step` is "reading" while the chosen
+    # documents are read, before the site itself is written.
+    documents: list[DocumentRef] | None = None
+    documents_asked: list[DocumentRef] | None = None
+    left_out: list[LeftOut] | None = None
+    step: Literal["reading"] | None = None
 
 
 class SiteContentResponse(BaseModel):

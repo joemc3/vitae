@@ -1,3 +1,4 @@
+import type { ChosenDocument, LeftOutEntry } from '@/types/resume';
 // Auth
 export interface LoginRequest {
   email: string;
@@ -250,11 +251,16 @@ export interface ParseRequest {
 // Sites
 export interface PortfolioGenerateRequest {
   theme: string;
+  /** null or missing: the whole profile; a list: only these documents. */
+  document_ids?: string[] | null;
+  /** The ids of the last choice the dialog opened with (null for none): a page that is behind gets a 409. */
+  documents_seen?: string[] | null;
 }
 
 export interface TargetedGenerateRequest {
   job_posting_id: string;
   theme: string;
+  document_ids?: string[] | null;
 }
 
 // The server's words (SiteStatus in src-api/app/schemas/sites.py); an API test compares them.
@@ -285,6 +291,14 @@ export interface SiteResponse {
   edited: boolean;
   /** What the next or running build uses: the profile (and a model), or the stored text. */
   build_from: 'profile' | 'content';
+  /** The documents the row speaks of; null or missing: the whole profile. Missing from an older API. */
+  documents?: ChosenDocument[] | null;
+  /** The last choice asked for, whether or not the text came from it; what a dialog opens with. */
+  documents_asked?: ChosenDocument[] | null;
+  /** Entries of the profile that the chosen documents do not support. */
+  left_out?: LeftOutEntry[] | null;
+  /** "reading" while the chosen documents are being read. */
+  step?: 'reading' | null;
   generated_at: string | null;
   created_at: string;
   updated_at: string;
