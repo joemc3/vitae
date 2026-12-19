@@ -409,6 +409,8 @@ class _ResumeRun:
     pdf_path: Path | None = None
     # A render job: the revision it set out to make a PDF of.
     revision: int | None = None
+    # A render job that made a PDF: its revision, until the PDF is also public.
+    made: int | None = None
 
 
 async def generate_resume_job(ctx, resume_id: str, general: bool | None = None):
@@ -444,6 +446,39 @@ async def _settle_resume(ctx, run: _ResumeRun) -> None:
                 await publish_general_resume(session, run.user_id)
     except Exception as e:
         logger.error(f"Could not settle resume {run.resume_id}: {type(e).__name__}: {e}")
+        if run.made is not None and run.user_id is not None:
+            await _publish_failed(ctx, run)
+
+
+RENDER_NOT_PUBLISHED = (
+    "The new PDF was made but could not be put on your portfolio, so visitors still get the old one. "
+    "Press Make the PDF again."
+)
+
+
+async def _publish_failed(ctx, run: _ResumeRun) -> None:
+    """The PDF is made but the portfolio still has the old one: take the row back to "PDF behind", with the reason.
+
+    One UPDATE, only where the row still says this revision is the PDF's. The button then
+    does the work again. Only said where there is a portfolio to publish to.
+    """
+    try:
+        async with ctx["session_factory"]() as session:
+            portfolio = (
+                await session.execute(
+                    select(Site.id).where(Site.user_id == run.user_id, Site.type == "portfolio")
+                )
+            ).first()
+            if portfolio is None:
+                return
+            await session.execute(
+                update(Resume)
+                .where(Resume.id == run.resume_id, Resume.status == "ready", Resume.pdf_revision == run.made)
+                .values(pdf_revision=run.made - 1, render_error=RENDER_NOT_PUBLISHED)
+            )
+            await session.commit()
+    except Exception as e:
+        logger.error(f"Could not record the unpublished PDF of resume {run.resume_id}: {type(e).__name__}")
 
 
 def _content_from(resume_id: uuid.UUID, response_text: str, profile_data: dict) -> dict:
@@ -626,18 +661,17 @@ async def _record_render_failure(ctx, run: _ResumeRun, sentence: str) -> None:
 
     A newer save has its own job; its answer is not covered by an older one's failure.
     """
-    if run.revision is None:
-        return
     try:
         async with ctx["session_factory"]() as session:
+            if run.revision is None:
+                # Never got to start (it waited for another render of this resume the whole time):
+                # whatever is behind and has no reason yet gets this one.
+                condition = [Resume.pdf_revision < Resume.revision, Resume.render_error.is_(None)]
+            else:
+                condition = [Resume.revision == run.revision, Resume.pdf_revision < run.revision]
             await session.execute(
                 update(Resume)
-                .where(
-                    Resume.id == run.resume_id,
-                    Resume.status == "ready",
-                    Resume.revision == run.revision,
-                    Resume.pdf_revision < run.revision,
-                )
+                .where(Resume.id == run.resume_id, Resume.status == "ready", *condition)
                 .values(render_error=sentence)
             )
             await session.commit()
@@ -705,6 +739,7 @@ async def _render_resume(ctx, run: _ResumeRun) -> None:
             if row.file_path is None:
                 row.file_path = str(path)
             await session.commit()
+        run.made = found.revision
         logger.info(f"Made the new PDF of resume {run.resume_id} (revision {found.revision}): {actual_pages} pages")
     finally:
         temporary.unlink(missing_ok=True)

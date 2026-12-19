@@ -201,20 +201,36 @@ def publish_photo(site_dir: Path, source: Path | None, name: str | None) -> None
             other.unlink(missing_ok=True)
 
 
-async def _publication(session: AsyncSession, user_id: uuid.UUID) -> tuple[Path | None, Path | None]:
-    """The PDF that should be public, and the portfolio folder it goes into (None where there is none)."""
+def _identity(path: Path) -> tuple[int, int, int] | None:
+    """Which file this is right now: a PDF is replaced at its path, so the path alone says nothing."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+async def _publication(
+    session: AsyncSession, user_id: uuid.UUID
+) -> tuple[Path | None, Path | None, tuple[int, int, int] | None]:
+    """The PDF that should be public, the portfolio folder it goes into (None where there is none), and the PDF's identity.
+
+    The identity is taken here, before anything copies the file: a copy made from a PDF that
+    is replaced meanwhile then differs from what is asked for the next time, and goes round again.
+    """
     output_path = (
         await session.execute(select(Site.output_path).where(Site.user_id == user_id, Site.type == "portfolio"))
     ).scalar_one_or_none()
     folder = Path(settings.output_dir) / output_path if output_path else None
     if folder is None or not folder.is_dir():
-        return None, None
+        return None, None, None
     resume = await newest_general_resume(session, user_id)
     source = Path(resume.file_path) if resume and resume.file_path else None
-    return (source if source and source.is_file() else None), folder
+    identity = _identity(source) if source else None
+    return (source if identity is not None else None), folder, identity
 
 
-def _put(source: Path | None, folder: Path | None) -> None:
+def _put(source: Path | None, folder: Path | None, identity=None) -> None:
     if folder is None:
         return
     target = folder / "resume.pdf"

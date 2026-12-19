@@ -609,3 +609,101 @@ def test_tidied_trims_like_a_save_and_never_raises():
     }
     assert content_rules.tidied("resume", {}) == {}
     assert content_rules.check("resume", stored) == content_rules.tidied("resume", content_rules.shape("resume", stored))
+
+
+# --- after the review ----------------------------------------------------------------------------------
+
+
+async def test_a_portfolio_build_that_copied_the_old_pdf_does_not_leave_it_over_the_new_one(
+    client, session_factory, folders, ai, monkeypatch
+):
+    import shutil
+
+    from app.services import public_files
+
+    person, resume_id = await a_resume(client, session_factory, ai)
+    folder = await make_portfolio_folder(client, person, folders)
+    content = (await opened(client, person, resume_id))["content"]
+    assert (await put(client, person, resume_id, 1, with_summary(content, "Corrected words."))).status_code == 200
+
+    real, copied, go, first = shutil.copyfile, threading.Event(), threading.Event(), [True]
+
+    def slow(source, target, **kwargs):
+        done = real(source, target, **kwargs)
+        if first[0]:  # the build has copied the old PDF and is slow to put it down
+            first[0] = False
+            copied.set()
+            assert go.wait(30)
+        return done
+
+    monkeypatch.setattr(public_files.shutil, "copyfile", slow)
+    build = asyncio.create_task(publish_general_resume_for(session_factory, person))
+    assert await asyncio.to_thread(copied.wait, 30)
+    await render_resume_job({"session_factory": session_factory}, resume_id)
+    assert "Corrected words." in pdf_text((folder / "resume.pdf").read_bytes())
+    go.set()
+    await build
+    assert "Corrected words." in pdf_text((folder / "resume.pdf").read_bytes())
+    assert [p.name for p in folder.iterdir() if p.name.startswith(".")] == []
+
+
+async def test_a_pdf_that_could_not_be_published_is_not_called_up_to_date_and_the_button_does_it_again(
+    client, session_factory, folders, ai, monkeypatch
+):
+    import app.worker as worker
+
+    person, resume_id = await a_resume(client, session_factory, ai)
+    folder = await make_portfolio_folder(client, person, folders)
+    await publish_general_resume_for(session_factory, person)
+    ctx = {"session_factory": session_factory}
+    content = (await opened(client, person, resume_id))["content"]
+    assert (await put(client, person, resume_id, 1, with_summary(content, "Phone number taken out."))).status_code == 200
+
+    async def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(worker, "publish_general_resume", broken)
+    await render_resume_job(ctx, resume_id)
+    found = await row(session_factory, resume_id)
+    assert (found["pdf_revision"], found["revision"]) == (1, 2) and found["render_error"] == worker.RENDER_NOT_PUBLISHED
+    assert (await opened(client, person, resume_id))["render_error"] == worker.RENDER_NOT_PUBLISHED
+    assert "Phone number" not in pdf_text((folder / "resume.pdf").read_bytes())
+
+    monkeypatch.setattr(worker, "publish_general_resume", publish_general_resume)
+    again = await client.post(render_url(resume_id), headers=person.headers)
+    assert again.json()["render_error"] is None
+    await render_resume_job(ctx, resume_id)
+    found = await row(session_factory, resume_id)
+    assert (found["pdf_revision"], found["render_error"]) == (2, None)
+    assert "Phone number taken out." in pdf_text((folder / "resume.pdf").read_bytes())
+
+    # Without a portfolio nothing can fail to be published: a stray error does not undo the PDF.
+    person2, other_id = await a_resume(client, session_factory, ai, await new_person(client, SECOND_PERSON | {"basics": {"name": "Rowan Fennimore"}}))
+    content = (await opened(client, person2, other_id))["content"]
+    assert (await put(client, person2, other_id, 1, with_summary(content, "Edited."))).status_code == 200
+    monkeypatch.setattr(worker, "publish_general_resume", broken)
+    await render_resume_job(ctx, other_id)
+    found = await row(session_factory, other_id)
+    assert (found["pdf_revision"], found["render_error"]) == (2, None)
+
+
+async def test_a_render_that_runs_out_of_time_waiting_for_the_lock_says_so_unless_a_reason_is_there(
+    client, session_factory, folders, ai, monkeypatch
+):
+    import app.worker as worker
+
+    person, resume_id = await a_resume(client, session_factory, ai)
+    content = (await opened(client, person, resume_id))["content"]
+    assert (await put(client, person, resume_id, 1, with_summary(content, "Waiting."))).status_code == 200
+    monkeypatch.setattr(worker, "RENDER_SECONDS", 0.3)
+    lock = worker._render_locks.setdefault(resume_id, asyncio.Lock())
+    async with lock:  # another render of this resume is at work
+        await render_resume_job({"session_factory": session_factory}, resume_id)
+        found = await row(session_factory, resume_id)
+        assert found["render_error"] == worker.RENDER_TOO_LONG and found["pdf_revision"] == 1
+
+        async with session_factory() as db:
+            await db.execute(update(Resume).where(Resume.id == uuid.UUID(resume_id)).values(render_error="An earlier reason."))
+            await db.commit()
+        await render_resume_job({"session_factory": session_factory}, resume_id)
+        assert (await row(session_factory, resume_id))["render_error"] == "An earlier reason."
