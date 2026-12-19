@@ -250,6 +250,7 @@ export function PageFrame(props: PageFrameProps) {
   const lastContent = useRef<unknown>(draft?.content);
   const doc = useRef<Document | null>(null);
   const measure = useRef<() => void>(() => {});
+  const wasLoaded = useRef(false);
 
   const editing = () => !!latest.current.draft && !!latest.current.onText && !latest.current.locked;
   const plaintext = useRef(true);
@@ -305,6 +306,7 @@ export function PageFrame(props: PageFrameProps) {
     const root = d?.documentElement;
     if (!d || !root) return;
     doc.current = d;
+    wasLoaded.current = true;
     plaintext.current = plaintextSupported(d);
 
     // Its box, not scrollHeight: that is never less than the frame's own height, so a page that
@@ -474,7 +476,16 @@ export function PageFrame(props: PageFrameProps) {
     };
   }, [apply]);
 
-  useEffect(() => () => cleanup.current?.(), []);
+  // React may run an effect's cleanup and the effect again without a new load (StrictMode does, in
+  // development). The load can come before that, and the page would be left without its listeners:
+  // what is typed would be seen and never heard.
+  useEffect(() => {
+    if (wasLoaded.current && !doc.current) attach();
+    return () => {
+      cleanup.current?.();
+      cleanup.current = null;
+    };
+  }, [attach]);
 
   // A later html is put in place; one without the policy is refused, whenever it comes.
   useLayoutEffect(() => {

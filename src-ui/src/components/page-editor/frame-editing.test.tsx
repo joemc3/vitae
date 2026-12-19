@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useLayoutEffect, useState } from 'react';
 import { PageFrame } from '@/components/page-editor/frame';
 import { RESUME_SHAPE as shape } from '@/components/page-editor/resume-shape';
 import { endStep, getText, redo, setText, startDraft, undo, type DraftState } from '@/components/page-editor/draft';
@@ -559,4 +559,23 @@ describe('PageFrame editing: the cursor and a new page', () => {
     act(() => b.blur());
     expect(log.leaves).toEqual([['experience.1.company', true]]);
   });
+});
+
+// WebKit loads a page without web fonts before React has run its effects; StrictMode then runs
+// the cleanup once, and the listeners have to come back.
+it('hears typing when the page was loaded before the effects ran, under StrictMode', () => {
+  function LoadsEarly() {
+    useLayoutEffect(() => {
+      if (!frame().contentDocument!.querySelector('[data-edit]')) loaded();
+    }, []);
+    return null;
+  }
+  render(
+    <StrictMode>
+      <Editable html={HTML} />
+      <LoadsEarly />
+    </StrictMode>
+  );
+  typeInto(edit(frame().contentDocument!, 'summary'), 'Builds bridges');
+  expect(getText(last.now, 'summary')).toBe('Builds bridges');
 });
