@@ -213,6 +213,10 @@ Beside a finished resume (`/app/resumes/:id`) or a site (`/app/sites/:id`) the p
 - **While an answer is awaited** nothing writes into the draft: the frame is `frozen` (also while holding) and every function of the hook that writes returns. **The cursor stays in the panel:** when the panel takes the focus, a waiting cursor is let go (`releaseCursor`), and no view puts it back into the page (`focusGuard`), or a message would be typed into the resume.
 - Whether a change is still there is told by the object it made: undo steps keep the objects, and a Save that replaces the draft's content moves them along (`swapNow`). A message whose request was stopped, failed, or was cut off by leaving or a reload goes back into the box.
 
+## A posting's draft
+
+`app/services/job_posting_extractor.py` turns a pasted text or a page into a draft that is never stored by itself. **A readable answer always gives a draft:** `to_draft` trusts no field of the model's; a missing or wrongly typed title or company, or a word like "Unknown", is `""`, and a missing description is the whole text. The page (`pages/job-posting-new.tsx`) marks what is empty and saves only when nothing is. Otherwise `ExtractionFailed` has a `kind` and a sentence, answered as 422 (500 for `other`; never a 502, which a proxy may replace), and one warning in the log names the kind, the HTTP status, the error's class, the host and the person's id: never the posting, the answer, the address's path or the key. No pydantic error of a draft may reach uvicorn, whose traceback prints the values. The page offers "Fill it in myself", with the pasted text as the description. The fetch has 25 s and the AI call 75 s, the provider library's retries included, inside the 120 s nginx gives `/api/`. The form knows which address or text it was read from: read again, what was typed stays; another posting sets the form aside whole ("Put it back"), also when reading it failed, since the requirements are saved with the form and are not shown.
+
 ## What is public, and how a job ends
 
 - Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when there is such a PDF; it may be older than the profile.
@@ -254,8 +258,8 @@ Beside a finished resume (`/app/resumes/:id`) or a site (`/app/sites/:id`) the p
 - Every answer that carries the profile has `experience_groups`: indexes into `data.experience`, employers in the order to show, positions inside an employer in the order to show
 - `GET /api/auth/username` — Read the username, or `null` when none is set (JWT required; read from the database, unlike `/me`, which answers from the token alone)
 - `PUT /api/auth/username` — Set/update username (JWT required; 409 when somebody has the name, or has a portfolio at that address: a portfolio keeps the address it was first made with)
-- `POST /api/job-postings` — Create/save job posting (JWT required)
-- `POST /api/job-postings/from-url` — Scrape URL, LLM extract, return draft (JWT required)
+- `POST /api/job-postings` — Create/save job posting (JWT required; 422 with a sentence for a blank title, company or description, a name over 255 characters or an address over 2048; `PUT` the same for what it is sent)
+- `POST /api/job-postings/from-url` — Scrape URL, LLM extract, return draft (JWT required; see "A posting's draft")
 - `POST /api/job-postings/from-text` — Parse pasted text, LLM extract, return draft (JWT required)
 - `GET /api/job-postings` — List all job postings (JWT required)
 - `GET /api/job-postings/:id` — Get single job posting (JWT required)

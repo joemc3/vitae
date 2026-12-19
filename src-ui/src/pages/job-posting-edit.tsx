@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ArrowLeft, Loader2 } from 'lucide-react';
+import { errorSentence } from '@/lib/error-sentence';
 
 export default function JobPostingEditPage() {
   const { id } = useParams<{ id: string }>();
@@ -34,14 +35,11 @@ export default function JobPostingEditPage() {
     try {
       await updateMut.mutateAsync({
         id: id!,
-        data: { title, company, description },
+        data: { title: title.trim(), company: company.trim(), description: description.trim() },
       });
       navigate('/app/job-postings');
     } catch (err) {
-      setSaveError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-          'Failed to save'
-      );
+      setSaveError(errorSentence(err, 'The posting could not be saved. Try again.'));
     }
   };
 
@@ -114,7 +112,7 @@ export default function JobPostingEditPage() {
           <div className="flex gap-2 pt-2">
             <Button
               onClick={handleSave}
-              disabled={!title || !company || !description || updateMut.isPending}
+              disabled={!title.trim() || !company.trim() || !description.trim() || updateMut.isPending}
             >
               {updateMut.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Save Changes
