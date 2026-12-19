@@ -8,14 +8,14 @@ answer: a problem names a place and a sentence, and a failure names its kind.
 """
 
 import json
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import employers, llm_service, section_rules
+from app.services import employers, llm_service, section_rules  # noqa: F401  (llm_service: tests patch it here)
+from app.services.refiner_core import RefineFailed, Wrong as _Wrong, ask_twice, parse_answer, tag_safe  # noqa: F401
 from app.services.profile_service import SECTIONS
 
 # The same wait as for a synthesis: the answer is shorter, but the profile may be long.
@@ -60,27 +60,10 @@ Answer with one JSON object of this form and nothing else:
 {"changes": {"<section>": <the section>, ...}, "note": "short sentence or null"}"""
 
 
-class RefineFailed(Exception):
-    """The proposal could not be made. The message is a sentence for a person; nothing was changed."""
-
-    def __init__(self, message: str, kind: str):
-        super().__init__(message)
-        self.kind = kind
-
-
 @dataclass
 class Proposal:
     sections: dict  # each a whole new section, cleaned and checked, as Accept would store it
     note: str | None
-
-
-class _Wrong(Exception):
-    """The answer is not usable. `kind` is "json" or "shape"; `told` goes back to the model."""
-
-    def __init__(self, kind: str, told: str):
-        super().__init__(kind)
-        self.kind = kind
-        self.told = told
 
 
 def model_view(data: dict) -> dict:
@@ -90,12 +73,6 @@ def model_view(data: dict) -> dict:
     if isinstance(basics, dict):
         basics.pop("photo", None)
     return view
-
-
-def tag_safe(text: str, *tags: str) -> str:
-    for tag in tags:
-        text = re.sub(rf"</\s*{tag}\s*>", f"< /{tag}>", text, flags=re.IGNORECASE)
-    return text
 
 
 def build_messages(data: dict, instruction: str, today: str) -> list[dict]:
@@ -110,24 +87,7 @@ def build_messages(data: dict, instruction: str, today: str) -> list[dict]:
 
 
 def _parse(text: str) -> tuple[dict, str | None]:
-    text = text.strip()
-    fence = re.match(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL)
-    if fence:
-        text = fence.group(1).strip()
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        raise _Wrong("json", "Your answer was not valid JSON.") from None
-    if not isinstance(answer, dict) or not isinstance(answer.get("changes"), dict):
-        raise _Wrong("shape", 'Your answer must be one JSON object with a "changes" object in it.')
-    unknown = [name for name in answer["changes"] if name not in SECTIONS]
-    if unknown:
-        raise _Wrong("shape", f"These are not sections of the profile: {', '.join(str(n) for n in unknown[:5])}.")
-    note = answer.get("note")
-    if note is not None and not isinstance(note, str):
-        raise _Wrong("shape", '"note" must be text or null.')
-    note = " ".join(note.split())[:MAX_NOTE] if note else None
-    return answer["changes"], note or None
+    return parse_answer(text, SECTIONS, "profile", MAX_NOTE)
 
 
 def _proposed(section: str, change: object, base_section: object) -> object:
@@ -185,29 +145,19 @@ def check_answer(text: str, base: dict) -> Proposal:
     return Proposal(sections=sections, note=note)
 
 
+def _failed(wrong: _Wrong) -> RefineFailed:
+    if wrong.kind == "json":
+        return RefineFailed(MSG_UNREADABLE, "unreadable")
+    return RefineFailed(MSG_INVALID, "invalid")
+
+
 async def propose(
     db: AsyncSession, user_id: uuid.UUID, model: str, instruction: str, data: dict
 ) -> Proposal:
     """Ask the model for a change and check what it says. One more try when the answer is wrong."""
     today = datetime.now(timezone.utc).date().isoformat()
     messages = build_messages(data, instruction, today)
-    answer = await llm_service.complete(model, messages, user_id, db, timeout=REFINE_TIMEOUT_SECONDS)
-    try:
-        return check_answer(answer, data)
-    except _Wrong as wrong:
-        first = wrong
-    messages = [
-        *messages,
-        {"role": "assistant", "content": answer},
-        {
-            "role": "user",
-            "content": f"{first.told} Answer again with the one JSON object described, complete, and nothing else.",
-        },
-    ]
-    answer = await llm_service.complete(model, messages, user_id, db, timeout=REFINE_TIMEOUT_SECONDS)
-    try:
-        return check_answer(answer, data)
-    except _Wrong as wrong:
-        if wrong.kind == "json":
-            raise RefineFailed(MSG_UNREADABLE, "unreadable") from None
-        raise RefineFailed(MSG_INVALID, "invalid") from None
+    return await ask_twice(
+        db, user_id, model, messages, lambda answer: check_answer(answer, data), _failed,
+        timeout=REFINE_TIMEOUT_SECONDS,
+    )
