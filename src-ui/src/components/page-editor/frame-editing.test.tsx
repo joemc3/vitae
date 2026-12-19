@@ -543,7 +543,7 @@ describe('PageFrame editing: the cursor and a new page', () => {
     expect(edit(doc, 'experience.1.company').textContent).toBe('B');
   });
 
-  it('forgets a focused text that is gone from the new page: no leave for it, no stale original', async () => {
+  it('forgets a focused text that is gone from the new page (only a locked page lets one through): no leave for it, no stale original', async () => {
     const { rerender } = render(<Editable html={heading} initial={THREE()} />);
     const doc = loaded(heading);
     const s = edit(doc, 'summary');
@@ -578,4 +578,31 @@ it('hears typing when the page was loaded before the effects ran, under StrictMo
   );
   typeInto(edit(frame().contentDocument!, 'summary'), 'Builds bridges');
   expect(getText(last.now, 'summary')).toBe('Builds bridges');
+});
+
+describe('PageFrame editing: the focus is not taken back', () => {
+  it('does not focus the text again when the cursor has left it for a button around the page', () => {
+    const { rerender } = render(<Editable html={HTML} />);
+    const doc = loaded();
+    const d = edit(doc, 'summary');
+    act(() => d.focus());
+    typeInto(d, 'changed');
+    // The focus goes to the page around: the frame's own document keeps its activeElement, but the
+    // text has been left.
+    act(() => {
+      d.dispatchEvent(new (doc.defaultView as unknown as typeof window).FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(doc.activeElement).toBe(d);
+    rerender(<Editable html={page(BODY.replace('<div>', '<div id="added">'))} drawnFor={content()} />);
+    expect(doc.getElementById('added')).not.toBeNull();
+    expect(doc.activeElement).not.toBe(edit(doc, 'summary'));
+  });
+
+  it('tells where the cursor came in', () => {
+    const onEnter = vi.fn();
+    render(<PageFrame html={HTML} title="General resume" draft={{ content: content(), shape }} onText={() => {}} onEnter={onEnter} />);
+    const doc = loaded();
+    act(() => edit(doc, 'summary').focus());
+    expect(onEnter).toHaveBeenCalledWith('summary');
+  });
 });

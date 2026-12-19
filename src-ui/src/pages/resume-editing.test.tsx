@@ -35,7 +35,7 @@ const settle = async () => {
 };
 
 const CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">';
-type Obj = { summary?: string; experience?: { company?: string; start_date?: string; bullets?: string[] }[] };
+type Obj = { summary?: string; experience?: { company?: string; title?: string; start_date?: string; bullets?: string[] }[] };
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 // A view of a content, marked as the server's are.
 function viewOf(c: Obj): string {
@@ -638,34 +638,26 @@ describe('The page follows the draft', () => {
     expect(viewResume).toHaveBeenCalledTimes(2);
   });
 
-  it('does not show an answer over newer typing, keeps the page, and asks again 400 ms after the last change', async () => {
+  it('holds an answer for an older draft, keeps the page, and asks again at once when there is no cursor', async () => {
     open();
     const doc = await frameDoc();
     const calls: { content: Obj; resolve: (html: string) => void }[] = [];
     viewResume.mockImplementation(
-      (_id, c) => new Promise((resolve) => calls.push({ content: c, resolve: (html) => resolve({ html }) }))
+      (_id, c) => new Promise((resolve) => calls.push({ content: c as Obj, resolve: (html) => resolve({ html }) }))
     );
-    // Undo asks for a view...
     typeInto(doc, 'summary', 'Hello one');
     await click('Undo');
     expect(calls).toHaveLength(1);
-    // ... and the person types before it comes.
     typeInto(doc, 'summary', 'Hello two');
     await act(async () => calls[0].resolve(viewOf({ ...calls[0].content, summary: 'OLD ANSWER' })));
     await settle();
     expect(edit(doc, 'summary').textContent).toBe('Hello two');
     expect(doc.body.textContent).not.toContain('OLD ANSWER');
-    expect(calls).toHaveLength(1);
-    // 400 ms after the last change: a new question, for the draft as it is.
-    typeInto(doc, 'summary', 'Hello three');
-    await act(() => new Promise((r) => setTimeout(r, 300)));
-    expect(calls).toHaveLength(1);
-    await act(() => new Promise((r) => setTimeout(r, 250)));
     expect(calls).toHaveLength(2);
-    expect(calls[1].content).toMatchObject({ summary: 'Hello three' });
+    expect(calls[1].content).toMatchObject({ summary: 'Hello two' });
     await act(async () => calls[1].resolve(viewOf(calls[1].content)));
     await settle();
-    expect(edit(doc, 'summary').textContent).toBe('Hello three');
+    expect(edit(doc, 'summary').textContent).toBe('Hello two');
   });
 
   it('keeps the page when drawing again fails, says so, and Try again works', async () => {
@@ -833,5 +825,164 @@ describe('A page that is not the draft\'s cannot be typed in', () => {
     await settle();
     expect(edit(doc, 'summary').textContent).toBe('Other tab');
     expect(edit(doc, 'summary').hasAttribute('contenteditable')).toBe(true);
+  });
+});
+
+// A view with a date, and with a heading over positions that have the same company.
+function viewG(c: { experience?: { company?: string; title?: string; start_date?: string }[] }): string {
+  const e = c.experience ?? [];
+  const grouped = e.length > 1 && e[0].company === e[1].company;
+  const co = (i: number) => `<span data-edit="experience.${i}.company"${i === 0 && grouped ? ' data-with="experience.1.company"' : ''}>${esc(e[i]?.company ?? '')}</span>`;
+  const rest = e
+    .map((p, i) => `<span data-edit="experience.${i}.start_date">${esc(p.start_date ?? '')}</span>${p.title ? `<span data-edit="experience.${i}.title">${esc(p.title)}</span>` : ''}`)
+    .join('');
+  return `<!doctype html><html><head>${CSP}</head><body>${co(0)}${grouped ? '' : co(1)}${rest}</body></html>`;
+}
+const two = () => ({
+  summary: 'S',
+  experience: [
+    { company: 'Lockworks', title: 'Dev', start_date: '2015', bullets: ['a'] },
+    { company: 'Towpath', title: 'Lead', start_date: '2018', bullets: ['b'] },
+  ],
+});
+
+describe('A view does not change the page under a cursor that is typing', () => {
+  type Call = { content: Obj; resolve: (html: string) => void };
+  const slow = () => {
+    const calls: Call[] = [];
+    viewResume.mockImplementation((_id, c) => new Promise((resolve) => calls.push({ content: c as Obj, resolve: (html) => resolve({ html }) })));
+    return calls;
+  };
+  const focus = (doc: Document, path: string) => act(() => edit(doc, path).focus());
+  const blur = (doc: Document, path: string) => act(() => edit(doc, path).blur());
+
+  async function openTwo() {
+    server = stored({ content: two() as never });
+    viewResume.mockImplementation(async (_id, c) => ({ html: viewG(c as never) }));
+    open();
+    const doc = await frameDoc();
+    return doc;
+  }
+
+  it('a company renamed while the server groups the two: only the typed company changes', async () => {
+    const doc = await openTwo();
+    const calls = slow();
+    focus(doc, 'experience.0.start_date');
+    typeInto(doc, 'experience.0.start_date', '2016');
+    blur(doc, 'experience.0.start_date');
+    expect(calls).toHaveLength(1);
+    focus(doc, 'experience.0.company');
+    typeInto(doc, 'experience.0.company', 'Towpath');
+    // The view drawn from the draft as it was before the company was typed arrives, and a later one would group.
+    await act(async () => calls[0].resolve(viewG(calls[0].content as never)));
+    await settle();
+    expect(edit(doc, 'experience.0.company').hasAttribute('data-with')).toBe(false);
+    typeInto(doc, 'experience.0.company', 'Towpathx');
+    const e = (draftNow() as Obj).experience!;
+    expect([e[0].company, e[1].company]).toEqual(['Towpathx', 'Towpath']);
+    // Leaving owes the view: asked then, shown, and the heading groups.
+    blur(doc, 'experience.0.company');
+    expect(calls).toHaveLength(2);
+    const grouped = { ...(calls[1].content as Obj), experience: (calls[1].content as Obj).experience!.map((p, i) => (i === 1 ? { ...p, company: 'Towpathx' } : p)) };
+    await act(async () => calls[1].resolve(viewG(grouped as never)));
+    await settle();
+    expect(edit(doc, 'experience.0.company').hasAttribute('data-with')).toBe(true);
+  });
+
+  it('a title emptied while the page has no place for it: nothing typed is lost, also over undo', async () => {
+    const doc = await openTwo();
+    const calls = slow();
+    focus(doc, 'experience.0.title');
+    typeInto(doc, 'experience.0.title', '');
+    blur(doc, 'experience.0.title');
+    focus(doc, 'experience.0.start_date');
+    typeInto(doc, 'experience.0.start_date', '2016');
+    blur(doc, 'experience.0.start_date');
+    expect(calls).toHaveLength(1);
+    // The title is empty in this view: the template prints nothing for it. The cursor goes back in.
+    focus(doc, 'experience.0.title');
+    await act(async () => calls[0].resolve(viewG(calls[0].content as never)));
+    await settle();
+    // Held: the old page, with the place for the cursor, stays.
+    expect(edit(doc, 'experience.0.title')).not.toBeNull();
+    typeInto(doc, 'experience.0.title', 'abc');
+    fireEvent.keyDown(edit(doc, 'experience.0.title'), { key: 'z', ctrlKey: true });
+    typeInto(doc, 'experience.0.title', 'd');
+    const e = (draftNow() as Obj).experience!;
+    expect(e[0].title).toBe('d');
+    expect(edit(doc, 'experience.0.title').textContent).toBe('d');
+  });
+
+  it('keeps the stored content for when the cursor leaves, when a save dropped a blank line under it', async () => {
+    server = stored({ content: { summary: 'Hello', experience: [{ company: 'Acme', bullets: ['one', 'two', 'three'] }] } });
+    let finish: (v: ResumeContentResponse) => void = () => {};
+    saveContent.mockImplementationOnce(
+      (_id, body) =>
+        new Promise((resolve) => {
+          const bullets = (body.content.experience?.[0]?.bullets ?? []).filter((b: string) => b.trim());
+          server = { ...server, content: { ...clone(body.content), experience: [{ company: 'Acme', bullets }] }, revision: 2 };
+          finish = () => resolve(clone(server));
+        })
+    );
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'experience.0.bullets.1', '');
+    await click('Save');
+    act(() => edit(doc, 'experience.0.bullets.0').focus());
+    viewResume.mockClear();
+    await act(async () => finish(clone(server)));
+    await settle();
+    // The cursor is in a text: the page and the draft stay as they are.
+    expect(getText(draftNow(), 'experience.0.bullets.1')).toBe('');
+    expect(viewResume).not.toHaveBeenCalled();
+    expect(drafts.hasUnsaved).toBe(false);
+    act(() => edit(doc, 'experience.0.bullets.0').blur());
+    await settle();
+    expect(getText(draftNow(), 'experience.0.bullets.1')).toBe('three');
+    expect(viewResume).toHaveBeenCalledTimes(1);
+    expect(viewResume.mock.calls[0][1]).toMatchObject({ experience: [{ bullets: ['one', 'three'] }] });
+  });
+});
+
+describe('Saving: the notice, a signed-out refusal, the same content', () => {
+  it('does not say "did not answer" during an ordinary save', async () => {
+    saveContent.mockImplementation(() => new Promise(() => {}));
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'summary', 'x');
+    await click('Save');
+    expect(screen.queryByText(/not known whether this was saved/)).toBeNull();
+  });
+
+  it('a 401 clears the unanswered save and says it was not saved', async () => {
+    saveContent.mockRejectedValueOnce(reply(401, 'Not authenticated'));
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'summary', 'x');
+    await click('Save');
+    await settle();
+    expect(screen.getByText(/You are signed out, so this was not saved/)).toBeInTheDocument();
+    expect(screen.queryByText(/not known whether/)).toBeNull();
+    expect(drafts.get('resume:r1')?.unanswered).toBeNull();
+    expect(draftNow()).toMatchObject({ summary: 'x' });
+  });
+
+  it('asks the stored content again on window focus, and the same content asks for no new view', async () => {
+    const { client } = open();
+    await frameDoc();
+    viewResume.mockClear();
+    getContent.mockClear();
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    await settle();
+    expect(getContent).toHaveBeenCalled();
+    expect(viewResume).not.toHaveBeenCalled();
+    expect(screen.queryByText(/changed somewhere else/)).toBeNull();
+    // A portfolio made meanwhile: the button changes.
+    server = { ...server, public: true };
+    await act(async () => void (await client.refetchQueries({ queryKey: ['resume-content', 'r1'] })));
+    await settle();
+    const doc = screen.getByTitle('General resume') as HTMLIFrameElement;
+    typeInto(doc.contentDocument!, 'summary', 'y');
+    expect(screen.getByRole('button', { name: 'Save and publish' })).toBeInTheDocument();
   });
 });

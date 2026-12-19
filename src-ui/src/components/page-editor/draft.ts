@@ -195,11 +195,15 @@ function cleanField(kind: FieldKind, v: unknown): unknown {
 function cleanEntry(fields: Record<string, FieldShape>, v: unknown): Obj | undefined {
   if (!isObj(v)) return undefined;
   const out: Obj = {};
+  let text = false;
   for (const [name, field] of Object.entries(fields)) {
     const c = cleanField(field.kind, v[name]);
-    if (c !== undefined) out[name] = c;
+    if (c === undefined) continue;
+    out[name] = c;
+    if (field.kind === 'text' || field.kind === 'lines') text = true;
   }
-  return Object.keys(out).length ? out : undefined;
+  // An entry in which only a group or a flag is left is no entry, as on the server.
+  return text ? out : undefined;
 }
 
 /** The content as the server keeps it: texts trimmed, blank texts and lines, empty entries and sections gone, unknown fields gone. */

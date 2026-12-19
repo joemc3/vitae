@@ -88,7 +88,14 @@ export function storeDrafts(personId: string, drafts: Drafts) {
       try {
         s.setItem(name, text);
       } catch {
-        // full: this one lives in memory only
+        // Full. The older value would come back after a reload without a word: it goes, and
+        // one more try; if that fails too, this draft lives in memory only.
+        try {
+          s.removeItem(name);
+          s.setItem(name, text);
+        } catch {
+          // memory only
+        }
       }
     }
   } catch {

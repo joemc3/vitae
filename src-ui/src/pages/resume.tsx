@@ -178,6 +178,7 @@ function ResumeView({ id }: { id: string }) {
                 draft={{ content: editor.content, shape: editor.shape }}
                 locked={editor.locked}
                 onText={editor.onText}
+                onEnter={editor.onEnter}
                 onLeave={editor.onLeave}
                 onUndo={editor.onUndo}
                 onRedo={editor.onRedo}

@@ -26,6 +26,8 @@ export interface PageFrameProps {
   locked?: boolean;
   /** Typing (also an undone text, an Escape): one text for one or more paths. */
   onText?: (paths: string[], text: string) => void;
+  /** The cursor came into a text. */
+  onEnter?: (path: string) => void;
   /** The cursor left a text; `changed` says whether it differs from when the cursor came in. */
   onLeave?: (path: string, changed: boolean) => void;
   onUndo?: () => void;
@@ -260,8 +262,9 @@ export function PageFrame(props: PageFrameProps) {
     const d = doc.current;
     if (!d || !d.body) return;
     const { draft: dr, drawnFor } = latest.current;
-    const active = editOf(d.activeElement);
-    const activePath = active ? pathOf(active) : null;
+    // Only while the cursor really is in a text: the focus may have gone to a button around the page.
+    const active = focusRec.current ? editOf(d.activeElement) : null;
+    const activePath = active && pathOf(active) === focusRec.current?.path ? pathOf(active) : null;
     const caret = active ? caretOf(d, active) : null;
 
     restoring.current = true;
@@ -339,6 +342,7 @@ export function PageFrame(props: PageFrameProps) {
       const originals: Record<string, string> = {};
       for (const p of [path, ...withOf(el)]) originals[p] = getText(dr.content, p) ?? '';
       focusRec.current = { path, original: stored, originals, shown: now !== stored ? now : undefined };
+      latest.current.onEnter?.(path);
       if (now !== stored) {
         // Not in this task: the click that gave the focus sets the cursor after the focus event, and
         // WebKit would put it in the neighbouring text if this one were gone by then.

@@ -258,3 +258,12 @@ describe('sameStructure', () => {
     expect(sameStructure(shape, { skills: [{ items: ['a'] }] }, { skills: [{}] })).toBe(false);
   });
 });
+
+describe('an entry with only a group left', () => {
+  it('is no entry, as on the server', () => {
+    expect(cleaned(shape, { experience: [{ employer_group: 'g' }, { company: 'A', employer_group: 'g' }] })).toEqual({
+      experience: [{ company: 'A', employer_group: 'g' }],
+    });
+    expect(isDirty({ ...fresh(), now: { ...content(), experience: [...content().experience, { employer_group: 'x' }] } })).toBe(false);
+  });
+});

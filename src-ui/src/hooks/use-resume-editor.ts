@@ -58,11 +58,23 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const [saved, setSaved] = useState(false);
 
   const current = useCallback(() => drafts.get(key)?.now ?? serverRef.current?.content, [drafts, key]);
-  const { view, error: viewError, ask, lastAsked } = useDraftView(
+  // The page shown is not the draft's (the indexes of its texts would not fit): nothing is typed into it.
+  const viewRef = useRef<{ content: unknown } | null>(null);
+  const lockedNow = () => {
+    const v = viewRef.current;
+    const s = drafts.get(key);
+    if (!v) return false;
+    return s ? !sameStructure(shape, v.content, s.now) : !!serverRef.current && !same(v.content, serverRef.current.content);
+  };
+  const { view, error: viewError, ask, lastAsked, cursor, enter, leave } = useDraftView(
     (c) => api.viewResume(id, c as ResumeContent),
     current,
-    draft?.now ?? server?.content
+    draft?.now ?? server?.content,
+    lockedNow
   );
+  viewRef.current = view;
+  // What a save stored, when its structure is not the draft's and the cursor was in a text: taken when it leaves.
+  const takeLater = useRef<ResumeContentResponse | null>(null);
 
   // On opening.
   const opened = useRef(false);
@@ -117,9 +129,20 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const onLeave = useCallback(
     (path: string, changed: boolean) => {
       drafts.edit(key, null, endStep);
+      const later = takeLater.current;
+      takeLater.current = null;
+      const s = drafts.get(key);
+      if (later && s && !isDirty(s) && s.base.revision === later.revision) {
+        // Only blanks differed: now the stored content, and its page.
+        cursor.current = null;
+        const next = drafts.edit(key, null, (st) => ({ ...st, now: later.content }));
+        ask(next?.now);
+        return;
+      }
+      if (leave()) return;
       if (changed && shape.redraw(path.split('.'))) ask();
     },
-    [drafts, key, shape, ask]
+    [drafts, key, shape, ask, leave, cursor]
   );
 
   const stepBy = useCallback(
@@ -167,6 +190,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       } catch (err) {
         const { response, status, detail } = reply(err);
         if (!response || (status ?? 0) >= 500) return { kind: 'unknown' };
+        if (status === 401) return { kind: 'other', message: 'You are signed out, so this was not saved. Your changes are kept here. Sign in again.' };
         if (status === 422) return { kind: 'invalid', detail };
         if (status === 409) return { kind: 'conflict', detail: typeof detail === 'string' ? detail : '' };
         return { kind: 'other', message: typeof detail === 'string' && detail ? detail : 'This could not be saved.' };
@@ -233,12 +257,16 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
           if (result.kind === 'ok') {
             const data = result.data;
             const typedSince = drafts.get(key)?.now !== sent;
+            // The cursor is in a text and the stored content has another structure (blank lines went):
+            // the page stays as it is under the cursor, and the stored content is taken when it leaves.
+            const holdBack = !typedSince && !!cursor.current && !sameStructure(shape, data.content, sent);
+            takeLater.current = holdBack ? data : null;
             drafts.edit(key, null, (st) => ({
-              ...st, base: baseOf(data), now: st.now === sent ? data.content : st.now, unanswered: null, conflict: false,
+              ...st, base: baseOf(data), now: st.now === sent && !holdBack ? data.content : st.now, unanswered: null, conflict: false,
             }));
             await putStored(data);
             setSaved(true);
-            if (!same(data.content, sent)) {
+            if (!holdBack && !same(data.content, sent)) {
               const now = drafts.get(key)?.now;
               if (now !== undefined) ask(now);
             }
@@ -331,12 +359,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     conflict: !!draft?.conflict,
     saving,
     saved,
-    notice: notice || (draft?.unanswered != null ? UNKNOWN : ''),
+    // Not during a save: the request is on its way, which is not a lost answer.
+    notice: notice || (draft?.unanswered != null && !saving ? UNKNOWN : ''),
     problems,
     focusPath,
     view,
     viewError,
     ask,
+    onEnter: enter,
     onText, onLeave, onUndo, onRedo,
     discard, save, loadStored, renderAgain,
   };

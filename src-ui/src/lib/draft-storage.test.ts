@@ -12,6 +12,19 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+describe('draft storage, full', () => {
+  it('removes the older value when the new one does not fit, so that a reload never brings it back', () => {
+    storeDrafts('p1', { 'resume:r1': typed() });
+    const older = sessionStorage.getItem('vitae.draft.p1.resume.r1');
+    expect(older).toContain('Hello there');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    storeDrafts('p1', { 'resume:r1': setText(typed(), ['summary'], 'Hello there, longer', { time: 5000 }) });
+    expect(sessionStorage.getItem('vitae.draft.p1.resume.r1')).toBeNull();
+  });
+});
+
 describe('draft storage', () => {
   it('stores a draft that has something to lose under the person, the kind and the id, and loads it again', () => {
     storeDrafts('p1', { [draftKey('resume', 'r1')]: typed() });

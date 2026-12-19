@@ -45,7 +45,7 @@ export function useResumeContent(id: string, enabled: boolean) {
     queryFn: () => api.getResumeContent(id),
     enabled: !!id && enabled,
     retry: false,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: 'always',
     refetchInterval: (q) => {
       const d = q.state.data;
       return d && d.pdf_revision < d.revision && !d.render_error ? 2000 : false;
