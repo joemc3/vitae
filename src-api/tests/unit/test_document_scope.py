@@ -612,7 +612,7 @@ def _made(answer: dict, text: str, profile: dict = MHT_PROFILE) -> dict:
 
 @pytest.mark.parametrize(
     "written",
-    ["MHT", "Programmer at MHT", "Programmer, MHT", "MHT (2016-2019)", "Programmer at MHT, 2016-2019", "Programmer \u2013 MHT"],
+    ["MHT", "Programmer at MHT", "Programmer, MHT", "MHT (2016-2019)", "Programmer at MHT, 2016-2019", "Programmer \u2013 MHT", "MHT 2016-2019"],
 )
 @pytest.mark.parametrize("as_list", [True, False])
 def test_a_corrected_position_is_kept_however_the_document_is_quoted(written, as_list):
@@ -629,16 +629,19 @@ def test_a_corrected_company_without_a_quote_is_kept_by_title_and_year_and_a_cop
     assert [e["company"] for e in _made({"experience": [kept, copied]}, text)["experience"]] == ["Meridian Health Trust"]
 
 
-@pytest.mark.parametrize("written", ["a", "2020", "Runa Feld", "Consultant", "Consultant, 2020"])
+@pytest.mark.parametrize("written", [
+    "a", "2020", "Runa Feld", "Consultant", "Consultant, 2020", "Kestrel Freight, Inc.", "Consultant, 2010 - Present",
+    "Consultant, Kestrel Freight, Berlin", "Consultant, May 2010",
+])
 def test_a_quote_that_says_nothing_does_not_keep_a_copied_entry(written):
     copied = {"company": "Kestrel Freight", "title": "Consultant", "start_date": "2010", "as_written": written}
-    source = _made({"basics": {"title": "Consultant"}, "experience": [copied]}, "Runa Feld, a consultant since 2020.")
+    source = _made({"basics": {"title": "Consultant"}, "experience": [copied]}, "Runa Feld, a consultant in Berlin since May 2020, at present for Tidewell Inc.")
     assert "experience" not in source
 
 
 def test_a_named_entry_of_the_profile_needs_more_than_a_common_word():
-    answer = {"basics": {"title": "Accountant"}, "certifications": [{"name": "Certified Scrum Master"}, {"name": "Certified Accountant"}]}
-    assert _made(answer, "A certified public accountant.")["certifications"] == [{"name": "Certified Accountant"}]
+    answer = {"basics": {"title": "Accountant"}, "certifications": [{"name": "Certified Scrum Master", "as_written": "Certified Scrum Master, Inc."}, {"name": "Certified Accountant"}]}
+    assert _made(answer, "A certified public accountant at Tidewell Inc.")["certifications"] == [{"name": "Certified Accountant"}]
 
 
 def test_short_names_in_a_script_without_spaces_are_found():
@@ -677,3 +680,9 @@ def test_large_texts_and_an_open_fence_take_no_time():
     with pytest.raises(ds._Wrong):
         ds._parse("```" + "\n" * 20_000)
     assert time.perf_counter() - started < 5
+
+
+def test_a_skill_in_a_script_without_spaces_is_found_in_a_text():
+    profile = {"skills": [{"items": ["\u7d4c\u7406", "\u7ffb\u8a33"]}]}
+    left = ds.left_out(profile, {}, ["2015\u5e74\u304b\u3089\u7d4c\u7406\u3092\u62c5\u5f53"])
+    assert [e["label"] for e in left] == ["\u7ffb\u8a33"]

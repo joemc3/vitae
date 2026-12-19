@@ -367,6 +367,11 @@ def _squash(text: str) -> str:
     )
 
 
+def _unspaced(squashed: str) -> bool:
+    """A name in a script that puts no spaces between words: it is never a word of its own."""
+    return len(squashed) > 1 and any(unicodedata.name(c, "").startswith(_NO_SPACES) for c in squashed)
+
+
 def _words(text: str) -> str:
     """The folded words of a text between single spaces, with a space at each end."""
     return f" {employers.normalise_text(text.replace('&', ' and '))} "
@@ -387,8 +392,7 @@ class _Corpus:
         squashed = _squash(name)
         if not squashed:
             return False
-        unspaced = len(squashed) > 1 and any(unicodedata.name(c, "").startswith(_NO_SPACES) for c in squashed)
-        if len(squashed) >= SHORT or unspaced:
+        if len(squashed) >= SHORT or _unspaced(squashed):
             return any(squashed in t for t in self.squashed)
         phrase = _words(name)
         return phrase.strip() != "" and any(phrase in t for t in self.words)
@@ -430,19 +434,24 @@ def _as_written(entry_raw: object) -> str | None:
 
 
 # Where a line that names an entry ("Programmer at MHT, 2016-2019") is taken apart.
-_BETWEEN = re.compile(r"[,;:|/()\[\]\n\t\u2013\u2014\u2022\u00b7]|\s-\s|\s(?:at|@)\s", re.IGNORECASE)
+_BETWEEN = re.compile(r"[,;:|/()\[\]\n\t\u2013\u2014\u2022\u00b7]|\s-\s|\s(?:at|@)\s|(?:19|20|21)\d\d", re.IGNORECASE)
+_SAYS_NOTHING = frozenset(employers._PRESENT_WORDS) | frozenset(employers._MONTHS) | employers.LEGAL_FORMS
 
 
-def _written_stands(written: str | None, corpus: _Corpus, nothing: Iterable[object]) -> bool:
+def _written_stands(written: str | None, corpus: _Corpus, missing: list[str], nothing: Iterable[object]) -> bool:
     """Whether what the model says the document wrote is there, whole or a piece of it.
 
-    A piece that says nothing about which entry it is does not count: fewer than two letters
-    (a date), or one of `nothing` (the entry's own title, the person's name).
+    `missing` are the entry's own names, which no text has: a quote that holds one of them was
+    not copied from a document, and none of its pieces counts. Nor does a piece that says
+    nothing about which entry it is: fewer than two letters, a month, "present", a legal form,
+    or one of `nothing` (the entry's own title, the person's name).
     """
     if not written:
         return False
-    ignored = {employers.normalise_text(n) for n in nothing}
-    for piece in (written, *_BETWEEN.split(written)):
+    squashed = _squash(written)
+    made_up = any(m and m in squashed for m in map(_squash, missing))
+    ignored = {employers.normalise_text(n) for n in nothing} | _SAYS_NOTHING
+    for piece in (written,) if made_up else (written, *_BETWEEN.split(written)):
         if sum(c.isalpha() for c in piece) < 2 or employers.normalise_text(piece) in ignored:
             continue
         if corpus.stands(piece):
@@ -477,7 +486,8 @@ def _stands_in_texts(section: str, entry: dict, written: str | None, corpus: _Co
         place, title = entry.get(place_field), entry.get(title_field)
         if not _s(place) and not _s(title):
             return True
-        if any(corpus.stands(n) for n in _company_names(place)) or _written_stands(written, corpus, (title, person)):
+        names = _company_names(place)
+        if any(corpus.stands(n) for n in names) or _written_stands(written, corpus, names, (title, person)):
             return True
         if not corpus.stands(title):
             return False
@@ -491,7 +501,7 @@ def _stands_in_texts(section: str, entry: dict, written: str | None, corpus: _Co
     name = entry.get(field) if field else None
     if not _s(name):
         return True
-    if corpus.stands(name) or _written_stands(written, corpus, (person,)):
+    if corpus.stands(name) or _written_stands(written, corpus, [name], (person,)):
         return True
     if employers.normalise_text(name) in {employers.normalise_text(e.get(field)) for e in theirs}:
         return False
@@ -740,6 +750,8 @@ class _Mentions:
 
     def says(self, item: str) -> bool:
         words = _said(item).split()
+        if _unspaced("".join(words)):
+            return any("".join(words) in p for p in self.phrases)
         if len(words) < 2:
             return bool(words) and words[0] in self.words
         phrase = f" {' '.join(words)} "
