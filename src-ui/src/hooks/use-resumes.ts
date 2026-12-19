@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { GeneralResumeRequest, ResumeContent, TargetedResumeRequest } from '@/types/resume';
+import type { GeneralResumeRequest, TargetedResumeRequest } from '@/types/resume';
 import * as api from '@/services/api';
 
 export function useResumes() {
@@ -35,31 +35,21 @@ export function useResume(id: string) {
   });
 }
 
-// The next two keys start with their own word, not 'resumes': the list is invalidated after a
-// deletion or a generation, and that must not draw an unchanged page again or ask for a deleted
-// resume's text. The text is asked for again when the page is opened again (an older resume takes
-// its name and contact from the profile); the same text gives the same view, without a redraw.
+// The key starts with its own word, not 'resumes': the list is invalidated after a deletion or a
+// generation, and that must not ask for a deleted resume's text. The text is asked for again when
+// the page is opened again (an older resume takes its name and contact from the profile). While a
+// new PDF is being made it is asked for every 2 seconds, and only then.
 export function useResumeContent(id: string, enabled: boolean) {
   return useQuery({
     queryKey: ['resume-content', id],
     queryFn: () => api.getResumeContent(id),
     enabled: !!id && enabled,
     retry: false,
-    refetchOnWindowFocus: false,
-  });
-}
-
-// Keyed by id and content; the last html of the same resume stays while a new one is on its way. Not asked again on
-// window focus: the frame would be drawn again for nothing.
-export function useResumeView(id: string, content: ResumeContent | undefined) {
-  return useQuery({
-    queryKey: ['resume-view', id, content],
-    queryFn: () => api.viewResume(id, content!),
-    enabled: !!id && !!content,
-    retry: false,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    placeholderData: (before, query) => (query?.queryKey[1] === id ? before : undefined),
+    refetchOnWindowFocus: 'always',
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      return d && d.pdf_revision < d.revision && !d.render_error ? 2000 : false;
+    },
   });
 }
 

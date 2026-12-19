@@ -1,5 +1,5 @@
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,8 @@ class ResumeResponse(BaseModel):
     on_portfolio: bool = False
     # The newest ready general resume: the PDF a portfolio offers once it is generated.
     newest_general: bool = False
+    # The PDF is older than the text: a save or an edit is waiting for its new PDF (or it failed).
+    pdf_behind: bool = False
     job_posting_id: str | None
     job_posting_title: str | None
     generated_at: str | None
@@ -43,6 +45,9 @@ class ResumeContentResponse(BaseModel):
     render_error: str | None
     pages: int | None
     page_target: int
+    # This resume's PDF is what stands at the public address of the person's portfolio, so a new
+    # PDF becomes public as soon as it is made.
+    public: bool = False
 
 
 class ResumeViewRequest(BaseModel):
@@ -52,3 +57,10 @@ class ResumeViewRequest(BaseModel):
 
 class ResumeViewResponse(BaseModel):
     html: str
+
+
+class ResumeSaveRequest(BaseModel):
+    revision: int = Field(ge=0)
+    # Anything: `content_rules.check` answers a wrong form with the places and sentences.
+    content: Any = None
+    reason: Literal["edit", "chat"] = "edit"

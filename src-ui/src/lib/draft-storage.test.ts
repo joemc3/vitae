@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearStoredDrafts, draftKey, loadDrafts, storeDrafts } from '@/lib/draft-storage';
+import { setText, startDraft } from '@/components/page-editor/draft';
+import { RESUME_SHAPE as shape } from '@/components/page-editor/resume-shape';
+
+const base = { content: { summary: 'Hello' }, revision: 3 };
+const typed = () => setText(startDraft(shape, base), ['summary'], 'Hello there', { time: 0 });
+const SHAPES = { resume: shape };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+});
+
+describe('draft storage, full', () => {
+  it('removes the older value when the new one does not fit, so that a reload never brings it back', () => {
+    storeDrafts('p1', { 'resume:r1': typed() });
+    const older = sessionStorage.getItem('vitae.draft.p1.resume.r1');
+    expect(older).toContain('Hello there');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    storeDrafts('p1', { 'resume:r1': setText(typed(), ['summary'], 'Hello there, longer', { time: 5000 }) });
+    expect(sessionStorage.getItem('vitae.draft.p1.resume.r1')).toBeNull();
+  });
+});
+
+describe('draft storage', () => {
+  it('stores a draft that has something to lose under the person, the kind and the id, and loads it again', () => {
+    storeDrafts('p1', { [draftKey('resume', 'r1')]: typed() });
+    expect(Object.keys(sessionStorage)).toEqual(['vitae.draft.p1.resume.r1']);
+    const loaded = loadDrafts('p1', SHAPES);
+    const d = loaded['resume:r1'];
+    expect(d.now).toEqual({ summary: 'Hello there' });
+    expect(d.base).toEqual(base);
+    expect(d.undo).toEqual([]);
+    expect(d.conflict).toBe(false);
+  });
+
+  it('stores nothing for a draft that is not dirty, and removes what was there', () => {
+    storeDrafts('p1', { 'resume:r1': typed() });
+    storeDrafts('p1', { 'resume:r1': startDraft(shape, base) });
+    expect(Object.keys(sessionStorage)).toEqual([]);
+  });
+
+  it('keeps a save nobody answered, and a conflict', () => {
+    const d = { ...startDraft(shape, base), unanswered: { summary: 'Sent' }, conflict: true };
+    storeDrafts('p1', { 'resume:r1': d });
+    const back = loadDrafts('p1', SHAPES)['resume:r1'];
+    expect(back.unanswered).toEqual({ summary: 'Sent' });
+    expect(back.conflict).toBe(true);
+  });
+
+  it('removes another person\'s drafts when loading, and never shows them', () => {
+    storeDrafts('p2', { 'resume:r9': typed() });
+    storeDrafts('p1', { 'resume:r1': typed() });
+    const loaded = loadDrafts('p1', SHAPES);
+    expect(Object.keys(loaded)).toEqual(['resume:r1']);
+    expect(Object.keys(sessionStorage)).toEqual(['vitae.draft.p1.resume.r1']);
+  });
+
+  it('drops a draft that does not fit the shape, or is not readable', () => {
+    sessionStorage.setItem('vitae.draft.p1.resume.a', JSON.stringify({ base, now: { summary: 5 }, unanswered: null }));
+    sessionStorage.setItem('vitae.draft.p1.resume.b', JSON.stringify({ base: { content: {}, revision: 'x' }, now: {} }));
+    sessionStorage.setItem('vitae.draft.p1.resume.c', '{not json');
+    sessionStorage.setItem('vitae.draft.p1.resume.d', JSON.stringify({ base, now: base.content, unanswered: { experience: 3 } }));
+    sessionStorage.setItem('vitae.draft.p1.site.e', JSON.stringify({ base, now: { summary: 'x' } }));
+    sessionStorage.setItem('vitae.draft.p1.resume.f', JSON.stringify({ base, now: base.content, unanswered: null }));
+    expect(loadDrafts('p1', SHAPES)).toEqual({});
+    expect(Object.keys(sessionStorage)).toEqual([]);
+  });
+
+  it('ignores a storage that is full: the draft lives on in memory', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect(() => storeDrafts('p1', { 'resume:r1': typed() })).not.toThrow();
+  });
+
+  it('ignores a storage that is forbidden', () => {
+    vi.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('no', 'SecurityError');
+    });
+    expect(() => storeDrafts('p1', { 'resume:r1': typed() })).not.toThrow();
+    expect(loadDrafts('p1', SHAPES)).toEqual({});
+    expect(() => clearStoredDrafts()).not.toThrow();
+  });
+
+  it('clearStoredDrafts takes every draft of every person, and only drafts', () => {
+    storeDrafts('p1', { 'resume:r1': typed() });
+    storeDrafts('p2', { 'resume:r2': typed() });
+    sessionStorage.setItem('vitae.profile-forms.p1', '{}');
+    clearStoredDrafts();
+    expect(Object.keys(sessionStorage)).toEqual(['vitae.profile-forms.p1']);
+  });
+});

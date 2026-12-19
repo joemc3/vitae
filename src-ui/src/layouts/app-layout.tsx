@@ -2,6 +2,7 @@ import { NavLink, Outlet } from 'react-router-dom';
 import { useState } from 'react';
 import { useAuth } from '@/contexts/auth-context';
 import { useProfileForms } from '@/contexts/profile-forms-context';
+import { useDrafts } from '@/contexts/drafts-context';
 import { useTheme } from '@/hooks/use-theme';
 import { Button } from '@/components/ui/button';
 import {
@@ -54,7 +55,9 @@ function ThemeToggle() {
 
 function SidebarNav() {
   const { user, logout } = useAuth();
-  const { hasUnsaved } = useProfileForms();
+  const forms = useProfileForms();
+  const drafts = useDrafts();
+  const hasUnsaved = forms.hasUnsaved || drafts.hasUnsaved;
   const [asking, setAsking] = useState(false);
 
   return (
@@ -107,7 +110,11 @@ function SidebarNav() {
           <DialogHeader>
             <DialogTitle>Log out with unsaved changes?</DialogTitle>
             <DialogDescription>
-              You have text in a Profile form that is not saved. Logging out throws it away.
+              {forms.hasUnsaved && drafts.hasUnsaved
+                ? 'You have text in a Profile form and changes to a resume that are not saved. Logging out throws them away.'
+                : drafts.hasUnsaved
+                  ? 'You have changes to a resume that are not saved. Logging out throws them away.'
+                  : 'You have text in a Profile form that is not saved. Logging out throws it away.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

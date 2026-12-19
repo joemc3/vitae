@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import ResumesPage from '@/pages/resumes';
+import { DraftsProvider } from '@/contexts/drafts-context';
 import SitesPage from '@/pages/sites';
 import SettingsPage from '@/pages/settings';
 import * as api from '@/services/api';
@@ -26,7 +27,7 @@ function renderPage(page: JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{page}</MemoryRouter>
+      <DraftsProvider personId="person-1"><MemoryRouter>{page}</MemoryRouter></DraftsProvider>
     </QueryClientProvider>
   );
 }

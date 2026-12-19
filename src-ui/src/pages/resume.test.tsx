@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
+import { DraftsProvider } from '@/contexts/drafts-context';
 import * as api from '@/services/api';
 import type { ResumeResponse } from '@/types/resume';
 
@@ -41,12 +42,14 @@ function renderAt(path = '/app/resumes/r1') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/app/resumes" element={<ResumesPage />} />
-          <Route path="/app/resumes/:id" element={<ResumePage />} />
-        </Routes>
-      </MemoryRouter>
+      <DraftsProvider personId="person-1">
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/app/resumes" element={<ResumesPage />} />
+            <Route path="/app/resumes/:id" element={<ResumePage />} />
+          </Routes>
+        </MemoryRouter>
+      </DraftsProvider>
     </QueryClientProvider>
   );
   return client;
@@ -201,12 +204,14 @@ describe('Resume page, one after another', () => {
     );
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter initialEntries={['/app/resumes/r1']}>
-          <Link to="/app/resumes/r2">next</Link>
-          <Routes>
-            <Route path="/app/resumes/:id" element={<ResumePage />} />
-          </Routes>
-        </MemoryRouter>
+        <DraftsProvider personId="person-1">
+          <MemoryRouter initialEntries={['/app/resumes/r1']}>
+            <Link to="/app/resumes/r2">next</Link>
+            <Routes>
+              <Route path="/app/resumes/:id" element={<ResumePage />} />
+            </Routes>
+          </MemoryRouter>
+        </DraftsProvider>
       </QueryClientProvider>
     );
     await settle();

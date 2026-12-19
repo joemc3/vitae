@@ -9,6 +9,7 @@ import { FULL } from '@/test/profile-fixture';
 import { fake, synthesizeProfile } from '@/test/fake-api';
 import { SynthesisProvider } from '@/contexts/synthesis-context';
 import { ProfileFormsProvider } from '@/contexts/profile-forms-context';
+import { DraftsProvider } from '@/contexts/drafts-context';
 import { RefineProvider } from '@/contexts/refine-context';
 import { AppLayout } from '@/layouts/app-layout';
 import ProfilePage from '@/pages/profile';
@@ -359,6 +360,7 @@ describe('Log out', () => {
       <QueryClientProvider client={new QueryClient()}>
         <SynthesisProvider>
           <ProfileFormsProvider personId="person-1">
+            <DraftsProvider personId="person-1">
             <RefineProvider>
               <MemoryRouter initialEntries={['/app/profile']}>
                 <Routes>
@@ -368,6 +370,7 @@ describe('Log out', () => {
                 </Routes>
               </MemoryRouter>
             </RefineProvider>
+            </DraftsProvider>
           </ProfileFormsProvider>
         </SynthesisProvider>
       </QueryClientProvider>
