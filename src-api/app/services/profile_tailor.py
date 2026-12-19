@@ -68,7 +68,11 @@ async def tailor_profile(
     """
     tailored = await _tailor(profile_data, job_posting, model, user_id, db)
     if isinstance(tailored, dict) and "experience" in tailored:
-        tailored["experience"] = employers.with_groups_from(tailored["experience"], profile_data.get("experience"))
+        # [] and not None: a group the model made up goes also when the profile has no positions.
+        original = profile_data.get("experience")
+        tailored["experience"] = employers.with_groups_from(
+            tailored["experience"], original if isinstance(original, list) else []
+        )
     return tailored
 
 

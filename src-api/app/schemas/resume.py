@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -31,3 +32,23 @@ class ResumeResponse(BaseModel):
     job_posting_title: str | None
     generated_at: str | None
     created_at: str
+
+
+class ResumeContentResponse(BaseModel):
+    """The resume's own text, and where its PDF stands."""
+
+    content: dict
+    revision: int
+    pdf_revision: int
+    render_error: str | None
+    pages: int | None
+    page_target: int
+
+
+class ResumeViewRequest(BaseModel):
+    # Anything: `content_rules.shape` answers a wrong form with the places and sentences.
+    content: Any = None
+
+
+class ResumeViewResponse(BaseModel):
+    html: str

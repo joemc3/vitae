@@ -8,7 +8,7 @@
 
 **Related plans:** [building order](2026-12-18-build-order.md); [editing on the page](2026-12-18-editing-on-the-page.md) **holds the rules for the draft, the revision, saving and versions: they are not repeated here**; [choosing documents](2026-12-18-choosing-documents.md) makes the `source`.
 
-An **ANSWER** mark shows where an open decision lands. The plan is written for the recommended answer.
+The decisions marked **SETTLED** were settled on 2026-12-18 as this plan recommended; what another answer would change is kept beside each.
 
 ---
 
@@ -29,9 +29,9 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 7. If something cannot be done, the answer says why and the page stays as it is: "Your profile says nothing about Kubernetes. Tell me what you did with it and I will add it."
 8. With no model set up the panel shows the known sentence and the way to Settings; editing by hand works.
 
-**ANSWER 1 (hub: at once or after a yes).** Written for "a change appears in the page at once, with Undo", because nothing is stored or public until Save. The other answer, Accept on each message as on the Profile page, adds two buttons under each answer and holds the changed sections beside the draft until Accept: the browser part of C1 only.
+**SETTLED 1: a change appears in the page at once, with Undo,** because nothing is stored or public until Save. The other answer, Accept on each message as on the Profile page, adds two buttons under each answer and holds the changed sections beside the draft until Accept: the browser part of C1 only.
 
-**ANSWER 2 (hub: how long the conversation is kept).** Written for "in this tab, with the draft" (`lib/draft-storage.ts`). Keeping it with the resume or site needs a table `output_messages` (a migration), two routes and cleaning up; it can be added later without touching what exists.
+**SETTLED 2: the conversation is kept in this tab, with the draft** (`lib/draft-storage.ts`). Keeping it with the resume or site needs a table `output_messages` (a migration), two routes and cleaning up; it can be added later without touching what exists.
 
 ## The rules
 
@@ -45,7 +45,7 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 
 ## Data
 
-**No migration** (with the recommended ANSWER 2). Saved content, revisions and versions are those of the editing plan; the version's reason is `chat` when the draft holds a change from the chat, otherwise `edit`. Resumes and sites already made can be refined as soon as they can be edited; a site without stored content first has to be made again (editing plan, "already made").
+**No migration** (with SETTLED 2). Saved content, revisions and versions are those of the editing plan; the version's reason is `chat` when the draft holds a change from the chat, otherwise `edit`. Resumes and sites already made can be refined as soon as they can be edited; a site without stored content first has to be made again (editing plan, "already made").
 
 ## The call
 

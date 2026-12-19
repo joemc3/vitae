@@ -170,6 +170,11 @@ async def add_sites(session_factory, uploads: Path) -> list[uuid.UUID]:
             data={
                 "basics": {"name": "Jane Doe", "title": "Engineer", "email": "jane@example.com"},
                 "skills": [{"category": "Languages", "items": ["Python"]}],
+                # Printed by the pages though the profile's own rules do not know them.
+                "experience": [
+                    {"company": "Acme", "title": "Engineer", "start_date": "2020", "location": "Springfield", "highlights": ["Built things."]}
+                ],
+                "projects": [{"name": "Tidepool", "description": "A queue.", "url": "https://example.com/tidepool"}],
             },
         )
         job = JobPosting(user_id=user.id, title="Engineer", company="Acme", description="Build things")
@@ -219,6 +224,14 @@ async def test_every_file_a_generated_site_asks_for_is_there(session_factory, fo
     # The page's title is the person's name; the preview page is not published.
     for site in sites:
         site_folder = output_root / site.output_path
+        # What each was built from is stored, and what the pages print of it is on the page.
+        assert site.revision == 1 and site.content["experience"][0]["location"] == "Springfield", site.type
+        assert site.content["projects"][0]["url"] == "https://example.com/tidepool", site.type
+        assert "photo" not in site.content["basics"], site.type
+        page = (site_folder / "index.html").read_text()
+        assert "https://example.com/tidepool" in page, site.type
+        # The targeted pages never show a position's location.
+        assert ("Springfield" in page) == (site.type == "portfolio"), site.type
         assert "<title>Jane Doe</title>" in (site_folder / "index.html").read_text(), site.type
         assert not (site_folder / "preview").exists(), site.type
     assert (neighbour / "index.html").read_text() == "a targeted site"

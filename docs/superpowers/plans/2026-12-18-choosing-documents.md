@@ -8,7 +8,7 @@
 
 **Related plans:** [building order](2026-12-18-build-order.md); [editing on the page](2026-12-18-editing-on-the-page.md), which holds the rules all three follow; [refining by chat](2026-12-18-refining-by-chat.md), which reads the `source` made here.
 
-An **ANSWER** mark shows where an open decision lands. The plan is written for the recommended answer.
+The decisions marked **SETTLED** were settled on 2026-12-18 as this plan recommended; what another answer would change is kept beside each.
 
 ---
 
@@ -30,9 +30,9 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 7. A chosen document that is deleted later changes nothing that is already made. Its name stays on the row. Making the thing again asks for a new choice.
 8. With no model set up the second choice is greyed, with the sentence the app already uses for resumes.
 
-**ANSWER 1 (Joe: what choosing means).** Written for **only these**: what no chosen document supports is left out. The other reading is **mostly these**: the whole profile stays the base, and the chosen documents add detail and weight. With that answer the scope prompt changes ("start from the whole profile; add detail from these documents; put what they support first"), the Left out list goes, and the sentence under the list changes. Data, routes, dialogs, worker and stages are the same.
+**SETTLED 1: choosing means only these.** What no chosen document supports is left out. The other reading, not taken, was **mostly these**: the whole profile stays the base, and the chosen documents add detail and weight. With that answer the scope prompt changes ("start from the whole profile; add detail from these documents; put what they support first"), the Left out list goes, and the sentence under the list changes. Data, routes, dialogs, worker and stages are the same.
 
-**ANSWER 2 (hub: the portfolio).** Written for "the portfolio can have a choice too". If not, its dialog gets no new line; nothing else changes.
+**SETTLED 2: the portfolio can have a choice too.** (If not: its dialog gets no new line; nothing else changes.)
 
 ## The rules
 

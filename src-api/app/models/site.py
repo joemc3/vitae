@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.user import Base
@@ -30,6 +30,13 @@ class Site(Base):
     # Targeted sites only: true when a model tailored it, false when it was built from the whole
     # profile because no model was set up. Null for a portfolio and for sites made before this.
     tailored: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # What the site was built from: the shape of a profile after tailoring, without basics.photo.
+    # Null for a site made before contents were kept.
+    content: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    content_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 'content': the next build uses `content` and makes no AI call.
+    build_from: Mapped[str] = mapped_column(String(10), nullable=False, default="profile", server_default="profile")
     generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

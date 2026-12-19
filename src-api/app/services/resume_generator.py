@@ -4,8 +4,9 @@ import uuid
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
+from markupsafe import Markup
 
-from app.services import employers
+from app.services import content_rules, employers
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates" / "resume"
 
@@ -88,7 +89,12 @@ def build_targeted_prompt(profile_data: dict, job_posting: dict, page_target: in
 
 
 def build_trim_prompt(resume_content: dict, actual_pages: int, target_pages: int) -> list[dict]:
-    """Build a follow-up prompt to trim content that overflowed the page target."""
+    """Build a follow-up prompt to trim content that overflowed the page target.
+
+    The person's own details (`basics`) and the grouping of employers are ours: the model
+    never sees them, and `content_from_answer` puts them back after its answer.
+    """
+    resume_content = employers.strip_groups({k: v for k, v in resume_content.items() if k != "basics"})
     return [
         {"role": "system", "content": GENERAL_SYSTEM_PROMPT},
         {
@@ -120,34 +126,120 @@ def parse_resume_content(text: str) -> dict:
         raise ValueError(f"Invalid JSON in LLM response: {e}") from e
 
 
+class NoUsableAnswer(ValueError):
+    """The model's answer holds no resume text. Its message says nothing of the person."""
+
+
+def _complete(content: dict, profile_data: object) -> dict:
+    """`content` (normalised, no basics) with the profile's grouping, then the profile's basics."""
+    profile = profile_data if isinstance(profile_data, dict) else {}
+    content = dict(content)
+    if "experience" in content:
+        # [] and not None: a group the model made up goes also when the profile has no positions.
+        original = profile.get("experience")
+        content["experience"] = employers.with_groups_from(
+            content["experience"], original if isinstance(original, list) else []
+        )
+    basics = content_rules.normalise("resume", {"basics": profile.get("basics")}).get("basics")
+    return {"basics": basics, **content} if basics else content
+
+
+def content_from_answer(answer: object, profile_data: object) -> dict:
+    """What a resume stores, from what the model answered.
+
+    The model's own `basics` is thrown away, the positions get the grouping of the profile,
+    and the person's basics come from the profile. An answer with no usable text in it
+    raises ValueError (an empty resume must not be published).
+    """
+    content = content_rules.normalise("resume", answer)
+    content.pop("basics", None)
+    if not content:
+        raise NoUsableAnswer("The model's answer had no resume text in it.")
+    return _complete(content, profile_data)
+
+
+def stored_content(tailored_content: object, revision: int, profile_data: object) -> dict:
+    """What the app opens. Never raises.
+
+    Revision 0 is a row made before contents were kept: its basics were never stored (a
+    `basics` in it is the model's and is thrown away), so the profile's are put in, with
+    the profile's grouping. From revision 1 the row holds everything and the profile is
+    not looked at.
+    """
+    content = content_rules.normalise("resume", tailored_content)
+    if revision >= 1:
+        return content
+    content.pop("basics", None)
+    return _complete(content, profile_data)
+
+
 def _experience_groups(experience: object, profile_experience: object) -> list[dict]:
     """The resume's positions grouped by employer, for the template.
 
     `profile_experience` is the profile the content was made from: the model's entries get
-    its grouping back (employers.with_groups_from), since the model never saw it.
+    its grouping back (employers.with_groups_from), since the model never saw it. Each
+    position carries `index`, its place in the content's own list (before anything that is
+    not an entry is left out), for the marks of the editing view.
     """
     if not isinstance(experience, list):
         return []
     entries = employers.with_groups_from(experience, profile_experience) if profile_experience else experience
-    entries = [e for e in entries if isinstance(e, dict)]
     groups = []
     for indexes in employers.group_indexes(entries):
+        if not isinstance(entries[indexes[0]], dict):
+            continue  # not an entry: always alone
         company = employers.heading(entries, indexes)
         positions = [
-            {**entries[i], "show_company": employers.shows_own_company(entries[i], company)} for i in indexes
+            {**entries[i], "index": i, "show_company": employers.shows_own_company(entries[i], company)}
+            for i in indexes
         ]
-        groups.append({"company": company, "positions": positions})
+        # The heading is the name on the first position shown that has one (employers.heading).
+        named = next(
+            (
+                i
+                for i in indexes
+                if isinstance(entries[i].get("company"), str) and entries[i]["company"].strip()
+            ),
+            None,
+        )
+        groups.append({"company": company, "company_index": named, "positions": positions})
     return groups
 
 
+def _editor(marks: bool):
+    """The function the templates write every value through.
+
+    Without marks it hands the value back, so that autoescape does what it always did. With
+    marks the text is escaped here and wrapped in a span that says which field of the
+    content it is. An empty one is marked too: a bullet just added is empty, and the cursor
+    has to find its place.
+    """
+
+    def edit(value, *path):
+        if not marks:
+            return value
+        name = ".".join(str(part) for part in path)
+        return Markup('<span data-edit="%s">%s</span>') % (name, "" if value is None else value)
+
+    return edit
+
+
 def render_resume_html(
-    resume_content: dict, basics: dict, theme: str, profile_experience: list | None = None
+    resume_content: dict,
+    basics: dict,
+    theme: str,
+    profile_experience: list | None = None,
+    marks: bool = False,
+    view_head: str = "",
+    view_css: str = "",
 ) -> str:
     """Render resume content to HTML using the specified theme template.
 
     Positions at one employer stand under its name; `profile_experience` (the profile's
     experience list) says which positions the person grouped by hand. employer_group is
-    only read, never printed.
+    only read, never printed. With `marks` every printed value of the content is wrapped
+    in `<span data-edit="experience.0.title">`; without, the output is as it always was.
+    `view_head` and `view_css` are the editing view's own, see `render_resume_view`.
     """
     if theme not in VALID_THEMES:
         raise ValueError(f"Unknown theme: {theme}. Valid themes: {VALID_THEMES}")
@@ -183,6 +275,39 @@ def render_resume_html(
         base_css=base_css,
         theme_css=theme_css,
         grouped_css=grouped_css,
+        edit=_editor(marks),
+        view_head=view_head,
+        view_css=view_css,
+    )
+
+
+# The first element of the view's head. The admin app runs the view in a frame that is allowed
+# scripts (so that it can work on the page from outside, which Safari needs); this is what keeps
+# anything in the document from running.
+VIEW_POLICY = (
+    "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; img-src blob: data:; base-uri 'none'; form-action 'none'"
+)
+# A browser has no @page margins: the same ones are put around the body, white as on the PDF's
+# sheet, so that a theme's tint and border stay with the text area. Narrower on a phone, where a
+# long address also breaks instead of being cut off.
+VIEW_CSS = (
+    "html { box-sizing: border-box; max-width: 8.5in; margin: 0 auto; padding: 0.6in 0.7in; background: #fff; } "
+    "body { overflow-wrap: anywhere; } "
+    "@media (max-width: 600px) { html { padding: 0.3in; } }"
+)
+
+
+def render_resume_view(content: dict, theme: str) -> str:
+    """The HTML the admin app shows: the resume with marks, its basics from the content itself."""
+    basics = content.get("basics")
+    return render_resume_html(
+        content,
+        basics if isinstance(basics, dict) else {},
+        theme,
+        marks=True,
+        view_head=f'<meta http-equiv="Content-Security-Policy" content="{VIEW_POLICY}">',
+        view_css=VIEW_CSS,
     )
 
 

@@ -141,6 +141,15 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 - The database engine is made with `hide_parameters=True` (`database.make_engine`): SQLAlchemy would put the bound values, a whole profile among them, in a database error's text, which uvicorn logs at any level. The worker's own engine sets it too; the migrations' does not, no migration binds a person's text. A stream's AI call is ended by `profile._end` when the stream ends or the client leaves: cancelled if running, awaited if done, so that a failure is retrieved and asyncio logs no "never retrieved" traceback.
 - Tests read LiteLLM's real answers against a local server that speaks the Messages API (`tests/fake_messages_api.py`, `ANTHROPIC_API_BASE`).
 
+## A resume's and a site's own content
+
+Every resume and site made since migration 014 keeps what it shows, apart from the profile: a profile change never changes it. Built so far: stored and, for a resume, shown read-only at `/app/resumes/:id` (stage E1 of `docs/superpowers/plans/2026-12-18-build-order.md`); editing, versions and a site's page follow, and their rules are in the editing plan.
+
+- **Where:** `resumes.tailored_content` (with `basics` and each position's `employer_group`) and `sites.content` (the shape of a profile after tailoring, without `basics.photo`). The worker writes it in the transaction that says `ready`, with `revision` +1 (a resume's `pdf_revision` is the revision its PDF shows), and what it stores is what it printed. A failed job stores nothing. A resume of `revision` 0 was made before migration 014: `resume_generator.stored_content` completes it from the profile when it is read, and throws away a `basics` the model wrote. A site without `content` was made before it too. `output_versions` (migration 014) is there for the next stages; nothing writes it yet.
+- **`app/services/content_rules.py`**, for both kinds: `normalise` never fails and brings what a model wrote (or an older row holds) into shape, known fields only; `shape` is for a draft that is only shown: strict, and it keeps empty texts so that indexes stay; `check` is for what a person saves. The fields of a site are those of `section_rules` plus what `profile_transform` prints besides (`experience.location`, `projects.url`): a field newly printed has to be known there, or it vanishes from the public page. An answer with nothing usable in it fails the job, and so does a site's tailored answer in which a whole section cannot be read (`lost_sections`); for a resume the log names the section.
+- **Marks:** `render_resume_view` gives the app the resume with `<span data-edit="experience.0.bullets.2">` around each value (the content's own names and indexes) through the `edit` function of the templates. `render_resume_html` without marks writes the same page without them: a PDF never holds a mark.
+- **The frame** (`src-ui/src/components/page-editor/frame.tsx`) has `allow-same-origin allow-scripts`: WebKit needs `allow-scripts` to deliver events to the parent's listeners. What keeps scripts from running is the Content-Security-Policy meta the server puts first in the head; the frame shows no document without it.
+
 ## What is public, and how a job ends
 
 - Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when there is such a PDF; it may be older than the profile.
@@ -199,6 +208,8 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 - `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required; the same 400)
 - `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) and `newest_general` (the one a portfolio offers once it is generated) (JWT required)
 - `GET /api/resumes/:id` — Get resume details (JWT required)
+- `GET /api/resumes/:id/content` — What the resume says: `{content, revision, pdf_revision, render_error, pages, page_target}` (JWT required; 409 while it is being made, 404 when it failed or has no text; stores nothing)
+- `POST /api/resumes/:id/view` — A draft as marked HTML, body `{content}`, answer `{html}` (JWT required; stores nothing; 422 with a `{loc, msg}` list for a wrong shape or more than 300 kB)
 - `GET /api/resumes/:id/download` — Download resume PDF (JWT required)
 - `DELETE /api/resumes/:id` — Delete resume and PDF file (JWT required)
 - `POST /api/profile/photo` — Upload profile photo (JWT required; 422 with a sentence and nothing stored for an image that cannot be read)
@@ -212,7 +223,7 @@ Every profile write (PUT, PATCH, a section, a synthesis, an accepted proposal, a
 
 - Schema managed by Alembic migrations in `src-api/migrations/versions/`
 - Migrations run automatically on API startup (via `alembic upgrade head` in the lifespan hook)
-- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites` (`tailored`, migration 013), `resumes`, `profile_versions`
+- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites` (`tailored`, migration 013; `content`, 014), `resumes`, `profile_versions`, `output_versions` (014, nothing writes it yet)
 
 All tables use UUID primary keys and automatic timestamps.
 
@@ -298,7 +309,7 @@ Practices:
 
 Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
 
-Planned, not built: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`.
+Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1.
 
 ## Current Phase
 
