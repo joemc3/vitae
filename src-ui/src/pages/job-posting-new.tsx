@@ -20,7 +20,21 @@ import { errorSentence } from '@/lib/error-sentence';
 type Marks = 'draft' | 'hand' | 'manual' | null;
 type Field = 'title' | 'company' | 'description';
 const FIELDS: Field[] = ['title', 'company', 'description'];
-const LOOKS_LIKE_ADDRESS = /^https?:\/\/\S+$/i;
+// With or without https://, as the server takes it; never an email address.
+const ADDRESS = /^(https?:\/\/)?[^\s/@:]+\.[^\s/@:]+(:\d+)?([/?#]\S*)?$/i;
+function asAddress(typed: string): string | null {
+  const address = typed.trim();
+  if (!ADDRESS.test(address)) return null;
+  return /^https?:\/\//i.test(address) ? address : `https://${address}`;
+}
+
+// Everything the form stands for, so that it can be put back whole.
+interface Filled {
+  form: JobPostingCreate;
+  marks: Marks;
+  edited: Field[];
+  source: string | null;
+}
 const blank = (v: string) => v.trim() === '';
 
 export default function JobPostingNewPage() {
@@ -41,7 +55,13 @@ export default function JobPostingNewPage() {
   });
   const [extracted, setExtracted] = useState(false);
   const [marks, setMarks] = useState<Marks>(null);
-  const [touched, setTouched] = useState(false);
+  // What the person typed into the form, and what the form was read from ("url:..." or "text:...").
+  const [edited, setEdited] = useState<Field[]>([]);
+  const [source, setSource] = useState<string | null>(null);
+  // The form another posting took the place of.
+  const [earlier, setEarlier] = useState<Filled | null>(null);
+  // An address that gave nothing: the text pasted next is most likely from there.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [focusToken, setFocusToken] = useState(0);
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -65,13 +85,36 @@ export default function JobPostingNewPage() {
 
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
-  const populateForm = (draft: Partial<JobPostingCreate>) => {
+  const setAside = () => {
+    if (extracted && FIELDS.some((f) => !blank(form[f]))) setEarlier({ form, marks, edited, source });
+  };
+
+  const putBack = () => {
+    if (!earlier) return;
+    setForm(earlier.form);
+    setMarks(earlier.marks);
+    setEdited(earlier.edited);
+    setSource(earlier.source);
+    setExtracted(true);
+    setEarlier(null);
+    setAside(); // a swap: what stood there can be had back too
+    setError('');
+    setFailedFrom(null);
+  };
+
+  const populateForm = (draft: Partial<JobPostingCreate>, from: string) => {
     const req = draft.requirements;
+    // Typed for this posting (by hand before it was read, or read a second time): it stays.
+    const kept = source === null || source === from ? edited.filter((f) => !blank(form[f])) : [];
+    if (source !== null && source !== from) setAside();
+    const value = (f: Field) => (kept.includes(f) ? form[f] : text(draft[f]));
+    setSource(from);
+    setEdited(kept);
     open(
       {
-        title: text(draft.title),
-        company: text(draft.company),
-        description: text(draft.description),
+        title: value('title'),
+        company: value('company'),
+        description: value('description'),
         source_url: text(draft.source_url) || null,
         raw_text: text(draft.raw_text) || null,
         requirements: req && typeof req === 'object' && !Array.isArray(req) ? req : null,
@@ -80,25 +123,43 @@ export default function JobPostingNewPage() {
     );
   };
 
+  // What is typed over another posting's form would be saved with that one's address and requirements.
+  const failed = (from: string) => {
+    if (source === null || source === from) return;
+    setAside();
+    setExtracted(false);
+    setMarks(null);
+    setEdited([]);
+    setSource(null);
+  };
+
   const handleScrape = async () => {
+    const from = `url:${url.trim()}`;
     setError('');
     setSaveError('');
     setFailedFrom(null);
     try {
-      populateForm(await scrapeMut.mutateAsync({ url }));
+      populateForm(await scrapeMut.mutateAsync({ url }), from);
+      setFailedUrl(null);
     } catch (err) {
+      failed(from);
+      setFailedUrl(asAddress(url));
       setError(errorSentence(err, 'The posting could not be read from that address.'));
       setFailedFrom('url');
     }
   };
 
   const handleParse = async () => {
+    const from = `text:${rawText.trim()}`;
     setError('');
     setSaveError('');
     setFailedFrom(null);
     try {
-      populateForm(await parseMut.mutateAsync({ raw_text: rawText }));
+      const draft = await parseMut.mutateAsync({ raw_text: rawText });
+      populateForm({ ...draft, source_url: draft.source_url || failedUrl }, from);
+      setFailedUrl(null);
     } catch (err) {
+      failed(from);
       setError(errorSentence(err, 'The text could not be read.'));
       setFailedFrom('text');
     }
@@ -109,14 +170,15 @@ export default function JobPostingNewPage() {
       title: '',
       company: '',
       description: from === 'text' || (from === 'manual' && rawText.trim()) ? rawText : '',
-      source_url: from === 'url' && LOOKS_LIKE_ADDRESS.test(url.trim()) ? url.trim() : null,
+      source_url: from === 'url' ? asAddress(url) : from === 'text' ? failedUrl : null,
       raw_text: from !== 'url' && rawText.trim() ? rawText : null,
       requirements: null,
     };
     setError('');
     setSaveError('');
     setFailedFrom(null);
-    setTouched(false);
+    setEdited([]);
+    setSource(from === 'manual' ? null : from === 'url' ? `url:${url.trim()}` : `text:${rawText.trim()}`);
     if (from === 'manual') {
       setForm(next);
       setMarks('manual');
@@ -127,7 +189,7 @@ export default function JobPostingNewPage() {
   };
 
   const edit = (field: Field, value: string) => {
-    setTouched(true);
+    if (!edited.includes(field)) setEdited([...edited, field]);
     setForm({ ...form, [field]: value });
   };
 
@@ -148,7 +210,7 @@ export default function JobPostingNewPage() {
     }
   };
 
-  const showMarks = marks === 'draft' || marks === 'hand' || (marks === 'manual' && touched);
+  const showMarks = marks === 'draft' || marks === 'hand' || (marks === 'manual' && edited.length > 0);
   const markSentence =
     marks === 'draft'
       ? 'Not found in the posting. Fill it in to save.'
@@ -251,6 +313,15 @@ export default function JobPostingNewPage() {
         </CardContent>
       </Card>
 
+      {earlier && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <span>The form for {earlier.form.title.trim() || 'the earlier posting'} is kept.</span>
+          <Button variant="outline" size="sm" onClick={putBack} disabled={isExtracting}>
+            Put it back
+          </Button>
+        </div>
+      )}
+
       {extracted && (
         <Card>
           <CardHeader>
@@ -277,7 +348,7 @@ export default function JobPostingNewPage() {
                 {mark('description')}
                 {wholeText && (
                   <p className="text-sm text-muted-foreground">
-                    {form.source_url
+                    {source?.startsWith('url:')
                       ? 'This is the whole text of the page. Cut it down to the posting if you like.'
                       : 'This is the whole text you gave. Cut it down to the posting if you like.'}
                   </p>

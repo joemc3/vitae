@@ -1,3 +1,4 @@
+import unicodedata
 import uuid
 
 from sqlalchemy import select
@@ -35,7 +36,8 @@ def clean_fields(fields: dict) -> dict:
     for name in ("title", "company", "description"):
         if name in out and out[name] is not None:
             out[name] = clean_text(out[name])
-            if not out[name]:
+            # A space of no width is no name either.
+            if all(unicodedata.category(c)[0] in "CZ" for c in out[name]):
                 raise InvalidPosting(f"The {LABELS[name]} is blank. Fill it in, then save again.")
             if name != "description" and len(out[name]) > MAX_NAME:
                 raise InvalidPosting(f"The {LABELS[name]} is too long: use at most {MAX_NAME} characters.")

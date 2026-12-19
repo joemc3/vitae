@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -10,12 +11,13 @@ from bs4 import BeautifulSoup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import llm_service
-from app.services.section_rules import _is_web_address, clean_text, complete_url
+from app.services.section_rules import clean_text, complete_url
 
 logger = logging.getLogger(__name__)
 
 FETCH_SECONDS = 25  # the whole fetch, redirects included
-AI_SECONDS = 75
+AI_SECONDS = 75  # the whole call, the provider library's own retries included
+MIN_NOSCRIPT = 200
 MAX_URL = 2048
 MAX_NAME = 255
 MAX_PARSE_TRIES = 50
@@ -54,6 +56,9 @@ SENTENCES = {
     "empty_page": f"Vitae found no text on that page. Some sites only show a posting once their scripts run in a browser. {NEXT}",
     "blank": "There is no text to read. Paste the posting's text into the box, or use Manual Entry.",
     "unreadable": "The AI's answer could not be read as a job posting. Try again, or use Manual Entry.",
+    "ai_timeout": "The AI did not answer in time. Try again in a moment, or use Manual Entry.",
+    "cut_off": "The posting is too long for the chosen AI model: its answer was cut off. "
+    "Take out what is not about the job and use Paste Text, choose another model in Settings, or use Manual Entry.",
     "other": "Something unexpected went wrong while reading the posting. Try again, or use Manual Entry.",
 }
 
@@ -86,17 +91,18 @@ def log_failure(source: str, user_id: uuid.UUID, failure: ExtractionFailed, host
 def extract_from_html(html: str) -> str:
     """Extract clean text content from HTML."""
     soup = BeautifulSoup(html, "html.parser")
+    title = clean_text(soup.title.get_text(separator="\n", strip=True)) if soup.title is not None else ""
 
+    # "Enable JavaScript" is no posting; a long text that is nowhere else may be one.
+    noscript = "\n".join(tag.get_text(separator="\n", strip=True) for tag in soup("noscript"))
     for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
         tag.decompose()
 
     text = clean_text(soup.get_text(separator="\n", strip=True))
-    if soup.title is not None:
-        # A page its scripts have yet to fill often has a title and nothing else.
-        title = clean_text(soup.title.get_text(separator="\n", strip=True))
-        if text == title:
-            return ""
-    return text
+    if text and text != title:  # a page its scripts have yet to fill often has a title and nothing else
+        return text
+    noscript = clean_text(noscript)
+    return f"{title}\n{noscript}".strip() if len(noscript) >= MIN_NOSCRIPT else ""
 
 
 def build_extraction_prompt(raw_text: str) -> list[dict]:
@@ -121,50 +127,76 @@ def _load(text: str):
         return None, False
 
 
-def _object_of(value) -> dict | None:
-    """An object, or the first object of a list."""
+def _named(value: dict) -> dict:
+    """The object with its names as ours are written: "Job Title" stays another name, "Title" is ours."""
+    out: dict = {}
+    for name, item in value.items():
+        ours = name.strip().lower()
+        out.setdefault(ours if ours in _FIELDS else name, item)
+    return out
+
+
+def _postings_in(value, depth: int = 3) -> list[dict]:
+    """The objects that have at least one of our fields: the value itself, or inside a wrapper or a list."""
     if isinstance(value, dict):
-        return value
-    if isinstance(value, list):
-        return next((item for item in value if isinstance(item, dict)), None)
-    return None
+        named = _named(value)
+        if any(name in named for name in _FIELDS):
+            return [named]
+        value = list(value.values())
+    if isinstance(value, list) and depth > 0:
+        return [found for item in value[:MAX_PARSE_TRIES] for found in _postings_in(item, depth - 1)]
+    return []
+
+
+def _objects_in(text: str):
+    """Each object that stands in the text, not those inside another."""
+    decoder = json.JSONDecoder(strict=False)
+    start = 0
+    for _ in range(MAX_PARSE_TRIES):
+        start = text.find("{", start)
+        if start < 0:
+            return
+        try:
+            value, start = decoder.raw_decode(text, start)
+            yield value
+        except (ValueError, RecursionError):
+            start += 1
 
 
 def parse_extraction_response(response_text: str) -> dict:
-    """The object in a model's answer. Raises ExtractionFailed("unreadable"); nothing of the answer is in it."""
+    """The posting in a model's answer: the object that says most, as an example may stand before the
+    real one. Raises ExtractionFailed("unreadable"); nothing of the answer is in it."""
     text = response_text.strip() if isinstance(response_text, str) else ""
-    value, ok = _load(text)
-    if ok and (found := _object_of(value)) is not None:
-        return found
-    for block in _FENCE.findall(text):
-        value, ok = _load(block.strip())
-        if ok and (found := _object_of(value)) is not None:
-            return found
-    decoder = json.JSONDecoder(strict=False)
-    start = -1
-    for _ in range(MAX_PARSE_TRIES):
-        start = text.find("{", start + 1)
-        if start < 0:
-            break
-        try:
-            value, _end = decoder.raw_decode(text, start)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(value, dict) and any(name in value for name in _FIELDS):
-            return value
+    whole, ok = _load(text)
+    is_object = ok and (isinstance(whole, dict) or (isinstance(whole, list) and any(isinstance(v, dict) for v in whole)))
+    if ok:
+        found = _postings_in(whole)
+    else:
+        blocks = [_load(block.strip()) for block in _FENCE.findall(text)]
+        is_object = any(ok and isinstance(value, dict) for value, ok in blocks)
+        found = [f for value, ok in blocks if ok for f in _postings_in(value)]
+        found += [f for value in _objects_in(text) for f in _postings_in(value)]
+    if found:
+        return max(found, key=lambda f: (bool(_text(f.get("title"))) + bool(_text(f.get("company"))) + bool(_description(f.get("description")))))
+    if is_object:  # readable, and it says nothing: a draft with every field empty
+        return {}
     raise ExtractionFailed("unreadable")
 
 
 _PLACEHOLDER = re.compile(
     r"""(?ix)^(
-        unknown | unspecified | undisclosed | n\s*/\s*a | na | none | null | nil | tbd | tba | - | -- | — | \?
+        (unknown | unspecified | undisclosed) (\s+ (company | employer | organi[sz]ation | (job\s+)? title))?
+        | n\s*/\s*a | na | none | null | nil | string | tbd | tba
         | not \s+ (specified | provided | mentioned | stated | available | found | given | listed | applicable)
+          (\s+ (in | by | on) \s+ .{1,40})?
     )$"""
 )
 
 
 def _is_placeholder(text: str) -> bool:
-    bare = " ".join(text.strip(" \t\r\n.()[]{}\"'*_").split())
+    if not any(c.isalnum() for c in text):  # dashes, "?", a space of no width
+        return True
+    bare = " ".join(text.strip(" \t\r\n.()[]{}<>\"'*_").split())
     return bool(_PLACEHOLDER.match(bare))
 
 
@@ -179,29 +211,41 @@ def _text(value, limit: int | None = None) -> str:
 
 
 def _description(value) -> str:
-    if isinstance(value, list):
-        value = "\n".join(t for t in (clean_text(v) for v in value if isinstance(v, str)) if t)
+    """Empty when a part of it cannot be read: the whole text stands in, and nothing is left out unseen."""
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        value = "\n".join(t for t in (clean_text(v) for v in value) if t)
     if not isinstance(value, str):
         return ""
     text = clean_text(value)
     return "" if _is_placeholder(text) else text
 
 
+def _texts(value, depth: int = 4) -> list[str]:
+    """Every text in a value, a number written out, at most MAX_REQUIREMENT_ITEMS."""
+    if isinstance(value, bool) or value is None or depth < 0:
+        return []
+    if isinstance(value, int) and abs(value) < 10**12 or isinstance(value, float) and math.isfinite(value):
+        return [str(value)]
+    if isinstance(value, str):
+        text = _text(value, MAX_REQUIREMENT_TEXT)
+        return [text] if text else []
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [t for item in value[:MAX_REQUIREMENT_ITEMS] for t in _texts(item, depth - 1)][:MAX_REQUIREMENT_ITEMS]
+    return []
+
+
 def _requirements(value) -> dict | None:
-    """Only texts and lists of texts, under the names that are there; None when nothing is left."""
+    """Texts and lists of texts under the names that are there; None when nothing is left."""
     if not isinstance(value, dict):
-        return None
+        texts = _texts(value)
+        return {"qualifications": texts} if texts else None
     kept: dict = {}
     for key, item in list(value.items())[:MAX_REQUIREMENT_KEYS]:
-        name = _text(key, 100)
-        if not name:
-            continue
-        if isinstance(item, list):
-            texts = [t for t in (_text(v, MAX_REQUIREMENT_TEXT) for v in item[:MAX_REQUIREMENT_ITEMS]) if t]
-            if texts:
-                kept[name] = texts
-        elif text := _text(item, MAX_REQUIREMENT_TEXT):
-            kept[name] = text
+        name, texts = _text(key, 100), _texts(item)
+        if name and texts:
+            kept[name] = texts if isinstance(item, (list, dict)) else texts[0]
     return kept or None
 
 
@@ -221,22 +265,30 @@ def to_draft(parsed: dict, raw_text: str, source_url: str | None = None) -> dict
 # --- Fetching a page -----------------------------------------------------------------------
 
 
+_SPACE_AFTER_HOST = re.compile(r"((?:https?://)?[^\s/?#]+)([/?#].*)", re.IGNORECASE | re.DOTALL)
+_HOST = re.compile(r"[\w.\-]+|[0-9a-f:.]+", re.IGNORECASE)
+
+
 def _address(url: str) -> tuple[str, str]:
-    """(address, host). Raises ExtractionFailed("not_address"). A host without a dot ("localhost") is allowed."""
-    url = complete_url(clean_text(url))
+    """(address, host). Raises ExtractionFailed("not_address"). Whether there is such a host, the fetch tells."""
+    url = clean_text(url)
+    if parts := _SPACE_AFTER_HOST.fullmatch(url):
+        url = parts[1] + re.sub(r"\s+", "%20", parts[2])
+    url = complete_url(url)
     try:
-        parts = urlsplit(url)
-        parts.port  # noqa: B018  (raises for a port that is not a number)
-        host = parts.hostname
+        split = urlsplit(url)
+        split.port  # noqa: B018  (raises for a port that is not a number)
+        host = split.hostname
     except ValueError:
         raise ExtractionFailed("not_address") from None
-    if not url or len(url) > MAX_URL or any(c.isspace() for c in url) or parts.scheme.lower() not in ("http", "https") or not host:
-        raise ExtractionFailed("not_address")
-    if "." in host:
-        ok = _is_web_address(url)
-    else:
-        ok = "@" not in parts.netloc and bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?", host))
-    if not ok:
+    if (
+        len(url) > MAX_URL
+        or any(c.isspace() for c in url)
+        or split.scheme.lower() not in ("http", "https")
+        or "@" in split.netloc  # an email address, or a name and password
+        or not host
+        or not _HOST.fullmatch(host)
+    ):
         raise ExtractionFailed("not_address")
     return url, host[:253]
 
@@ -258,7 +310,7 @@ async def fetch_page(url: str) -> tuple[str, str, str]:
         raise ExtractionFailed("redirects") from None
     except httpx.TimeoutException as e:
         raise ExtractionFailed("timeout", error_class=type(e).__name__) from None
-    except (httpx.InvalidURL, httpx.UnsupportedProtocol, UnicodeError) as e:
+    except (httpx.InvalidURL, UnicodeError) as e:
         raise ExtractionFailed("not_address", error_class=type(e).__name__) from None
     except httpx.HTTPError as e:
         raise ExtractionFailed("unreachable", error_class=type(e).__name__) from None
@@ -271,7 +323,7 @@ async def fetch_page(url: str) -> tuple[str, str, str]:
     if not 200 <= code < 300:
         raise ExtractionFailed("refused", status=code)
     kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    if kind and not (kind.startswith("text/") or kind in ("application/xhtml+xml", "application/xml")):
+    if kind and not (kind.startswith("text/") or kind.endswith(("xml", "json"))):
         raise ExtractionFailed("not_page", status=code)
     text = extract_from_html(response.text)
     if not text:
@@ -284,9 +336,14 @@ async def fetch_page(url: str) -> tuple[str, str, str]:
 
 async def _ask(raw_text: str, model: str, user_id: uuid.UUID, db: AsyncSession) -> dict:
     try:
-        answer = await llm_service.complete(model, build_extraction_prompt(raw_text), user_id, db, timeout=AI_SECONDS)
+        async with asyncio.timeout(AI_SECONDS):
+            answer = await llm_service.complete(model, build_extraction_prompt(raw_text), user_id, db, timeout=AI_SECONDS)
+    except TimeoutError:
+        raise ExtractionFailed("ai_timeout", error_class="TimeoutError") from None
     except llm_service.LLMError as e:
-        raise ExtractionFailed(e.kind, str(e) or SENTENCES["other"], error_class=type(e).__name__) from None
+        kind = "ai_timeout" if e.kind == "timeout" else e.kind
+        sentence = SENTENCES[kind] if kind in ("ai_timeout", "cut_off") else str(e) or SENTENCES["other"]
+        raise ExtractionFailed(kind, sentence, error_class=type(e).__name__) from None
     return parse_extraction_response(answer)
 
 

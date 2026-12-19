@@ -333,7 +333,8 @@ class TestTheModelsAnswerBecomesADraft:
         if field == "description":
             assert draft["description"] == ("a" if wrong == ["a"] else POSTING)
         if field == "requirements":
-            assert draft["requirements"] == ({"a": "b"} if isinstance(wrong, dict) else None)
+            kept = {"7": {"qualifications": ["7"]}, "['a']": {"qualifications": ["a"]}, "{'a': 'b'}": {"a": "b"}}
+            assert draft["requirements"] == kept.get(str(wrong))
 
     @pytest.mark.asyncio
     async def test_placeholder_words_are_empty(self, client, api):
@@ -417,8 +418,8 @@ class TestTheModelsAnswerBecomesADraft:
         api.responder = lambda _request: (time.sleep(2.5), message(json.dumps(FULL)))[1]
         resp = await _from_text(client, headers)
         assert resp.status_code == 422
-        assert "did not answer in time" in resp.json()["detail"]
-        _assert_not_logged(caplog, "timeout")
+        assert resp.json()["detail"] == SENTENCES["ai_timeout"]
+        _assert_not_logged(caplog, "ai_timeout")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("blank", ["", "   \\n\\t ", "\\u0000"])

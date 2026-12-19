@@ -187,17 +187,88 @@ describe('saving', () => {
   });
 });
 
-describe('a second try that fails', () => {
-  it('leaves what was filled in alone and does not offer to start over', async () => {
-    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft({ company: '' }));
-    renderPage();
-    await pasteAndExtract();
-    fireEvent.change(field('Company'), { target: { value: 'Typed Bistro' } });
-    vi.mocked(api.parseJobPosting).mockRejectedValueOnce(fail(422, 'The AI did not answer in time.'));
+describe('reading a second time', () => {
+  const extractAgain = async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Extract' }));
     await settle();
+  };
+  const paste = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText(/Paste the full job/), { target: { value } });
+  const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+
+  it('keeps what was typed when the same text is read again, and when that fails', async () => {
+    vi.mocked(api.parseJobPosting).mockResolvedValue(draft({ company: '' }));
+    renderPage();
+    await pasteAndExtract();
+    type('Company', 'Typed Bistro');
+    await extractAgain();
+    expect(field('Company')).toHaveValue('Typed Bistro');
+    expect(field('Job Title')).toHaveValue('Line Cook');
+    vi.mocked(api.parseJobPosting).mockRejectedValueOnce(fail(422, 'The AI did not answer in time.'));
+    await extractAgain();
     expect(screen.getByRole('alert')).toHaveTextContent('The AI did not answer in time.');
     expect(screen.queryByRole('button', { name: 'Fill it in myself' })).toBeNull();
     expect(field('Company')).toHaveValue('Typed Bistro');
+  });
+
+  it('keeps what was typed by hand before a text is read', async () => {
+    vi.mocked(api.parseJobPosting).mockResolvedValue(draft({ company: '' }));
+    renderPage();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Manual Entry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter details manually' }));
+    type('Company', 'Typed Bistro');
+    await pasteAndExtract();
+    expect(field('Company')).toHaveValue('Typed Bistro');
+  });
+
+  it('shows another posting as it is and can put the earlier one back', async () => {
+    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft({ company: '' }));
+    renderPage();
+    await pasteAndExtract();
+    type('Company', 'Typed Bistro');
+    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft({ title: 'Host', company: '' }));
+    paste('Host wanted.');
+    await extractAgain();
+    expect(field('Job Title')).toHaveValue('Host');
+    expect(field('Company')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Put it back' }));
+    expect(field('Job Title')).toHaveValue('Line Cook');
+    expect(field('Company')).toHaveValue('Typed Bistro');
+  });
+
+  it('never saves a posting with the address and requirements of the one before', async () => {
+    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(
+      draft({ source_url: 'https://a.example/1', requirements: { required_skills: ['A skill'] } })
+    );
+    vi.mocked(api.createJobPosting).mockResolvedValue({} as never);
+    renderPage();
+    await pasteAndExtract();
+    vi.mocked(api.parseJobPosting).mockRejectedValueOnce(fail(422, 'No.'));
+    paste('Host wanted.');
+    await extractAgain();
+    expect(screen.queryByLabelText('Company')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fill it in myself' }));
+    type('Job Title', 'Host');
+    type('Company', 'B Bistro');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Job Posting' }));
+    await settle();
+    expect(vi.mocked(api.createJobPosting).mock.calls[0][0]).toEqual({
+      title: 'Host', company: 'B Bistro', description: 'Host wanted.',
+      raw_text: 'Host wanted.', source_url: null, requirements: null,
+    });
+  });
+
+  it('keeps the address that was refused for the text pasted after it', async () => {
+    vi.mocked(api.scrapeJobPosting).mockRejectedValueOnce(fail(422, 'Refused.'));
+    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft());
+    vi.mocked(api.createJobPosting).mockResolvedValue({} as never);
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText(/jobs\.example/), { target: { value: 'jobs.example.com/1' } });
+    await extractAgain();
+    await pasteAndExtract();
+    expect(screen.getByText(/whole text you gave|Review and edit/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Job Posting' }));
+    await settle();
+    expect(vi.mocked(api.createJobPosting).mock.calls[0][0].source_url).toBe('https://jobs.example.com/1');
   });
 });

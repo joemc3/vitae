@@ -113,6 +113,25 @@ class TestParseExtractionResponse:
         assert "not json" not in str(raised.value)
 
 
+class TestAnswersInAnotherShape:
+    REAL = {"title": "Baker", "company": "Oven Ltd", "description": "Bake."}
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            json.dumps({"job_posting": REAL}),
+            json.dumps({"postings": [REAL]}),
+            json.dumps({"Title": "Baker", "Company": "Oven Ltd", "DESCRIPTION": "Bake."}),
+            json.dumps([{"note": "x"}, REAL]),
+            "```json\n{\"note\": 1}\n```\n```json\n" + json.dumps(REAL) + "\n```",
+            'In the form {"title": "string"} this is: ' + json.dumps(REAL),
+        ],
+    )
+    def test_the_posting_is_found(self, answer):
+        draft = to_draft(parse_extraction_response(answer), "raw")
+        assert {name: draft[name] for name in self.REAL} == self.REAL
+
+
 class TestToDraft:
     def test_whole_answer(self):
         draft = to_draft(json.loads(SAMPLE_EXTRACTION_JSON), "raw text", "https://example.com/j")
@@ -155,16 +174,41 @@ class TestToDraft:
         draft = to_draft({"title": "Dev\ud83d", "description": "Build\x00 it"}, "raw\x00")
         assert draft["title"] == "Dev" and draft["description"] == "Build it" and draft["raw_text"] == "raw"
 
-    def test_requirements_keep_only_texts(self):
+    def test_requirements_keep_every_text_and_number(self):
         draft = to_draft(
             {"requirements": {"skills": ["Python", 3, None, "n/a"], "level": "Senior", "years": 5, "extra": {"a": 1}, "none": []}},
             "raw",
         )
-        assert draft["requirements"] == {"skills": ["Python"], "level": "Senior"}
+        assert draft["requirements"] == {"skills": ["Python", "3"], "level": "Senior", "years": "5", "extra": ["1"]}
 
-    @pytest.mark.parametrize("value", [None, 3, "text", ["a"], {}, {"a": 3}])
+    @pytest.mark.parametrize("value", [None, True, "", [], ["n/a"], {}, {"a": None}, float("nan")])
     def test_requirements_with_nothing_left_are_null(self, value):
         assert to_draft({"requirements": value}, "raw")["requirements"] is None
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (["Rye", "Ovens"], {"qualifications": ["Rye", "Ovens"]}),
+            ("Three years", {"qualifications": ["Three years"]}),
+            ({"skills": [{"name": "Rye"}]}, {"skills": ["Rye"]}),
+        ],
+    )
+    def test_requirements_in_another_shape_are_kept(self, value, expected):
+        assert to_draft({"requirements": value}, "raw")["requirements"] == expected
+
+    @pytest.mark.parametrize("value", [["tail", {"t": "x"}], {"intro": "x"}])
+    def test_a_description_partly_unreadable_is_the_whole_text(self, value):
+        assert to_draft({"description": value}, "raw")["description"] == "raw"
+
+    @pytest.mark.parametrize(
+        "value", ["Not specified in the posting", "<UNKNOWN>", "Unknown Company", "string", "\u200b", "--", "?"]
+    )
+    def test_more_words_for_nothing(self, value):
+        assert to_draft({"company": value}, "raw")["company"] == ""
+
+    @pytest.mark.parametrize("value", ["Unknown Worlds", "Nil Ovens", "Not Just Bread", "Confidential", "株式会社パン"])
+    def test_names_that_look_like_it_stay(self, value):
+        assert to_draft({"company": value}, "raw")["company"] == value
 
     def test_a_very_long_address_is_not_kept(self):
         assert to_draft({}, "raw", "https://example.com/" + "a" * 2100)["source_url"] is None
@@ -192,6 +236,10 @@ class TestAddress:
             ("  http://127.0.0.1:8080/x  ", "http://127.0.0.1:8080/x"),
             ("http://localhost:3000/p", "http://localhost:3000/p"),
             ("localhost:3000/p", "https://localhost:3000/p"),
+            ("https://example.com/jobs?q=night baker", "https://example.com/jobs?q=night%20baker"),
+            ("example.com/a b", "https://example.com/a%20b"),
+            ("https://jobs.my_bakery.com./1", "https://jobs.my_bakery.com./1"),
+            ("http://[::1]:8080/x", "http://[::1]:8080/x"),
         ],
     )
     def test_addresses(self, given, expected):
@@ -199,7 +247,7 @@ class TestAddress:
 
     @pytest.mark.parametrize(
         "given",
-        ["", "   ", "ftp://example.com/x", "not an address", "jane@example.com", "https://", "mailto:a@b.co", "10.1000/xyz",
+        ["", "   ", "ftp://example.com/x", "not an address", "jane@example.com", "https://", "mailto:a@b.co",
          "http://exa mple.com", "https://example.com:notaport/", "https://[::1", "https://" + "a" * 3000],
     )
     def test_not_addresses(self, given):
@@ -236,7 +284,7 @@ class TestFetchPage:
             (httpx.ReadTimeout("slow"), "timeout"),
             (httpx.TooManyRedirects("loop"), "redirects"),
             (httpx.InvalidURL("bad"), "not_address"),
-            (httpx.UnsupportedProtocol("ftp"), "not_address"),
+            (httpx.UnsupportedProtocol("a redirect to ftp"), "unreachable"),
             (UnicodeError("label"), "not_address"),
         ],
     )
@@ -270,7 +318,7 @@ class TestFetchPage:
                 await task
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "application/json"])
+    @pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "application/octet-stream"])
     async def test_a_file_is_not_a_page(self, content_type):
         with patch.object(extractor, "_get", _page(content_type=content_type, text="%PDF-1.4")):
             with pytest.raises(ExtractionFailed) as raised:
@@ -368,3 +416,20 @@ class TestExtractFromText:
             with pytest.raises(ExtractionFailed) as raised:
                 await extract_from_text("Planner wanted.", "m", uuid.uuid4(), AsyncMock())
         assert raised.value.kind == "key_refused" and raised.value.sentence == "The key was not accepted."
+
+
+def test_a_posting_that_stands_only_in_noscript_is_read():
+    page = "<html><head><title>Baker</title></head><body><noscript><p>%s</p></noscript></body></html>"
+    assert "Bake bread" in extract_from_html(page % ("Bake bread. " * 30))
+    assert extract_from_html(page % "Enable JavaScript to run this app.") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_ai_call_ends_at_its_limit_whatever_the_library_does():
+    async def complete(*args, **kwargs):
+        await asyncio.sleep(5)
+
+    with patch.object(extractor, "AI_SECONDS", 0.05), patch.object(extractor.llm_service, "complete", complete):
+        with pytest.raises(ExtractionFailed) as raised:
+            await extract_from_text("Bake bread.", "openai/x", uuid.uuid4(), MagicMock())
+    assert raised.value.kind == "ai_timeout"
