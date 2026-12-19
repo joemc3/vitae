@@ -1,16 +1,24 @@
+import asyncio
 import json
+import logging
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
+from app.services import job_posting_extractor as extractor
 from app.services.job_posting_extractor import (
-    extract_from_html,
+    ExtractionFailed,
     build_extraction_prompt,
-    parse_extraction_response,
-    extract_from_url,
+    extract_from_html,
     extract_from_text,
+    extract_from_url,
+    fetch_page,
+    parse_extraction_response,
+    to_draft,
 )
-
+from app.services.llm_service import LLMError
 
 SAMPLE_EXTRACTION_JSON = json.dumps({
     "title": "Senior Backend Engineer",
@@ -26,6 +34,11 @@ SAMPLE_EXTRACTION_JSON = json.dumps({
 
 
 class TestExtractFromHtml:
+    def test_a_title_alone_is_no_text(self):
+        assert extract_from_html("<html><head><title>Careers</title></head><body><div id='root'></div></body></html>") == ""
+        page = "<html><head><title>Baker</title></head><body><p>Bake bread.</p></body></html>"
+        assert extract_from_html(page) == "Baker\nBake bread."
+
     def test_strips_html_tags(self):
         html = "<html><body><h1>Job Title</h1><p>Description here.</p></body></html>"
         text = extract_from_html(html)
@@ -40,6 +53,10 @@ class TestExtractFromHtml:
         assert "var x" not in text
         assert ".a{}" not in text
 
+    def test_noscript_is_not_a_posting(self):
+        html = "<html><body><noscript>Enable JavaScript to view this page</noscript></body></html>"
+        assert extract_from_html(html) == ""
+
 
 class TestBuildExtractionPrompt:
     def test_includes_raw_text(self):
@@ -47,6 +64,7 @@ class TestBuildExtractionPrompt:
         assert len(messages) == 2
         assert messages[0]["role"] == "system"
         assert "JSON" in messages[0]["content"]
+        assert "Unknown" in messages[0]["content"]  # told not to write it
         assert messages[1]["role"] == "user"
         assert "Python development" in messages[1]["content"]
 
@@ -63,61 +81,290 @@ class TestParseExtractionResponse:
         result = parse_extraction_response(wrapped)
         assert result["title"] == "Senior Backend Engineer"
 
-    def test_invalid_json_raises(self):
-        with pytest.raises(ValueError, match="Invalid JSON"):
-            parse_extraction_response("not json at all")
+    def test_fence_after_prose(self):
+        wrapped = f"Here you go:\n```\n{SAMPLE_EXTRACTION_JSON}\n```\nHope it helps."
+        assert parse_extraction_response(wrapped)["company"] == "Acme Corp"
+
+    def test_prose_around_bare_json(self):
+        assert parse_extraction_response(f"Sure! {SAMPLE_EXTRACTION_JSON} Anything else?")["title"].startswith("Senior")
+
+    def test_raw_newline_in_a_string(self):
+        assert parse_extraction_response('{"title": "Line one\nline two"}')["title"] == "Line one\nline two"
+
+    def test_empty_object_is_an_answer(self):
+        assert parse_extraction_response("{}") == {}
+
+    def test_first_object_of_a_list(self):
+        assert parse_extraction_response('[3, {"title": "A"}, {"title": "B"}]') == {"title": "A"}
+
+    def test_an_object_in_prose_must_have_one_of_our_names(self):
+        with pytest.raises(ExtractionFailed) as raised:
+            parse_extraction_response('The salary is {"min": 1, "max": 2}.')
+        assert raised.value.kind == "unreadable"
+
+    @pytest.mark.parametrize(
+        "answer",
+        ["not json at all", "", "   ", "[1, 2]", '"title"', "42", "null", '{"title": "cut', "{" * 50 + "x", "[" * 100000],
+    )
+    def test_unreadable_answers(self, answer):
+        with pytest.raises(ExtractionFailed) as raised:
+            parse_extraction_response(answer)
+        assert raised.value.kind == "unreadable"
+        assert "not json" not in str(raised.value)
+
+
+class TestToDraft:
+    def test_whole_answer(self):
+        draft = to_draft(json.loads(SAMPLE_EXTRACTION_JSON), "raw text", "https://example.com/j")
+        assert draft["title"] == "Senior Backend Engineer"
+        assert draft["requirements"]["required_skills"] == ["Python", "PostgreSQL", "Docker"]
+        assert draft["raw_text"] == "raw text"
+        assert draft["source_url"] == "https://example.com/j"
+
+    @pytest.mark.parametrize("value", [3, None, ["Engineer"], {"a": "b"}, True])
+    def test_wrong_type_gives_an_empty_title_and_company(self, value):
+        draft = to_draft({"title": value, "company": value}, "raw")
+        assert draft["title"] == "" and draft["company"] == ""
+
+    @pytest.mark.parametrize("value", [3, None, {"a": "b"}, [1, 2], ""])
+    def test_wrong_description_is_the_raw_text(self, value):
+        assert to_draft({"description": value}, "the whole text")["description"] == "the whole text"
+
+    def test_a_list_of_lines_is_a_description(self):
+        assert to_draft({"description": ["One.", " ", "Two."]}, "raw")["description"] == "One.\nTwo."
+
+    @pytest.mark.parametrize(
+        "word", ["Unknown", "unknown.", "N/A", "n/a", "None", "null", "Not specified", "(not provided)", "[Not Mentioned]", "Unspecified", "-"]
+    )
+    def test_placeholder_words_are_empty(self, word):
+        draft = to_draft({"title": word, "company": word, "description": word}, "raw")
+        assert draft["title"] == "" and draft["company"] == ""
+        assert draft["description"] == "raw"
+
+    def test_real_names_that_look_close_stay(self):
+        draft = to_draft({"title": "Unknown Pleasures Curator", "company": "Confidential"}, "raw")
+        assert draft["title"] == "Unknown Pleasures Curator"
+        assert draft["company"] == "Confidential"
+
+    def test_title_is_tidied_and_cut(self):
+        draft = to_draft({"title": "  Senior\n  Engineer\x00 ", "company": "A" * 400}, "raw")
+        assert draft["title"] == "Senior Engineer"
+        assert len(draft["company"]) == 255
+
+    def test_lone_surrogate_and_nul_go(self):
+        draft = to_draft({"title": "Dev\ud83d", "description": "Build\x00 it"}, "raw\x00")
+        assert draft["title"] == "Dev" and draft["description"] == "Build it" and draft["raw_text"] == "raw"
+
+    def test_requirements_keep_only_texts(self):
+        draft = to_draft(
+            {"requirements": {"skills": ["Python", 3, None, "n/a"], "level": "Senior", "years": 5, "extra": {"a": 1}, "none": []}},
+            "raw",
+        )
+        assert draft["requirements"] == {"skills": ["Python"], "level": "Senior"}
+
+    @pytest.mark.parametrize("value", [None, 3, "text", ["a"], {}, {"a": 3}])
+    def test_requirements_with_nothing_left_are_null(self, value):
+        assert to_draft({"requirements": value}, "raw")["requirements"] is None
+
+    def test_a_very_long_address_is_not_kept(self):
+        assert to_draft({}, "raw", "https://example.com/" + "a" * 2100)["source_url"] is None
+
+
+def _page(status=200, text="<html><body><p>Hiring a planner.</p></body></html>", content_type="text/html; charset=utf-8"):
+    async def get(url):
+        return httpx.Response(status, text=text, headers={"content-type": content_type} if content_type else {})
+
+    return get
+
+
+def _raises(error):
+    async def get(url):
+        raise error
+
+    return get
+
+
+class TestAddress:
+    @pytest.mark.parametrize(
+        "given,expected",
+        [
+            ("example.com/jobs/1", "https://example.com/jobs/1"),
+            ("  http://127.0.0.1:8080/x  ", "http://127.0.0.1:8080/x"),
+            ("http://localhost:3000/p", "http://localhost:3000/p"),
+            ("localhost:3000/p", "https://localhost:3000/p"),
+        ],
+    )
+    def test_addresses(self, given, expected):
+        assert extractor._address(given)[0] == expected
+
+    @pytest.mark.parametrize(
+        "given",
+        ["", "   ", "ftp://example.com/x", "not an address", "jane@example.com", "https://", "mailto:a@b.co", "10.1000/xyz",
+         "http://exa mple.com", "https://example.com:notaport/", "https://[::1", "https://" + "a" * 3000],
+    )
+    def test_not_addresses(self, given):
+        with pytest.raises(ExtractionFailed) as raised:
+            extractor._address(given)
+        assert raised.value.kind == "not_address"
+
+
+class TestFetchPage:
+    @pytest.mark.asyncio
+    async def test_reads_a_page(self):
+        with patch.object(extractor, "_get", _page()):
+            url, host, text = await fetch_page("example.com/jobs/1")
+        assert (url, host, text) == ("https://example.com/jobs/1", "example.com", "Hiring a planner.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status,kind", [(401, "refused"), (403, "refused"), (429, "refused"), (999, "refused"), (404, "not_found"),
+                        (410, "not_found"), (500, "site_fault"), (503, "site_fault"), (304, "refused")]
+    )
+    async def test_statuses(self, status, kind):
+        with patch.object(extractor, "_get", _page(status)):
+            with pytest.raises(ExtractionFailed) as raised:
+                await fetch_page("https://example.com/x")
+        assert raised.value.kind == kind and raised.value.status == status
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error,kind",
+        [
+            (httpx.ConnectError("refused"), "unreachable"),
+            (httpx.ReadError("reset"), "unreachable"),
+            (httpx.ConnectTimeout("slow"), "timeout"),
+            (httpx.ReadTimeout("slow"), "timeout"),
+            (httpx.TooManyRedirects("loop"), "redirects"),
+            (httpx.InvalidURL("bad"), "not_address"),
+            (httpx.UnsupportedProtocol("ftp"), "not_address"),
+            (UnicodeError("label"), "not_address"),
+        ],
+    )
+    async def test_errors(self, error, kind):
+        with patch.object(extractor, "_get", _raises(error)):
+            with pytest.raises(ExtractionFailed) as raised:
+                await fetch_page("https://example.com/x")
+        assert raised.value.kind == kind
+        assert "slow" not in str(raised.value) and "loop" not in str(raised.value)
+
+    @pytest.mark.asyncio
+    async def test_the_whole_fetch_has_a_limit(self):
+        async def slow(url):
+            await asyncio.sleep(5)
+
+        with patch.object(extractor, "FETCH_SECONDS", 0.05), patch.object(extractor, "_get", slow):
+            with pytest.raises(ExtractionFailed) as raised:
+                await fetch_page("https://example.com/x")
+        assert raised.value.kind == "timeout"
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_fetch_is_not_swallowed(self):
+        async def forever(url):
+            await asyncio.sleep(30)
+
+        task = asyncio.ensure_future(fetch_page("https://example.com/x"))
+        with patch.object(extractor, "_get", forever):
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "application/json"])
+    async def test_a_file_is_not_a_page(self, content_type):
+        with patch.object(extractor, "_get", _page(content_type=content_type, text="%PDF-1.4")):
+            with pytest.raises(ExtractionFailed) as raised:
+                await fetch_page("https://example.com/x.pdf")
+        assert raised.value.kind == "not_page"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["", "   \n", "<html><body><script>var a = 1;</script></body></html>"])
+    async def test_no_text(self, text):
+        with patch.object(extractor, "_get", _page(text=text)):
+            with pytest.raises(ExtractionFailed) as raised:
+                await fetch_page("https://example.com/x")
+        assert raised.value.kind == "empty_page"
+
+    def test_every_sentence_says_what_to_do_next(self):
+        for kind, sentence in extractor.SENTENCES.items():
+            assert "Manual Entry" in sentence, kind
 
 
 class TestExtractFromUrl:
     @pytest.mark.asyncio
     async def test_fetches_and_extracts(self):
-        mock_db = AsyncMock()
-        user_id = MagicMock()
-
         with (
-            patch("app.services.job_posting_extractor.httpx.AsyncClient") as mock_client_cls,
-            patch("app.services.job_posting_extractor.llm_service") as mock_llm,
+            patch.object(extractor, "_get", _page(text="<html><body><h1>Senior Engineer</h1><p>Build things.</p></body></html>")),
+            patch.object(extractor, "llm_service") as mock_llm,
         ):
-            mock_response = MagicMock()
-            mock_response.status_code = 200
-            mock_response.text = "<html><body><h1>Senior Engineer</h1><p>Build things.</p></body></html>"
-            mock_response.raise_for_status = MagicMock()
-
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
+            mock_llm.LLMError = LLMError
             mock_llm.complete = AsyncMock(return_value=SAMPLE_EXTRACTION_JSON)
-
             result = await extract_from_url(
-                url="https://example.com/jobs/123",
-                model="anthropic/claude-sonnet-4-20250514",
-                user_id=user_id,
-                db=mock_db,
+                url="https://example.com/jobs/123", model="m", user_id=MagicMock(), db=AsyncMock()
             )
+        assert result["title"] == "Senior Backend Engineer"
+        assert result["source_url"] == "https://example.com/jobs/123"
+        assert "Senior Engineer" in result["raw_text"]
 
-            assert result["title"] == "Senior Backend Engineer"
-            assert result["source_url"] == "https://example.com/jobs/123"
-            assert "raw_text" in result
+    @pytest.mark.asyncio
+    async def test_an_unforeseen_error_is_named_by_class_only(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        marker = "zq-secret-words"
+        with (
+            patch.object(extractor, "_get", _page()),
+            patch.object(extractor, "llm_service") as mock_llm,
+        ):
+            mock_llm.LLMError = LLMError
+            mock_llm.complete = AsyncMock(side_effect=KeyError(marker))
+            with pytest.raises(ExtractionFailed) as raised:
+                await extract_from_url("https://example.com/p/q?t=" + marker, "m", uuid.uuid4(), AsyncMock())
+        assert raised.value.kind == "other" and marker not in str(raised.value)
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+        logged = " ".join(r.getMessage() for r in caplog.records)
+        assert "other" in logged and "KeyError" in logged and marker not in logged and "/p/q" not in logged
+        assert "host example.com" in logged
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_is_not_swallowed(self):
+        with (
+            patch.object(extractor, "_get", _page()),
+            patch.object(extractor, "llm_service") as mock_llm,
+        ):
+            mock_llm.LLMError = LLMError
+            mock_llm.complete = AsyncMock(side_effect=asyncio.CancelledError())
+            with pytest.raises(asyncio.CancelledError):
+                await extract_from_url("https://example.com/x", "m", uuid.uuid4(), AsyncMock())
 
 
 class TestExtractFromText:
     @pytest.mark.asyncio
     async def test_parses_text(self):
-        mock_db = AsyncMock()
-        user_id = MagicMock()
-
-        with patch("app.services.job_posting_extractor.llm_service") as mock_llm:
+        with patch.object(extractor, "llm_service") as mock_llm:
+            mock_llm.LLMError = LLMError
             mock_llm.complete = AsyncMock(return_value=SAMPLE_EXTRACTION_JSON)
-
             result = await extract_from_text(
-                raw_text="Senior Engineer at Acme. Requirements: Python.",
-                model="anthropic/claude-sonnet-4-20250514",
-                user_id=user_id,
-                db=mock_db,
+                raw_text="Senior Engineer at Acme. Requirements: Python.", model="m", user_id=MagicMock(), db=AsyncMock()
             )
+        assert result["title"] == "Senior Backend Engineer"
+        assert result["raw_text"] == "Senior Engineer at Acme. Requirements: Python."
+        assert result["source_url"] is None
 
-            assert result["title"] == "Senior Backend Engineer"
-            assert result["raw_text"] == "Senior Engineer at Acme. Requirements: Python."
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   \n\t", "\x00\x00", "\ud83d"])
+    async def test_blank_text_asks_no_model(self, blank):
+        with patch.object(extractor, "llm_service") as mock_llm:
+            mock_llm.LLMError = LLMError
+            mock_llm.complete = AsyncMock(return_value="{}")
+            with pytest.raises(ExtractionFailed) as raised:
+                await extract_from_text(blank, "m", uuid.uuid4(), AsyncMock())
+        assert raised.value.kind == "blank"
+        mock_llm.complete.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_model_error_keeps_its_kind_and_sentence(self):
+        with patch.object(extractor, "llm_service") as mock_llm:
+            mock_llm.LLMError = LLMError
+            mock_llm.complete = AsyncMock(side_effect=LLMError("The key was not accepted.", "key_refused"))
+            with pytest.raises(ExtractionFailed) as raised:
+                await extract_from_text("Planner wanted.", "m", uuid.uuid4(), AsyncMock())
+        assert raised.value.kind == "key_refused" and raised.value.sentence == "The key was not accepted."

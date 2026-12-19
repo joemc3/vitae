@@ -214,6 +214,8 @@ async def test_job_posting_extraction(client, provider, stored, model_id):
     _assert_routed(stand_in, provider, model_id)
 
     class FakePage:
+        status_code = 200
+        headers = {"content-type": "text/html"}
         text = "<html><body><h1>Staff Engineer</h1><p>Acme wants Python.</p></body></html>"
 
         def raise_for_status(self):

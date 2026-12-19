@@ -32,10 +32,10 @@ class JobPostingResponse(BaseModel):
 
 
 class JobPostingDraft(BaseModel):
-    """Returned by from-url and from-text endpoints. Not persisted."""
-    title: str
-    company: str
-    description: str
+    """Returned by from-url and from-text endpoints. Not persisted. A field the posting did not give is empty."""
+    title: str = ""
+    company: str = ""
+    description: str = ""
     source_url: str | None = None
     raw_text: str | None = None
     requirements: dict | None = None
