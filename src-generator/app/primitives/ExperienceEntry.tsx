@@ -2,6 +2,7 @@ import React from 'react';
 import { WorkExperienceGroup } from '../types/portfolio';
 import { DateRange } from './DateRange';
 import { TimelineEntry } from './TimelineEntry';
+import { companyOf, item, mark, markLine } from '../lib/mark';
 
 interface ExperienceEntryProps {
   group: WorkExperienceGroup;
@@ -47,12 +48,14 @@ export function ExperienceEntry({
     const position = group.positions[0];
     return (
       <TimelineEntry
-        title={position.title}
-        subtitle={position.company}
+        title={mark(position, 'title')}
+        subtitle={mark(position, 'company')}
         startDate={position.startDate}
         endDate={position.endDate}
+        owner={position}
         location={showLocation ? position.location : undefined}
-        highlights={position.responsibilities}
+        highlights={position.responsibilities?.map((line, i) => markLine(position, 'responsibilities', i, line))}
+        attributes={{ ...item(position), ...companyOf(group) }}
         className={className}
         titleClassName={titleClassName}
         subtitleClassName={subtitleClassName}
@@ -63,36 +66,41 @@ export function ExperienceEntry({
     );
   }
 
+  const heading = mark(group, 'company');
   return (
-    <div className={className}>
-      {group.company && <h3 className={companyClassName}>{group.company}</h3>}
+    <div className={className} {...companyOf(group)}>
+      {heading && <h3 className={companyClassName}>{heading}</h3>}
       <div className={positionsClassName}>
-        {group.positions.map((position, idx) => (
-          <div key={idx} className={positionClassName}>
-            {(position.title || (position.showCompany && position.company)) && (
+        {group.positions.map((position, idx) => {
+          const title = mark(position, 'title');
+          const ownCompany = position.showCompany && mark(position, 'company');
+          return (
+          <div key={idx} className={positionClassName} {...item(position)}>
+            {(title || ownCompany) && (
               <div>
-                {position.title && <h4 className={positionTitleClassName}>{position.title}</h4>}
-                {position.showCompany && position.company && (
-                  <p className={ownCompanyClassName ?? subtitleClassName}>{position.company}</p>
+                {title && <h4 className={positionTitleClassName}>{title}</h4>}
+                {ownCompany && (
+                  <p className={ownCompanyClassName ?? subtitleClassName}>{ownCompany}</p>
                 )}
               </div>
             )}
             <div>
-              <DateRange startDate={position.startDate} endDate={position.endDate} className={dateClassName} />
+              <DateRange startDate={position.startDate} endDate={position.endDate} owner={position} className={dateClassName} />
               {showLocation && position.location && <p className={dateClassName}>{position.location}</p>}
             </div>
             {position.responsibilities && position.responsibilities.length > 0 && (
               <ul>
-                {position.responsibilities.map((item, i) => (
+                {position.responsibilities.map((line, i) => (
                   <li key={i} className={highlightClassName}>
                     {highlightBullet && <span>{highlightBullet}</span>}
-                    <span>{item}</span>
+                    <span>{markLine(position, 'responsibilities', i, line)}</span>
                   </li>
                 ))}
               </ul>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

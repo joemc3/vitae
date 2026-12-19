@@ -1,6 +1,7 @@
 import React from 'react';
 import { Profile } from '@/types/portfolio';
 import { PhotoFrame } from '@/primitives';
+import { mark } from '@/lib/mark';
 
 interface OnyxHeroProps {
   profile: Profile;
@@ -18,16 +19,16 @@ export function OnyxHero({ profile }: OnyxHeroProps) {
           className="mx-auto mb-8"
         />
         <h1 className="text-5xl md:text-7xl font-heading font-bold mb-4 text-white">
-          {profile.fullName}
+          {mark(profile, 'fullName')}
         </h1>
-        {profile.title && (
+        {mark(profile, 'title') && (
           <h2 className="text-2xl md:text-3xl mb-8 gradient-text">
-            {profile.title}
+            {mark(profile, 'title')}
           </h2>
         )}
-        {profile.summary && (
+        {mark(profile, 'summary') && (
           <p className="text-lg md:text-xl text-gray-300 max-w-3xl mx-auto leading-relaxed">
-            {profile.summary}
+            {mark(profile, 'summary')}
           </p>
         )}
         <div className="mt-12">

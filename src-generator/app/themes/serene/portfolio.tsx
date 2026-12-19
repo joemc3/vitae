@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { SereneFooter } from './components/SereneFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface SerenePortfolioProps {
   data: PortfolioData;
@@ -24,14 +25,14 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
             />
             <div>
               <h1 className="text-3xl md:text-4xl font-heading font-semibold text-[var(--serene-text)] tracking-tight">
-                {data.profile.fullName}
+                {mark(data.profile, 'fullName')}
               </h1>
-              {data.profile.title && <p className="text-lg text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>}
+              {mark(data.profile, 'title') && <p className="text-lg text-[var(--serene-text-muted)] mt-1">{mark(data.profile, 'title')}</p>}
             </div>
           </div>
-          {data.profile.summary && (
+          {mark(data.profile, 'summary') && (
             <p className="text-[var(--serene-text)] mt-8 leading-relaxed text-lg">
-              {data.profile.summary}
+              {mark(data.profile, 'summary')}
             </p>
           )}
           {data.hasResume && (
@@ -84,11 +85,13 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 startDate={edu.startDate}
                 endDate={edu.endDate}
-                notes={edu.notes}
+                owner={edu}
+                attributes={item(edu)}
+                notes={mark(edu, 'notes')}
                 titleClassName="text-xl font-heading font-semibold text-[var(--serene-text)] mb-1"
                 subtitleClassName="text-lg text-[var(--serene-text-muted)]"
                 dateClassName="text-[var(--serene-text-muted)] text-sm"
@@ -193,11 +196,13 @@ export default function SerenePortfolio({ data }: SerenePortfolioProps) {
             renderItem={(vol, idx) => (
               <TimelineEntry
                 key={idx}
-                title={vol.role || ''}
-                subtitle={vol.organization}
+                title={mark(vol, 'role') || ''}
+                subtitle={mark(vol, 'organization')}
                 startDate={vol.startDate}
                 endDate={vol.endDate}
-                description={vol.description}
+                owner={vol}
+                attributes={item(vol)}
+                description={mark(vol, 'description')}
                 titleClassName="text-lg font-heading font-semibold text-[var(--serene-text)] mb-1"
                 subtitleClassName="text-[var(--serene-text-muted)]"
                 dateClassName="text-[var(--serene-text-muted)] text-sm"

@@ -29,6 +29,27 @@ class SiteResponse(BaseModel):
     stale: bool
     job_posting_id: str | None
     tailored: bool | None = None
+    # The posting a targeted site was made for, as the person has it now; null for a portfolio and
+    # when the posting was deleted.
+    job_posting_title: str | None = None
+    job_posting_company: str | None = None
+    # A page can be opened (the text was kept when it was built); false for a site made before.
+    has_content: bool = False
     generated_at: str | None
     created_at: str
     updated_at: str
+
+
+class SiteContentResponse(BaseModel):
+    content: dict
+    revision: int
+    # The person saved changes since the site was made (a new build starts from the profile).
+    edited: bool
+
+
+class SiteViewRequest(BaseModel):
+    content: dict
+
+
+class SiteViewResponse(BaseModel):
+    html: str

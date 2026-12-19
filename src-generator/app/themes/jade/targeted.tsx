@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, LanguageItem } from '@/primitives';
 import { JadeHeader } from './components/JadeHeader';
 import { JadeFooter } from './components/JadeFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface JadeTargetedProps {
   data: PortfolioData;
@@ -68,10 +69,12 @@ export default function JadeTargeted({ data }: JadeTargetedProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 endDate={edu.endDate}
-                notes={edu.notes}
+                owner={edu}
+                attributes={item(edu)}
+                notes={mark(edu, 'notes')}
                 className="card"
                 titleClassName="text-lg font-heading font-bold text-[var(--jade-text)] mb-1"
                 subtitleClassName="text-[var(--jade-primary)]"

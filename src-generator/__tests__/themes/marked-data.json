@@ -1,0 +1,545 @@
+{
+  "profile": {
+    "fullName": "Ilse Fairweather",
+    "title": "Staff Cartographer",
+    "summary": "Draws maps people can find their way home by.",
+    "photo": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    "location": "Duskmoor",
+    "marks": {
+      "fields": {
+        "fullName": "basics.name",
+        "title": "basics.title",
+        "summary": "basics.summary",
+        "location": "basics.location"
+      }
+    }
+  },
+  "contact": {
+    "email": "ilse@example.com",
+    "phone": "+1 555 0142",
+    "website": "https://ilse.example.com",
+    "socialLinks": [
+      {
+        "platform": "LinkedIn",
+        "url": "https://linkedin.example.com/in/ilse"
+      }
+    ],
+    "marks": {
+      "fields": {
+        "email": "basics.email",
+        "phone": "basics.phone",
+        "website": "basics.website"
+      }
+    }
+  },
+  "workExperience": [
+    {
+      "company": "Kestrel Mapworks",
+      "location": "Duskmoor",
+      "title": "Lead Cartographer",
+      "startDate": "2021-03",
+      "endDate": "Present",
+      "responsibilities": [
+        "Moved the atlas to vector tiles.",
+        "Cut render time from 40 to 9 minutes."
+      ]
+    },
+    {
+      "company": "Harrow & Finch Surveys",
+      "location": null,
+      "title": "Surveyor",
+      "startDate": "2016-06",
+      "endDate": "2021-02",
+      "responsibilities": [
+        "Surveyed the northern coast."
+      ]
+    },
+    {
+      "company": "Kestrel Mapworks Inc",
+      "location": null,
+      "title": "Junior Cartographer",
+      "startDate": "2013-09",
+      "endDate": "2015-12",
+      "responsibilities": [
+        "Digitised the old paper atlas."
+      ]
+    },
+    {
+      "company": "Lantern Atlas Co",
+      "location": null,
+      "title": "Consultant",
+      "startDate": "2012",
+      "endDate": "2013",
+      "responsibilities": [
+        "Reviewed the coastal series."
+      ]
+    },
+    {
+      "company": "Lantern Atlas (Northern Office)",
+      "location": null,
+      "title": "Advisor",
+      "startDate": "2011",
+      "endDate": "2012",
+      "responsibilities": [
+        "Advised on place names."
+      ]
+    },
+    {
+      "company": "",
+      "location": null,
+      "title": "Mentor",
+      "startDate": "2010",
+      "endDate": "2011",
+      "responsibilities": [
+        "Taught evening classes."
+      ]
+    }
+  ],
+  "workExperienceGroups": [
+    {
+      "company": "Kestrel Mapworks",
+      "positions": [
+        {
+          "company": "Kestrel Mapworks",
+          "location": "Duskmoor",
+          "title": "Lead Cartographer",
+          "startDate": "2021-03",
+          "endDate": "Present",
+          "responsibilities": [
+            "Moved the atlas to vector tiles.",
+            "Cut render time from 40 to 9 minutes."
+          ],
+          "showCompany": false,
+          "marks": {
+            "fields": {
+              "title": "experience.0.title",
+              "company": "experience.0.company",
+              "startDate": "experience.0.start_date",
+              "endDate": "experience.0.end_date",
+              "responsibilities": "experience.0.highlights"
+            },
+            "item": "experience.0"
+          }
+        },
+        {
+          "company": "Kestrel Mapworks Inc",
+          "location": null,
+          "title": "Junior Cartographer",
+          "startDate": "2013-09",
+          "endDate": "2015-12",
+          "responsibilities": [
+            "Digitised the old paper atlas."
+          ],
+          "showCompany": false,
+          "marks": {
+            "fields": {
+              "title": "experience.2.title",
+              "company": "experience.2.company",
+              "startDate": "experience.2.start_date",
+              "endDate": "experience.2.end_date",
+              "responsibilities": "experience.2.highlights"
+            },
+            "item": "experience.2"
+          }
+        }
+      ],
+      "marks": {
+        "company": "0 2",
+        "fields": {
+          "company": "experience.0.company"
+        },
+        "shared": {
+          "company": [
+            "experience.2.company"
+          ]
+        }
+      }
+    },
+    {
+      "company": "Harrow & Finch Surveys",
+      "positions": [
+        {
+          "company": "Harrow & Finch Surveys",
+          "location": null,
+          "title": "Surveyor",
+          "startDate": "2016-06",
+          "endDate": "2021-02",
+          "responsibilities": [
+            "Surveyed the northern coast."
+          ],
+          "showCompany": false,
+          "marks": {
+            "fields": {
+              "title": "experience.1.title",
+              "company": "experience.1.company",
+              "startDate": "experience.1.start_date",
+              "endDate": "experience.1.end_date",
+              "responsibilities": "experience.1.highlights"
+            },
+            "item": "experience.1"
+          }
+        }
+      ],
+      "marks": {
+        "company": "1",
+        "fields": {
+          "company": "experience.1.company"
+        }
+      }
+    },
+    {
+      "company": "Lantern Atlas Co",
+      "positions": [
+        {
+          "company": "Lantern Atlas Co",
+          "location": null,
+          "title": "Consultant",
+          "startDate": "2012",
+          "endDate": "2013",
+          "responsibilities": [
+            "Reviewed the coastal series."
+          ],
+          "showCompany": false,
+          "marks": {
+            "fields": {
+              "title": "experience.3.title",
+              "company": "experience.3.company",
+              "startDate": "experience.3.start_date",
+              "endDate": "experience.3.end_date",
+              "responsibilities": "experience.3.highlights"
+            },
+            "item": "experience.3"
+          }
+        },
+        {
+          "company": "Lantern Atlas (Northern Office)",
+          "location": null,
+          "title": "Advisor",
+          "startDate": "2011",
+          "endDate": "2012",
+          "responsibilities": [
+            "Advised on place names."
+          ],
+          "showCompany": true,
+          "marks": {
+            "fields": {
+              "title": "experience.4.title",
+              "company": "experience.4.company",
+              "startDate": "experience.4.start_date",
+              "endDate": "experience.4.end_date",
+              "responsibilities": "experience.4.highlights"
+            },
+            "item": "experience.4"
+          }
+        },
+        {
+          "company": "",
+          "location": null,
+          "title": "Mentor",
+          "startDate": "2010",
+          "endDate": "2011",
+          "responsibilities": [
+            "Taught evening classes."
+          ],
+          "showCompany": true,
+          "marks": {
+            "fields": {
+              "title": "experience.5.title",
+              "company": "experience.5.company",
+              "startDate": "experience.5.start_date",
+              "endDate": "experience.5.end_date",
+              "responsibilities": "experience.5.highlights"
+            },
+            "item": "experience.5"
+          }
+        }
+      ],
+      "marks": {
+        "company": "3 4 5",
+        "fields": {
+          "company": "experience.3.company"
+        }
+      }
+    }
+  ],
+  "projects": [
+    {
+      "name": "Tidepool Atlas",
+      "description": "A tide atlas for small harbours.",
+      "role": "Author",
+      "technologies": [
+        "Go",
+        "PostGIS"
+      ],
+      "outcomes": [
+        "Used by three harbour offices."
+      ],
+      "url": "https://atlas.example.com",
+      "marks": {
+        "fields": {
+          "name": "projects.0.name",
+          "description": "projects.0.description",
+          "role": "projects.0.role",
+          "technologies": "projects.0.technologies",
+          "outcomes": "projects.0.outcomes"
+        },
+        "item": "projects.0"
+      }
+    },
+    {
+      "name": "Windrose",
+      "description": "Wind charts for sailors.",
+      "role": "Maintainer",
+      "technologies": [
+        "Rust"
+      ],
+      "outcomes": [
+        "Four hundred stars."
+      ],
+      "url": "https://windrose.example.com",
+      "marks": {
+        "fields": {
+          "name": "projects.1.name",
+          "description": "projects.1.description",
+          "role": "projects.1.role",
+          "technologies": "projects.1.technologies",
+          "outcomes": "projects.1.outcomes"
+        },
+        "item": "projects.1"
+      }
+    }
+  ],
+  "education": [
+    {
+      "institution": "University of Duskmoor",
+      "degree": "BSc",
+      "fieldOfStudy": "Geography",
+      "startDate": "2009-09",
+      "endDate": "2013-06",
+      "notes": "Graduated with honours.",
+      "marks": {
+        "fields": {
+          "institution": "education.0.institution",
+          "degree": "education.0.degree",
+          "fieldOfStudy": "education.0.field",
+          "startDate": "education.0.start_date",
+          "endDate": "education.0.end_date",
+          "notes": "education.0.notes"
+        },
+        "item": "education.0"
+      }
+    },
+    {
+      "institution": "Fernhill Institute",
+      "degree": "Diploma",
+      "fieldOfStudy": null,
+      "startDate": "2007",
+      "endDate": "2009",
+      "notes": null,
+      "marks": {
+        "fields": {
+          "institution": "education.1.institution",
+          "degree": "education.1.degree",
+          "startDate": "education.1.start_date",
+          "endDate": "education.1.end_date"
+        },
+        "item": "education.1"
+      }
+    }
+  ],
+  "skills": [
+    {
+      "category": "Mapping",
+      "items": [
+        "Vector tiles",
+        "Projections"
+      ],
+      "marks": {
+        "fields": {
+          "category": "skills.0.category",
+          "items": "skills.0.items"
+        },
+        "item": "skills.0"
+      }
+    },
+    {
+      "category": "Tools",
+      "items": [
+        "PostGIS",
+        "Make"
+      ],
+      "marks": {
+        "fields": {
+          "category": "skills.1.category",
+          "items": "skills.1.items"
+        },
+        "item": "skills.1"
+      }
+    }
+  ],
+  "certifications": [
+    {
+      "name": "Certified Mapping Analyst",
+      "issuer": "Mapping Society",
+      "dateObtained": "2019-05",
+      "expiration": "2025-05",
+      "credentialId": "CMA-1042",
+      "marks": {
+        "fields": {
+          "name": "certifications.0.name",
+          "issuer": "certifications.0.issuer",
+          "dateObtained": "certifications.0.date_obtained",
+          "expiration": "certifications.0.expiration",
+          "credentialId": "certifications.0.credential_id"
+        },
+        "item": "certifications.0"
+      }
+    },
+    {
+      "name": "Coastal Survey Licence",
+      "issuer": "",
+      "dateObtained": "2016",
+      "expiration": null,
+      "credentialId": null,
+      "marks": {
+        "fields": {
+          "name": "certifications.1.name",
+          "issuer": "certifications.1.issuer",
+          "dateObtained": "certifications.1.date_obtained"
+        },
+        "item": "certifications.1"
+      }
+    }
+  ],
+  "publications": [
+    {
+      "title": "Maps for Small Harbours",
+      "venue": "Journal of Coasts",
+      "date": "2020",
+      "url": "https://journal.example.com/p1",
+      "marks": {
+        "fields": {
+          "title": "publications.0.title",
+          "venue": "publications.0.venue",
+          "date": "publications.0.date"
+        },
+        "item": "publications.0"
+      }
+    },
+    {
+      "title": "A Note on Place Names",
+      "venue": "Cartography Letters",
+      "date": "2018",
+      "marks": {
+        "fields": {
+          "title": "publications.1.title",
+          "venue": "publications.1.venue",
+          "date": "publications.1.date"
+        },
+        "item": "publications.1"
+      }
+    }
+  ],
+  "awards": [
+    {
+      "title": "Golden Compass",
+      "issuer": "Duskmoor Guild",
+      "date": "2022",
+      "description": "For the tide atlas.",
+      "marks": {
+        "fields": {
+          "title": "awards.0.title",
+          "issuer": "awards.0.issuer",
+          "date": "awards.0.date",
+          "description": "awards.0.description"
+        },
+        "item": "awards.0"
+      }
+    },
+    {
+      "title": "Best Newcomer",
+      "issuer": "Mapping Society",
+      "date": "2014",
+      "description": "First year in the trade.",
+      "marks": {
+        "fields": {
+          "title": "awards.1.title",
+          "issuer": "awards.1.issuer",
+          "date": "awards.1.date",
+          "description": "awards.1.description"
+        },
+        "item": "awards.1"
+      }
+    }
+  ],
+  "volunteer": [
+    {
+      "organization": "Harbour Watch",
+      "role": "Volunteer Cartographer",
+      "startDate": "2018-01",
+      "endDate": "2020-12",
+      "description": "Drew the evacuation maps.",
+      "marks": {
+        "fields": {
+          "organization": "volunteer.0.organization",
+          "role": "volunteer.0.role",
+          "startDate": "volunteer.0.start_date",
+          "endDate": "volunteer.0.end_date",
+          "description": "volunteer.0.description"
+        },
+        "item": "volunteer.0"
+      }
+    },
+    {
+      "organization": "Duskmoor Library",
+      "role": "Reading Mentor",
+      "startDate": "2015",
+      "endDate": "2017",
+      "description": "Weekly reading hour.",
+      "marks": {
+        "fields": {
+          "organization": "volunteer.1.organization",
+          "role": "volunteer.1.role",
+          "startDate": "volunteer.1.start_date",
+          "endDate": "volunteer.1.end_date",
+          "description": "volunteer.1.description"
+        },
+        "item": "volunteer.1"
+      }
+    }
+  ],
+  "languages": [
+    {
+      "language": "English",
+      "proficiency": "Native",
+      "marks": {
+        "fields": {
+          "language": "languages.0.language",
+          "proficiency": "languages.0.proficiency"
+        },
+        "item": "languages.0"
+      }
+    },
+    {
+      "language": "Norwegian",
+      "proficiency": "Conversational",
+      "marks": {
+        "fields": {
+          "language": "languages.1.language",
+          "proficiency": "languages.1.proficiency"
+        },
+        "item": "languages.1"
+      }
+    }
+  ],
+  "theme": {
+    "name": "coral"
+  },
+  "siteType": "portfolio",
+  "jobPosting": {
+    "company": "Cairn & Compass",
+    "title": "Head of Maps",
+    "description": "Lead our maps."
+  },
+  "hasResume": true
+}

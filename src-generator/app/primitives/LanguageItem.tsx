@@ -1,5 +1,6 @@
 import React from 'react';
 import { LanguageSkill } from '../types/portfolio';
+import { item, mark } from '../lib/mark';
 
 interface LanguageItemProps {
   lang: LanguageSkill;
@@ -9,10 +10,11 @@ interface LanguageItemProps {
 }
 
 export function LanguageItem({ lang, className, nameClassName, proficiencyClassName }: LanguageItemProps) {
+  const proficiency = mark(lang, 'proficiency');
   return (
-    <span className={className}>
-      <span className={nameClassName}>{lang.language}</span>
-      {lang.proficiency && <span className={proficiencyClassName}>{lang.proficiency}</span>}
+    <span className={className} {...item(lang)}>
+      <span className={nameClassName}>{mark(lang, 'language')}</span>
+      {proficiency && <span className={proficiencyClassName}>{proficiency}</span>}
     </span>
   );
 }

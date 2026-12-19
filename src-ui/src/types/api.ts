@@ -271,12 +271,27 @@ export interface SiteResponse {
   public_url: string;
   stale: boolean;
   job_posting_id: string | null;
+  // The posting's title and company (targeted sites; null when the posting is gone).
+  job_posting_title?: string | null;
+  job_posting_company?: string | null;
+  // The site keeps its own text and can be opened at /app/sites/:id.
+  has_content?: boolean;
   // Targeted sites: false when no model was set up and the whole profile was used; null for
   // a portfolio and for sites made before this was recorded.
   tailored?: boolean | null;
   generated_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// What a site says: the shape of a profile after tailoring, without basics.photo.
+export type SiteContent = ProfileData;
+
+export interface SiteContentResponse {
+  content: SiteContent;
+  revision: number;
+  /** The person saved changes to the text since it was made. */
+  edited: boolean;
 }
 
 // Preview

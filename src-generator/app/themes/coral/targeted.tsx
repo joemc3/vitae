@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { CoralFooter } from './components/CoralFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface CoralTargetedProps {
   data: PortfolioData;
@@ -25,19 +26,19 @@ export default function CoralTargeted({ data }: CoralTargetedProps) {
             />
             <div className="text-white">
               <h1 className="text-4xl font-heading font-bold">
-                {data.profile.fullName}
+                {mark(data.profile, 'fullName')}
               </h1>
               {data.jobPosting && (
                 <p className="text-xl mt-1 opacity-90">
                   for {data.jobPosting.title} at {data.jobPosting.company}
                 </p>
               )}
-              {data.profile.title && <p className="mt-2 opacity-80">{data.profile.title}</p>}
+              {mark(data.profile, 'title') && <p className="mt-2 opacity-80">{mark(data.profile, 'title')}</p>}
             </div>
           </div>
-          {data.profile.summary && (
+          {mark(data.profile, 'summary') && (
             <p className="text-white/90 mt-6 max-w-3xl leading-relaxed">
-              {data.profile.summary}
+              {mark(data.profile, 'summary')}
             </p>
           )}
         </div>
@@ -104,9 +105,11 @@ export default function CoralTargeted({ data }: CoralTargetedProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 endDate={edu.endDate}
+                owner={edu}
+                attributes={item(edu)}
                 className="card"
                 titleClassName="text-lg font-heading font-bold text-[var(--coral-text)] mb-1"
                 subtitleClassName="text-[var(--coral-primary)]"

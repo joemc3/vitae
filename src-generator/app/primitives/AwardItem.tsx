@@ -1,5 +1,6 @@
 import React from 'react';
 import { Award } from '../types/portfolio';
+import { item, joinedMarks, mark } from '../lib/mark';
 
 interface AwardItemProps {
   award: Award;
@@ -9,13 +10,13 @@ interface AwardItemProps {
 }
 
 export function AwardItem({ award, className, titleClassName, detailClassName }: AwardItemProps) {
+  const detail = joinedMarks(' · ', [award, 'issuer'], [award, 'date']);
+  const description = mark(award, 'description');
   return (
-    <div className={className}>
-      <h3 className={titleClassName}>{award.title}</h3>
-      {(award.issuer || award.date) && (
-        <span className={detailClassName}>{[award.issuer, award.date].filter(Boolean).join(' · ')}</span>
-      )}
-      {award.description && <p>{award.description}</p>}
+    <div className={className} {...item(award)}>
+      <h3 className={titleClassName}>{mark(award, 'title')}</h3>
+      {detail && <span className={detailClassName}>{detail}</span>}
+      {description && <p>{description}</p>}
     </div>
   );
 }

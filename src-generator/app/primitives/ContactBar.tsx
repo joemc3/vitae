@@ -1,6 +1,7 @@
 import React from 'react';
 import { Contact } from '../types/portfolio';
 import { ExternalLink } from './ExternalLink';
+import { mark } from '../lib/mark';
 
 interface ContactBarProps {
   contact: Contact;
@@ -9,26 +10,29 @@ interface ContactBarProps {
 }
 
 export function ContactBar({ contact, className, linkClassName }: ContactBarProps) {
-  const hasContent = contact.email || contact.phone || contact.website ||
+  const email = mark(contact, 'email');
+  const phone = mark(contact, 'phone');
+  const website = mark(contact, 'website');
+  const hasContent = email || phone || website ||
     (contact.socialLinks && contact.socialLinks.length > 0);
 
   if (!hasContent) return null;
 
   return (
     <div className={className}>
-      {contact.email && (
+      {email && (
         <a href={`mailto:${contact.email}`} className={linkClassName}>
-          {contact.email}
+          {email}
         </a>
       )}
-      {contact.phone && (
+      {phone && (
         <a href={`tel:${contact.phone}`} className={linkClassName}>
-          {contact.phone}
+          {phone}
         </a>
       )}
-      {contact.website && (
-        <ExternalLink href={contact.website} className={linkClassName}>
-          {contact.website}
+      {website && (
+        <ExternalLink href={contact.website ?? ''} className={linkClassName}>
+          {website}
         </ExternalLink>
       )}
       {contact.socialLinks?.map((link, idx) => (

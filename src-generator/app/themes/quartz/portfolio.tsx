@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, PublicationItem, AwardItem, LanguageItem } from '@/primitives';
 import { QuartzHeader } from './components/QuartzHeader';
 import { QuartzFooter } from './components/QuartzFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface QuartzPortfolioProps {
   data: PortfolioData;
@@ -77,11 +78,13 @@ export default function QuartzPortfolio({ data }: QuartzPortfolioProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 startDate={edu.startDate}
                 endDate={edu.endDate}
-                notes={edu.notes}
+                owner={edu}
+                attributes={item(edu)}
+                notes={mark(edu, 'notes')}
                 className="card"
                 titleClassName="text-xl font-bold text-[var(--quartz-text)] mb-1"
                 subtitleClassName="text-lg text-[var(--quartz-primary)]"
@@ -147,11 +150,13 @@ export default function QuartzPortfolio({ data }: QuartzPortfolioProps) {
             renderItem={(vol, idx) => (
               <TimelineEntry
                 key={idx}
-                title={vol.role || ''}
-                subtitle={vol.organization}
+                title={mark(vol, 'role') || ''}
+                subtitle={mark(vol, 'organization')}
                 startDate={vol.startDate}
                 endDate={vol.endDate}
-                description={vol.description}
+                owner={vol}
+                attributes={item(vol)}
+                description={mark(vol, 'description')}
                 className="card"
                 titleClassName="text-lg font-bold text-[var(--quartz-text)] mb-1"
                 subtitleClassName="text-[var(--quartz-primary)]"

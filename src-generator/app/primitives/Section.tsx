@@ -1,4 +1,5 @@
 import React from 'react';
+import { addPlace, section } from '../lib/mark';
 
 interface SectionProps {
   id: string;
@@ -17,10 +18,11 @@ function isEmpty(data: unknown): boolean {
 }
 
 export function Section({ id, title, data, className, containerClassName, titleClassName, children }: SectionProps) {
-  if (isEmpty(data)) return null;
+  // A section with nothing in it is no section; the editing view leaves a place to add to it.
+  if (isEmpty(data)) return addPlace(id);
 
   return (
-    <section id={id} className={className}>
+    <section id={id} className={className} {...section(id)}>
       <div className={containerClassName}>
         <h2 className={titleClassName}>{title}</h2>
         {children}

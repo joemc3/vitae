@@ -237,6 +237,16 @@ async def test_every_file_a_generated_site_asks_for_is_there(session_factory, fo
     assert (neighbour / "index.html").read_text() == "a targeted site"
     assert not list(output_root.rglob("_placeholder"))
 
+    # The marks the admin app's view puts on a page never reach a real build: not in a page,
+    # not in a script or a data file the page loads.
+    marks = (b"data-edit", b"data-item", b"data-add", b"data-company", b"data-with")
+    marked = [
+        path.relative_to(output_root).as_posix()
+        for path in output_root.rglob("*")
+        if path.is_file() and any(mark in path.read_bytes() for mark in marks)
+    ]
+    assert marked == []
+
     for site in sites:
         # As the Sites page links to it, without a slash at the end.
         folder = f"/{site.output_path}"

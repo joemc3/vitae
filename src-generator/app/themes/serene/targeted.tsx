@@ -1,10 +1,11 @@
 import React from 'react';
 import { PortfolioData } from '@/types/portfolio';
 import { experienceGroups } from '@/lib/experienceGroups';
-import { degreeLine, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
+import { degreeText, Section, SectionList, ContactBar, TimelineEntry, ExperienceEntry, ProjectCard, SkillGroup, CertificationItem, LanguageItem } from '@/primitives';
 import { PhotoFrame } from '@/primitives';
 import { SereneFooter } from './components/SereneFooter';
 import './styles/theme.css';
+import { item, mark } from '@/lib/mark';
 
 interface SereneTargetedProps {
   data: PortfolioData;
@@ -24,9 +25,9 @@ export default function SereneTargeted({ data }: SereneTargetedProps) {
             />
             <div>
               <h1 className="text-3xl font-heading font-semibold text-[var(--serene-text)] tracking-tight">
-                {data.profile.fullName}
+                {mark(data.profile, 'fullName')}
               </h1>
-              {data.profile.title && <p className="text-[var(--serene-text-muted)] mt-1">{data.profile.title}</p>}
+              {mark(data.profile, 'title') && <p className="text-[var(--serene-text-muted)] mt-1">{mark(data.profile, 'title')}</p>}
               {data.jobPosting && (
                 <p className="text-sm text-[var(--serene-accent)] mt-1">
                   Prepared for {data.jobPosting.company} &mdash; {data.jobPosting.title}
@@ -34,9 +35,9 @@ export default function SereneTargeted({ data }: SereneTargetedProps) {
               )}
             </div>
           </div>
-          {data.profile.summary && (
+          {mark(data.profile, 'summary') && (
             <p className="text-[var(--serene-text)] mt-8 leading-relaxed">
-              {data.profile.summary}
+              {mark(data.profile, 'summary')}
             </p>
           )}
         </div>
@@ -111,9 +112,11 @@ export default function SereneTargeted({ data }: SereneTargetedProps) {
             renderItem={(edu, idx) => (
               <TimelineEntry
                 key={idx}
-                title={edu.institution}
-                subtitle={degreeLine(edu)}
+                title={mark(edu, 'institution')}
+                subtitle={degreeText(edu)}
                 endDate={edu.endDate}
+                owner={edu}
+                attributes={item(edu)}
                 titleClassName="text-lg font-heading font-semibold text-[var(--serene-text)] mb-1"
                 subtitleClassName="text-[var(--serene-text-muted)]"
                 dateClassName="text-[var(--serene-text-muted)] text-sm"

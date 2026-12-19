@@ -82,3 +82,17 @@ def test_the_build_installs_the_model_table_it_switches_to():
     runs = [line for line in dockerfile_instructions() if line.startswith("RUN ")]
     [step] = [line for line in runs if "python /tmp/install_model_table.py" in line]
     assert "||" not in step and ";" not in step, "a failure of the table step must fail the build"
+
+
+def test_the_image_builds_the_page_renderer_after_the_generator_is_in():
+    steps = dockerfile_instructions()
+    copied = steps.index("COPY src-generator/ generator/")
+    built = [i for i, line in enumerate(steps) if "npm run build:view" in line]
+    assert len(built) == 1 and built[0] > copied
+    assert steps[built[0]].startswith("RUN cd generator && ")
+
+
+def test_the_renderer_is_where_the_api_looks_for_it():
+    from app.config import settings
+
+    assert settings.site_view_dir == f"{settings.generator_dir}/edit-view/dist"

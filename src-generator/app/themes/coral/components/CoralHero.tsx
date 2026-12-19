@@ -1,6 +1,7 @@
 import React from 'react';
 import { Profile } from '@/types/portfolio';
 import { PhotoFrame } from '@/primitives';
+import { mark } from '@/lib/mark';
 
 interface CoralHeroProps {
   profile: Profile;
@@ -15,16 +16,16 @@ export function CoralHero({ profile, hasResume }: CoralHeroProps) {
           <div>
             <div className="accent-bar mb-6" />
             <h1 className="text-5xl md:text-6xl font-heading font-bold text-[var(--coral-text)] mb-4 leading-tight">
-              {profile.fullName}
+              {mark(profile, 'fullName')}
             </h1>
-            {profile.title && (
+            {mark(profile, 'title') && (
               <h2 className="text-2xl md:text-3xl text-[var(--coral-primary)] font-heading font-semibold mb-6">
-                {profile.title}
+                {mark(profile, 'title')}
               </h2>
             )}
-            {profile.summary && (
+            {mark(profile, 'summary') && (
               <p className="text-lg text-[var(--coral-text-muted)] leading-relaxed">
-                {profile.summary}
+                {mark(profile, 'summary')}
               </p>
             )}
             <div className="mt-8 flex flex-wrap gap-4">

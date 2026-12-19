@@ -221,6 +221,70 @@ def shows_own_company(entry: object, group_heading: str) -> bool:
     return bool(name) and name != normalise_company(group_heading)
 
 
+def blank_company(entry: object) -> bool:
+    """A position whose company is there and says nothing (a new position, or one emptied)."""
+    return isinstance(entry, dict) and isinstance(entry.get("company"), str) and not entry["company"].strip()
+
+
+def layout(entries: object, marks: bool = False) -> list[dict]:
+    """How the work entries stand as employers, for the resume and for a site's page.
+
+    One dict per employer in the order to show, entries that are not dicts left out. The
+    resume and the site's transform both draw from this, so that what is the heading, which
+    positions print a company name of their own and which were emptied is decided once:
+
+    - `order`: the stored indexes of its positions as they are shown; `indexes`: the same, ascending.
+    - `company`: the heading; `named`: the position that carries it (its own `company` text).
+    - `show[i]`: the position prints its company name itself (a really different name).
+    - `shares`: other positions holding the same name without printing it. Typing in the
+      heading renames these too: they would otherwise stand under the new heading with the
+      old name stored.
+    - With `marks` only: `empty[i]`, a position emptied of its company under a heading that
+      has a name, which gets an empty place of its own; and, for a heading with no name over
+      several positions some of which were emptied, `empty_heading` (the one that carries the
+      empty place) and `empty_shares` (the others, written by the same typing).
+    """
+    groups = []
+    for order in group_indexes(entries):
+        if not isinstance(entries[order[0]], dict):
+            continue  # not an entry: always alone
+        company = heading(entries, order)
+        show = {i: shows_own_company(entries[i], company) for i in order}
+        empty = {i: bool(marks and company and blank_company(entries[i])) for i in order}
+        named = next(
+            (
+                i
+                for i in order
+                if isinstance(entries[i].get("company"), str) and entries[i]["company"].strip()
+            ),
+            None,
+        )
+        shares = [
+            i
+            for i in order
+            if i != named and not show[i] and isinstance(entries[i].get("company"), str) and entries[i]["company"].strip()
+        ]
+        empty_heading, empty_shares = None, []
+        if marks and not company and len(order) > 1:
+            blank = [i for i in order if blank_company(entries[i])]
+            if blank:
+                empty_heading, empty_shares = blank[0], blank[1:]
+        groups.append(
+            {
+                "order": order,
+                "indexes": sorted(order),
+                "company": company,
+                "named": named,
+                "show": show,
+                "empty": empty,
+                "shares": shares,
+                "empty_heading": empty_heading,
+                "empty_shares": empty_shares,
+            }
+        )
+    return groups
+
+
 def strip_groups(profile: object) -> object:
     """A copy of the profile without employer_group: for what goes to a model or a file."""
     if not isinstance(profile, dict):
