@@ -153,6 +153,16 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 - **The frame** (`src-ui/src/components/page-editor/frame.tsx`) has `allow-same-origin allow-scripts`: WebKit needs `allow-scripts` to deliver events to the parent's listeners. What keeps scripts from running is the Content-Security-Policy meta the server puts first in the head; the frame shows no document without it. The document is loaded once; a later view is put into it in place.
 - **Typing** (`page-editor/draft.ts`, `contexts/drafts-context.tsx`, `hooks/use-resume-editor.ts`, `hooks/use-draft-view.ts`): the draft lives above the pages and, while there is something to lose, in the tab's `sessionStorage` under the person's id; Log out clears it after a question, and another person's is removed, never shown. The page is redrawn only for a draft that is still the present one and never under a cursor that is typing; while the page shown has another structure than the draft (`sameStructure`) nothing can be typed, so that no key reaches a shifted index. A save that got no answer is kept and sent again first.
 
+## A resume from chosen documents
+
+`document_ids` in both resume requests: missing or null is the whole profile, and then no call, prompt or result differs from before. Otherwise one more AI call ("scope", `app/services/document_scope.py`) makes a profile-shaped **source** from the chosen documents only, and `_generate_resume` uses it wherever it uses the profile. Rules and reasons: `docs/superpowers/plans/2026-12-18-choosing-documents.md`.
+
+- **Columns** (migration 015, on `resumes` and `sites`; sites use them from stage D2): `documents` (`[{id, name}]`, no foreign key: the name outlives the document), `source`, `source_read_at` (the database's clock when the profile for it was read), `left_out` (`[{section, label}]`). The request writes `documents`; the job commits the other three as soon as the scope call is done, so a job run again does not pay twice. `stale` is then "profile changed since `source_read_at`". JSONB columns use `none_as_null`: None is SQL NULL.
+- **Only these, held by code too:** the call gets the texts and the profile without `basics`, `skills` and `languages` (the profile is there so that its names, dates and wording win for an entry a document also has), never the posting. Contact details are copied from the profile by code, the grouping comes back with `with_groups_from`. Each entry of the answer says how the document writes its name (`as_written`, never stored); one for which neither that nor its own name stands in a chosen text is dropped, and so appears in `left_out`. A refused end date takes the start with it, or an ended job would say "Present". The resume call's answer loses what the source has nothing for (`resume_generator.only_from_source`); the site's tailoring needs the same in D2.
+- Wrong answer: asked once more; wrong twice, the job ends with a sentence. The log gets counts and kinds only, never a file name.
+- `llm_service.complete(max_tokens=)`: the lower of it and LiteLLM's table; no number for a model the table does not know. Only the scope call passes it.
+- The source is not the content: an edit changes `tailored_content` only, and `render_resume_job` never needs the documents.
+
 ## What is public, and how a job ends
 
 - Everything under the output folder is served by nginx except `resumes/` (404). A general résumé's PDF is stored as `resumes/<user id>/general/<id>.pdf`, a targeted one beside that; `app/services/public_files.py` copies the newest ready general one to `<portfolio>/resume.pdf` (after a résumé job, a résumé delete and a portfolio build). The portfolio's download link (`has_public_resume`) is true only when there is such a PDF; it may be older than the profile.
@@ -207,9 +217,9 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 - `GET /api/sites/:id` — Get site details (JWT required)
 - `POST /api/sites/:id/retry` — Run a failed site again, portfolio or targeted (JWT required; 409 unless it failed)
 - `DELETE /api/sites/:id` — Delete targeted site and output files (JWT required)
-- `POST /api/resumes/general` — Generate general resume PDF (JWT required; 400 "No AI model is set up. Add a key and choose a model in Settings." and no row when no model is set)
-- `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required; the same 400)
-- `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) and `newest_general` (the one a portfolio offers once it is generated) and `pdf_behind` (the PDF does not show the last saved text) (JWT required)
+- `POST /api/resumes/general` — Generate general resume PDF (JWT required; optional `document_ids`, 1 to 50 of the person's own documents that have text, together at most 400,000 characters, else 422 with a sentence; 422 too for an unknown theme; 400 "No AI model is set up. Add a key and choose a model in Settings." and no row when no model is set)
+- `POST /api/resumes/targeted` — Generate targeted resume PDF for a job posting (JWT required; the same 400, `document_ids` and 422)
+- `GET /api/resumes` — List all resumes with `stale` (made before the last profile change) and `on_portfolio` (the PDF visitors can download from the portfolio: the newest ready general resume, its PDF published in the portfolio's folder, and the generated `index.html` containing `href="resume.pdf"`, which every theme writes) and `newest_general` (the one a portfolio offers once it is generated) and `pdf_behind` (the PDF does not show the last saved text), `documents` (the choice, null for the whole profile), `left_out`, and `step` (`reading` while the chosen documents are read; the status is `tailoring`) (JWT required)
 - `GET /api/resumes/:id` — Get resume details (JWT required)
 - `GET /api/resumes/:id/content` — What the resume says: `{content, revision, pdf_revision, render_error, pages, page_target, public}` (JWT required; 409 while it is being made, 404 when it failed or has no text; stores nothing). `public`: its PDF stands at the portfolio's address, linked or not, so a new one is public at once
 - `PUT /api/resumes/:id/content` — Save, body `{revision, content, reason}` (`edit` or `chat`): 200 the new state in the same shape, 409 when it was changed since, 422 with a `{loc, msg}` list; then a new PDF is made (JWT required)
@@ -228,7 +238,7 @@ Every resume and site made since migration 014 keeps what it shows, apart from t
 
 - Schema managed by Alembic migrations in `src-api/migrations/versions/`
 - Migrations run automatically on API startup (via `alembic upgrade head` in the lifespan hook)
-- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites` (`tailored`, migration 013; `content`, 014), `resumes`, `profile_versions`, `output_versions` (014)
+- **Current tables**: `users`, `documents`, `api_keys`, `profiles` (includes `photo_path` for uploaded profile photo), `job_postings`, `sites` (`tailored`, migration 013; `content`, 014; `documents`, `source`, 015), `resumes` (the same of 015), `profile_versions`, `output_versions` (014)
 
 All tables use UUID primary keys and automatic timestamps.
 
@@ -314,7 +324,7 @@ Practices:
 
 Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
 
-Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2.
+Being built, in nine stages: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`. Built: E1, E2, D1.
 
 ## Current Phase
 

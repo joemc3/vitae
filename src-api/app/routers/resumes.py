@@ -23,11 +23,11 @@ from app.schemas.resume import (
     ResumeViewResponse,
     TargetedResumeRequest,
 )
-from app.services import content_rules, output_content, resume_service
+from app.services import content_rules, document_scope, output_content, resume_service
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
-from app.services.resume_generator import render_resume_view, stored_content
+from app.services.resume_generator import VALID_THEMES, render_resume_view, stored_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 
@@ -59,7 +59,25 @@ def _to_response(
         job_posting_title=job_posting_title,
         generated_at=resume.generated_at.isoformat() if resume.generated_at else None,
         created_at=resume.created_at.isoformat(),
+        documents=resume.documents,
+        left_out=resume.left_out,
+        step="reading" if resume.status == "tailoring" and resume.documents is not None and resume.source_read_at is None else None,
     )
+
+
+async def _chosen(db: AsyncSession, user_id: uuid.UUID, document_ids: object) -> list[dict] | None:
+    """The documents a request names, or the sentence for a 422."""
+    try:
+        return await document_scope.choose(db, user_id, document_ids)
+    except document_scope.ChoiceRefused as refused:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(refused)) from None
+
+
+def _require_theme(theme: str) -> None:
+    if theme not in VALID_THEMES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This theme does not exist. Choose another."
+        )
 
 
 async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
@@ -93,9 +111,11 @@ async def generate_general(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    _require_theme(request.theme)
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
     await _require_model(db, user_id)
+    documents = await _chosen(db, user_id, request.document_ids)
 
     resume = await resume_service.create_general_resume(
         db=db,
@@ -103,6 +123,7 @@ async def generate_general(
         profile_id=profile.id,
         theme=request.theme,
         page_target=request.page_target,
+        documents=documents,
     )
 
     await enqueue_job(req.app, db, resume, "generate_resume_job", ENQUEUE_ACTION, general=True)
@@ -117,6 +138,7 @@ async def generate_targeted(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    _require_theme(request.theme)
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
 
@@ -132,6 +154,7 @@ async def generate_targeted(
             status_code=status.HTTP_404_NOT_FOUND, detail="Job posting not found"
         )
     await _require_model(db, user_id)
+    documents = await _chosen(db, user_id, request.document_ids)
 
     resume = await resume_service.create_targeted_resume(
         db=db,
@@ -140,6 +163,7 @@ async def generate_targeted(
         job_posting_id=request.job_posting_id,
         theme=request.theme,
         page_target=request.page_target,
+        documents=documents,
     )
 
     await enqueue_job(req.app, db, resume, "generate_resume_job", ENQUEUE_ACTION, general=False)

@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -51,6 +52,7 @@ async def newest_general_resume(db: AsyncSession, user_id: uuid.UUID) -> Resume 
         )
         .order_by(Resume.generated_at.desc().nulls_last(), Resume.created_at.desc(), Resume.id)
         .limit(1)
+        .options(defer(Resume.source))
         # The publisher asks again after it has written, to see what changed meanwhile.
         .execution_options(populate_existing=True)
     )
@@ -133,8 +135,9 @@ async def create_general_resume(
     profile_id: uuid.UUID,
     theme: str,
     page_target: int,
+    documents: list[dict] | None = None,
 ) -> Resume:
-    """Create a general resume record for generation."""
+    """Create a general resume record for generation. `documents`: the choice, or None for the whole profile."""
     resume = Resume(
         user_id=user_id,
         profile_id=profile_id,
@@ -143,6 +146,7 @@ async def create_general_resume(
         page_target=page_target,
         status="queued",
         stale=False,
+        documents=documents,
     )
     db.add(resume)
     await db.commit()
@@ -157,8 +161,9 @@ async def create_targeted_resume(
     job_posting_id: uuid.UUID,
     theme: str,
     page_target: int,
+    documents: list[dict] | None = None,
 ) -> Resume:
-    """Create a targeted resume record for generation."""
+    """Create a targeted resume record for generation. `documents`: the choice, or None for the whole profile."""
     resume = Resume(
         user_id=user_id,
         profile_id=profile_id,
@@ -167,6 +172,7 @@ async def create_targeted_resume(
         page_target=page_target,
         status="queued",
         stale=False,
+        documents=documents,
     )
     db.add(resume)
     await db.commit()
@@ -180,6 +186,7 @@ async def get_resume(
     result = await db.execute(
         select(Resume)
         .where(Resume.id == resume_id, Resume.user_id == user_id)
+        .options(defer(Resume.source))
         # After a rollback or another request's write the object may be old.
         .execution_options(populate_existing=True)
     )
@@ -193,6 +200,7 @@ async def list_resumes(
         select(Resume)
         .where(Resume.user_id == user_id)
         .order_by(Resume.created_at.desc())
+        .options(defer(Resume.source))
     )
     return list(result.scalars().all())
 

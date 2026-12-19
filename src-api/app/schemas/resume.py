@@ -7,12 +7,26 @@ from pydantic import BaseModel, Field
 class GeneralResumeRequest(BaseModel):
     theme: str
     page_target: int = Field(default=2, ge=1, le=4)
+    # Ids of the documents to make it from; missing or null: the whole profile. Anything is
+    # taken here: `document_scope.choose` answers a wrong choice with one sentence.
+    document_ids: Any = None
 
 
 class TargetedResumeRequest(BaseModel):
     job_posting_id: uuid.UUID
     theme: str
     page_target: int = Field(default=1, ge=1, le=4)
+    document_ids: Any = None
+
+
+class DocumentRef(BaseModel):
+    id: str
+    name: str
+
+
+class LeftOut(BaseModel):
+    section: str
+    label: str
 
 
 class ResumeResponse(BaseModel):
@@ -34,6 +48,12 @@ class ResumeResponse(BaseModel):
     job_posting_title: str | None
     generated_at: str | None
     created_at: str
+    # The documents it is made from; null: the whole profile.
+    documents: list[DocumentRef] | None = None
+    # What the profile has that those documents do not support; null when not worked out.
+    left_out: list[LeftOut] | None = None
+    # "reading" while the documents are read, before the resume itself is written.
+    step: Literal["reading"] | None = None
 
 
 class ResumeContentResponse(BaseModel):

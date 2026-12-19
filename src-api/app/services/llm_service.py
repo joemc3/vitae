@@ -321,14 +321,29 @@ async def get_api_key_for_provider(db: AsyncSession, user_id: uuid.UUID, provide
     return decrypt(key_record.encrypted_key, key_record.nonce)
 
 
+def output_limit(model: str) -> int | None:
+    """The most output tokens LiteLLM's table gives the model; None when the table does not know it."""
+    try:
+        limit = litellm.get_model_info(model).get("max_output_tokens")
+    except Exception:  # an unknown model raises, of more than one kind
+        return None
+    return limit if isinstance(limit, int) and limit > 0 else None
+
+
 async def complete(
     model: str,
     messages: list[dict],
     user_id: uuid.UUID,
     db: AsyncSession,
     timeout: int = 60,
+    max_tokens: int | None = None,
 ) -> str:
-    """Send a completion request via LiteLLM and return the response content."""
+    """Send a completion request via LiteLLM and return the response content.
+
+    `max_tokens` caps the answer: the lower of it and the model's own limit in LiteLLM's
+    table. For a model the table does not know no number is sent, and LiteLLM uses its own.
+    Without it the request is as it always was.
+    """
     provider = extract_provider(model)
     api_key = await get_api_key_for_provider(db, user_id, provider)
 
@@ -343,6 +358,11 @@ async def complete(
 
     if provider == "ollama":
         kwargs["api_base"] = settings.ollama_url
+
+    if max_tokens is not None:
+        known = output_limit(model)
+        if known is not None:
+            kwargs["max_tokens"] = min(max_tokens, known)
 
     try:
         response = await litellm.acompletion(**kwargs)

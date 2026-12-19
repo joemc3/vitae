@@ -1,12 +1,25 @@
 export interface GeneralResumeRequest {
   theme: string;
   page_target: number;
+  /** null: made from the whole profile. */
+  document_ids?: string[] | null;
 }
 
 export interface TargetedResumeRequest {
   job_posting_id: string;
   theme: string;
   page_target: number;
+  document_ids?: string[] | null;
+}
+
+export interface ChosenDocument {
+  id: string;
+  name: string;
+}
+
+export interface LeftOutEntry {
+  section: string;
+  label: string;
 }
 
 export interface ResumeResponse {
@@ -24,6 +37,12 @@ export interface ResumeResponse {
   newest_general: boolean;
   /** The PDF does not show the last saved text. Missing from an older API. */
   pdf_behind?: boolean;
+  /** The documents it is made from; null or missing: the whole profile. Missing from an older API. */
+  documents?: ChosenDocument[] | null;
+  /** Entries of the profile that the chosen documents do not support. Missing from an older API. */
+  left_out?: LeftOutEntry[] | null;
+  /** "reading" while the chosen documents are being read. Missing from an older API. */
+  step?: 'reading' | null;
   job_posting_id: string | null;
   job_posting_title: string | null;
   generated_at: string | null;
