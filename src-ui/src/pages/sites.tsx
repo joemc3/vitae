@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   useSitesPolling,
   useGeneratePortfolio,
@@ -132,8 +132,14 @@ function opens(site: SiteResponse): boolean {
 }
 
 function GenError({ text }: { text: string }) {
+  // The dialogs scroll: the sentence comes into view as a whole.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // In braces: newer browsers return a promise, which React would take for the clean-up.
+    ref.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [text]);
   return (
-    <Alert variant="destructive">
+    <Alert variant="destructive" ref={ref}>
       <AlertDescription>
         {text}{' '}
         {text.includes('username') && (
