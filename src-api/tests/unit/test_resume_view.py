@@ -52,8 +52,10 @@ def marks_of(html: str) -> list[tuple[str, str]]:
 
 
 def unmarked(html: str) -> str:
-    """The page without its marks: the opening tag and its own closing tag go, nothing else."""
-    return re.sub(r'<span data-edit="[^"]*"(?: data-with="[^"]*")?>(.*?)</span>', r"\1", html, flags=re.DOTALL)
+    """The page without its marks: the spans, the attributes and the places to add go, nothing else."""
+    html = re.sub(r'<span data-edit="[^"]*"(?: data-with="[^"]*")?>(.*?)</span>', r"\1", html, flags=re.DOTALL)
+    html = re.sub(r' data-(?:item|company)="[^"]*"', "", html)
+    return re.sub(r'\n    <div data-add="[^"]*"></div>', "", html)
 
 
 def without_the_views_additions(html: str) -> str:
@@ -161,8 +163,11 @@ def check_marks(content: dict, theme: str) -> list[tuple[str, str]]:
         value = walk(content, path)
         printed = unescape(text)
         if value is None or value == "":
-            assert (path.endswith("basics.name") and printed == "Name") or (
-                path.endswith(".end_date") and printed == "Present"
+            # Nothing is printed for an empty value but the two stand-ins a missing name and a missing end have.
+            assert (
+                printed == ""
+                or (path.endswith("basics.name") and value is None and printed == "Name")
+                or (path.endswith(".end_date") and printed == "Present")
             ), (path, printed)
         elif path.startswith("experience.") and path.endswith(".company") and isinstance(value, str):
             assert printed == value.strip(), path  # a company's heading is printed trimmed
@@ -448,3 +453,333 @@ def test_whatever_a_model_answers_can_be_rendered_after_it_is_brought_into_shape
         draft = content_rules.normalise("resume", answer)
         render_resume_view(draft, "plain")
         render_resume_html(draft, {}, "plain")
+
+
+# --- places in the view: empty texts, entries, companies, sections to add --------------------------
+
+BASICS_FIELDS = ("name", "title", "email", "phone", "location", "linkedin", "website")
+# Each section's texts and lists as the page prints them (the group is never printed).
+TEXTS = {
+    "experience": ("title", "company", "start_date", "end_date"),
+    "skills": ("category",),
+    "education": ("degree", "institution", "end_date"),
+    "certifications": ("name", "issuer", "date"),
+    "projects": ("name", "description"),
+    "publications": ("title", "venue", "date"),
+    "awards": ("title", "issuer", "date"),
+    "languages": ("language", "proficiency"),
+}
+LISTS = {"experience": "bullets", "skills": "items", "projects": "technologies"}
+
+
+def new_entry(section: str) -> dict:
+    """What the app adds: every text there and empty, every list one empty line."""
+    entry: dict = {name: "" for name in TEXTS[section]}
+    if section in LISTS:
+        entry[LISTS[section]] = [""]
+    return entry
+
+
+def paths_of(html: str) -> list[str]:
+    return [path for path, _ in marks_of(html)]
+
+
+def attrs(html: str, name: str) -> list[str]:
+    return re.findall(rf' data-{name}="([^"]*)"', html)
+
+
+def body_of(html: str) -> str:
+    return html[html.index("<body>") :]
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_a_text_that_is_there_and_empty_has_an_empty_place_and_a_missing_one_has_none(theme):
+    for field in BASICS_FIELDS:
+        there = render_resume_view({"basics": {"name": "Jordan Example", field: ""}}, theme)
+        missing = render_resume_view({"basics": {"name": "Jordan Example"}}, theme)
+        if field == "name":
+            there = render_resume_view({"basics": {"name": ""}}, theme)
+            assert paths_of(there).count("basics.name") == 1 and "Name" not in body_of(there)
+            continue
+        assert f'<span data-edit="basics.{field}"></span>' in there, field
+        assert f"basics.{field}" not in paths_of(missing), field
+    assert '<span data-edit="summary"></span>' in render_resume_view({"summary": ""}, theme)
+    assert "summary" not in paths_of(render_resume_view({}, theme))
+    for section, fields in TEXTS.items():
+        for field in fields:
+            others = {name: "x" for name in fields if name != field}
+            if section == "experience":
+                others["company"] = "Acme"  # a company's name is only printed alone when it is the one text
+            for value, wanted in (("", True), (None, False)):
+                entry = dict(others)
+                if value is not None:
+                    entry[field] = value
+                html = render_resume_view({section: [entry]}, theme)
+                path = f"{section}.0.{field}"
+                present = path in paths_of(html)
+                if wanted:
+                    assert present, (section, field)
+                    assert paths_of(html).count(path) == 1, (section, field)
+                    if (section, field) != ("experience", "end_date"):  # a start and an end "" is "Present", as before
+                        assert f'<span data-edit="{path}"></span>' in html, (section, field)
+                elif field not in (fields[0], "title", "company", "degree", "institution", "name") and not (
+                    section == "experience" and field.endswith("_date")
+                ):
+                    # A first text is always there to put the cursor in; the others print nothing
+                    # (a position's dates keep what they did: a start beside an end, "Present").
+                    assert not present, (section, field)
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+@pytest.mark.parametrize("section", list(TEXTS))
+def test_a_new_entry_has_exactly_one_place_for_each_field(theme, section):
+    for entries in ([new_entry(section)], [new_entry(section), new_entry(section)]):
+        html = render_resume_view({"basics": {"name": "Jordan Example"}, section: entries}, theme)
+        wanted = []
+        for index in range(len(entries)):
+            for field in TEXTS[section]:
+                wanted.append(f"{section}.{index}.{field}")
+            if section in LISTS:
+                wanted.append(f"{section}.{index}.{LISTS[section]}.0")
+        found = [p for p in paths_of(html) if p != "basics.name"]
+        assert sorted(found) == sorted(wanted), section
+        assert all(text == "" for path, text in marks_of(html) if path != "basics.name")
+        assert attrs(html, "item")[0] == section
+        assert attrs(html, "item")[1:] == [f"{section}.{i}" for i in range(len(entries))]
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_a_fallback_never_writes_one_fields_text_under_anothers_mark(theme):
+    cases = [
+        ("experience", "title", "company", {"title": "Engineer", "company": ""}),
+        ("experience", "title", "company", {"title": "", "company": "Acme"}),
+        ("experience", "title", "company", {"company": "Acme"}),
+        ("experience", "title", "company", {"title": "Engineer"}),
+        ("experience", "title", "company", {"title": "", "company": ""}),
+        ("education", "degree", "institution", {"degree": "BSc", "institution": ""}),
+        ("education", "degree", "institution", {"degree": "", "institution": "Lakeside"}),
+        ("education", "degree", "institution", {"institution": "Lakeside"}),
+        ("education", "degree", "institution", {"degree": "", "institution": ""}),
+    ]
+    for section, first, second, entry in cases:
+        html = render_resume_view({section: [entry]}, theme)
+        shown = dict(marks_of(html))
+        for field in (first, second):
+            path = f"{section}.0.{field}"
+            if path in shown:
+                assert shown[path] == entry.get(field, ""), (entry, field)
+        for field in (first, second):
+            assert paths_of(html).count(f"{section}.0.{field}") <= 1
+        if first in entry and second in entry:
+            assert f"{section}.0.{first}" in shown and f"{section}.0.{second}" in shown
+            assert " — " in html
+        else:
+            assert " — " not in body_of(html).split("Experience" if section == "experience" else "Education")[1]
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_dates_both_there_and_empty_are_two_empty_places_not_present(theme):
+    html = render_resume_view({"experience": [{"title": "T", "start_date": "", "end_date": ""}]}, theme)
+    assert '<span class="entry-date"><span data-edit="experience.0.start_date"></span> – <span data-edit="experience.0.end_date"></span></span>' in html
+    assert "Present" not in html
+    # As before: a start and no end is "Present"; one there and empty beside a missing one is one empty place.
+    html = render_resume_view({"experience": [{"title": "T", "start_date": "2019"}]}, theme)
+    assert '<span data-edit="experience.0.start_date">2019</span> – <span data-edit="experience.0.end_date">Present</span>' in html
+    html = render_resume_view({"experience": [{"title": "T", "start_date": ""}]}, theme)
+    assert '<span class="entry-date"><span data-edit="experience.0.start_date"></span></span>' in html
+    html = render_resume_view({"experience": [{"title": "T", "end_date": ""}]}, theme)
+    assert '<span class="entry-date"><span data-edit="experience.0.end_date"></span></span>' in html
+    html = render_resume_view({"experience": [{"title": "T"}]}, theme)
+    assert "entry-date" not in html.split("<body>")[1]
+
+
+def test_the_same_dates_print_no_dates_in_the_pdf():
+    draft = {"experience": [{"title": "T", "start_date": "", "end_date": ""}]}
+    assert "entry-date" not in body_of(render_resume_html(draft, {}, "plain"))
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_a_section_with_nothing_in_it_has_a_place_to_add_and_basics_none(theme):
+    html = render_resume_view({"basics": {"name": "Jordan Example"}}, theme)
+    assert attrs(html, "add") == [s for s in ("summary", *SECTIONS)]
+    assert attrs(html, "item") == []
+    for empty in ({"awards": []}, {"awards": None}):
+        html = render_resume_view({"basics": {"name": "Jordan Example"}, **empty}, theme)
+        assert "awards" in attrs(html, "add")
+    # In its place: between the sections around it.
+    html = render_resume_view({"experience": [new_entry("experience")], "languages": [new_entry("languages")]}, theme)
+    order = re.findall(r'data-(?:add|item)="([a-z]+)"(?= |>)', html)
+    sections = [x for x in order if x in ("summary", *SECTIONS)]
+    assert sections == ["summary", "experience", "skills", "education", "certifications", "projects", "publications", "awards", "languages"]
+    assert "basics" not in attrs(html, "add")
+    # One entry with only empty texts is printed, not offered.
+    html = render_resume_view({"awards": [{}]}, theme)
+    assert "awards" not in attrs(html, "add") and 'data-item="awards.0"' in html
+    # An empty summary is there; a missing one is offered.
+    html = render_resume_view({"summary": ""}, theme)
+    assert "summary" not in attrs(html, "add") and 'data-item="summary"' in html
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_the_new_attributes_and_places_never_appear_without_marks(theme):
+    for content in (FULL, GROUPED, {"basics": {"name": "A"}}, {"awards": [new_entry("awards")], "experience": [new_entry("experience")]}):
+        html = render_resume_html(content, content.get("basics", {}), theme)
+        for word in ("data-item", "data-add", "data-company", "data-edit", "data-with"):
+            assert word not in html
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_data_company_lists_each_companys_positions_ascending_and_every_entry_once(theme):
+    content = {
+        "basics": {"name": "Jordan Example"},
+        "experience": [
+            {"company": "Acme", "title": "A1", "start_date": "2010", "end_date": "2011"},
+            {"company": "Beta", "title": "B1", "start_date": "2012", "end_date": "2013"},
+            None,
+            {"company": "Acme", "title": "A2", "start_date": "2014", "end_date": "2015"},
+            {"company": "Beta", "title": "B2", "start_date": "2016"},
+            "not an entry",
+            {"company": "Acme", "title": "A3", "start_date": "2018"},
+            {"company": "Solo", "title": "S"},
+        ],
+    }
+    html = render_resume_view(content, theme)
+    companies = attrs(html, "company")
+    assert sorted(companies) == ["0 3 6", "1 4", "7"]
+    flat = [int(i) for group in companies for i in group.split()]
+    assert sorted(flat) == [0, 1, 3, 4, 6, 7]
+    for group in companies:  # ascending inside
+        numbers = [int(i) for i in group.split()]
+        assert numbers == sorted(numbers)
+    # In the order shown: Acme, Beta, then Solo, as their first positions stand in the list.
+    assert companies == ["0 3 6", "1 4", "7"]
+    # The employer element carries it for several positions, the entry for one.
+    assert re.search(r'<div class="employer" data-company="0 3 6">', html)
+    assert re.search(r'<div class="entry" data-item="experience.7" data-company="7">', html)
+    assert attrs(html, "item").count("experience.0") == 1
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_new_positions_get_a_place_for_each_field_alone_and_beside_others(theme):
+    fresh = {"company": "", "title": "", "start_date": "", "end_date": "", "bullets": [""]}
+    # Alone, and several that are not grouped: each stands alone.
+    html = render_resume_view({"experience": [fresh, dict(fresh)]}, theme)
+    assert attrs(html, "company") == ["0", "1"]
+    for i in (0, 1):
+        for field in ("company", "title", "start_date", "end_date", "bullets.0"):
+            assert paths_of(html).count(f"experience.{i}.{field}") == 1, (i, field)
+    # At a company by its group.
+    others = [{"company": "Acme", "title": "Lead", "start_date": "2019", "employer_group": "g"}]
+    html = render_resume_view({"experience": [*others, {**fresh, "employer_group": "g"}]}, theme)
+    assert attrs(html, "company") == ["0 1"]
+    for field in ("title", "start_date", "end_date", "bullets.0"):
+        assert paths_of(html).count(f"experience.1.{field}") == 1, field
+    assert paths_of(html).count("experience.1.company") == 1  # its own place: it was emptied under a name
+    assert paths_of(html).count("experience.0.company") == 1  # the heading
+    # At a company by its name.
+    html = render_resume_view({"experience": [{"company": "Acme", "title": "Lead", "start_date": "2019"}, {**fresh, "company": "Acme"}]}, theme)
+    assert attrs(html, "company") == ["0 1"]
+    for field in ("title", "start_date", "end_date", "bullets.0"):
+        assert paths_of(html).count(f"experience.1.{field}") == 1, field
+    # Its company is the heading's name: typing in the heading writes it too, so it has no mark of its own.
+    assert paths_of(html).count("experience.0.company") == 1 and "experience.1.company" not in paths_of(html)
+    assert 'data-with="experience.1.company"' in html
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_a_heading_nobody_names_is_an_empty_place_for_the_first_emptied_position(theme):
+    one = {"company": "", "title": "", "employer_group": "g", "start_date": "2019"}
+    two = {"company": "", "title": "", "employer_group": "g", "start_date": "2015", "end_date": "2018"}
+    three = {"title": "Third", "employer_group": "g", "start_date": "2010", "end_date": "2012"}  # no company at all
+    html = render_resume_view({"experience": [two, three, one]}, theme)
+    # In the order shown: one (current), two, three. The heading is for `one`, which is index 2, and shares index 0.
+    assert '<div class="employer-name"><span data-edit="experience.2.company" data-with="experience.0.company"></span></div>' in html
+    # No second mark for those under it, and none at all for the one with no company.
+    assert paths_of(html).count("experience.2.company") == 1
+    assert "experience.0.company" not in paths_of(html)  # only through the heading's data-with
+    assert "experience.1.company" not in paths_of(html)
+    # A heading that has a name: the emptied one gets its own place.
+    named = {"company": "Acme", "title": "Head", "employer_group": "g", "start_date": "2020"}
+    html = render_resume_view({"experience": [named, one, three]}, theme)
+    assert '<div class="employer-name"><span data-edit="experience.0.company">Acme</span></div>' in html
+    assert paths_of(html).count("experience.1.company") == 1
+    assert "experience.2.company" not in paths_of(html)
+    # Without marks the nameless heading prints nothing.
+    plain = render_resume_html({"experience": [two, three, one]}, {}, theme)
+    assert "employer-name" not in body_of(plain)
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_every_line_has_its_mark_also_when_it_is_the_only_one_and_empty(theme):
+    draft = {
+        "experience": [{"title": "T", "bullets": [""]}],
+        "skills": [{"category": "C", "items": [""]}],
+        "projects": [{"name": "P", "technologies": [""]}],
+    }
+    html = render_resume_view(draft, theme)
+    for path in ("experience.0.bullets.0", "skills.0.items.0", "projects.0.technologies.0"):
+        assert f'<span data-edit="{path}"></span>' in html, path
+    two = {"experience": [{"title": "T", "bullets": ["", ""]}], "skills": [{"items": ["", ""]}], "projects": [{"name": "P", "technologies": ["", ""]}]}
+    paths = paths_of(render_resume_view(two, theme))
+    for path in ("experience.0.bullets.1", "skills.0.items.1", "projects.0.technologies.1"):
+        assert path in paths
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_markup_in_a_neighbour_of_an_empty_field_stays_escaped(theme):
+    payload = '<img src=x onerror="alert(1)"><b>'
+    draft = {
+        "basics": {"name": payload, "title": ""},
+        "experience": [{"title": payload, "company": "", "start_date": payload, "end_date": ""}],
+        "education": [{"degree": "", "institution": payload}],
+        "awards": [{"title": "", "issuer": payload, "date": ""}],
+    }
+    html = render_resume_view(draft, theme)
+    assert "<img" not in html and "<b>" not in html
+    assert html.count("&lt;img") >= 4
+    check_marks(draft, theme)
+
+
+EMPTY_DRAFTS = {
+    "empty": {
+        "basics": {"name": "", "title": "", "email": "", "phone": "", "location": "", "linkedin": "", "website": ""},
+        "summary": "",
+        "experience": [
+            {"company": "", "title": "", "start_date": "", "end_date": "", "bullets": [""]},
+            {"company": "Acme", "title": "", "start_date": "", "end_date": "", "bullets": [""], "employer_group": "g"},
+            {"company": "", "title": "", "start_date": "", "end_date": "", "bullets": [""], "employer_group": "g"},
+        ],
+        "skills": [{"category": "", "items": [""]}],
+        "education": [{"institution": "", "degree": "", "end_date": ""}],
+        "certifications": [{"name": "", "issuer": "", "date": ""}],
+        "projects": [{"name": "", "description": "", "technologies": [""]}],
+        "publications": [{"title": "", "venue": "", "date": ""}],
+        "awards": [{"title": "", "issuer": "", "date": ""}],
+        "languages": [{"language": "", "proficiency": ""}],
+    },
+    "sparse": {
+        "basics": {"name": "Jordan Example"},
+        "experience": [{"company": "Acme"}, {"title": "T", "start_date": "2019"}, {}],
+        "education": [{}, {"institution": "U"}],
+        "awards": [{}],
+    },
+    "mixed": {
+        "basics": {"name": "Jordan Example", "title": ""},
+        "summary": "",
+        "experience": [
+            {"company": "Acme", "title": "", "start_date": "2019", "end_date": ""},
+            {"company": "Acme", "title": "Two", "start_date": "", "end_date": "2018"},
+        ],
+        "education": [{"institution": "U", "degree": ""}],
+    },
+}
+
+
+@pytest.mark.parametrize("theme", ["plain", "coral", "onyx"])
+@pytest.mark.parametrize("name", list(EMPTY_DRAFTS))
+def test_a_content_full_of_empty_texts_prints_without_marks_exactly_what_it_did_before(name, theme):
+    # The expectations were written down from the code before the places were added.
+    recorded = json.loads((RECORDED / "empty_drafts.json").read_text())[f"{name}-{theme}"]
+    content = EMPTY_DRAFTS[name]
+    html = render_resume_html(content, content["basics"], theme)
+    assert body_of(html) == recorded

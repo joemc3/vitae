@@ -14,6 +14,7 @@ vi.mock('@/services/api', () => ({
   getResume: vi.fn(),
   getResumes: vi.fn(),
   getResumeContent: vi.fn(),
+  getResumeVersions: vi.fn(async () => []),
   viewResume: vi.fn(),
   downloadResume: vi.fn(),
   deleteResume: vi.fn(),

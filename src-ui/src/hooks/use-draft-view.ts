@@ -28,7 +28,13 @@ export function useDraftView(
   /** Changes whenever the draft does. */
   version: unknown,
   /** Whether the page shown is not the draft's (nothing can be typed into it). */
-  isLocked: () => boolean
+  isLocked: () => boolean,
+  /**
+   * While `active`, typing goes to the draft and not to the page. A view is taken then when its
+   * structure is the draft's (`fits`), even if texts differ by now: it is owed, and asked for
+   * again at the next leave. Any other is asked for again at once. `taken` follows the view.
+   */
+  hold?: { active: () => boolean; fits: (asked: unknown, now: unknown) => boolean; taken: () => void }
 ) {
   const [view, setView] = useState<DraftView | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -45,6 +51,8 @@ export function useDraftView(
   currentRef.current = current;
   const lockedRef = useRef(isLocked);
   lockedRef.current = isLocked;
+  const holdRef = useRef(hold);
+  holdRef.current = hold;
 
   const ask = useCallback((content?: unknown) => {
     const asked = content !== undefined ? content : currentRef.current();
@@ -57,6 +65,16 @@ export function useDraftView(
         if (!alive.current || n !== seq.current) return;
         const now = currentRef.current();
         const isDraft = same(asked, now);
+        const h = holdRef.current;
+        if (h?.active()) {
+          if (isDraft || h.fits(asked, now)) {
+            owed.current = !isDraft;
+            setView({ html: res.html, content: asked });
+            setError(null);
+            h.taken();
+          } else ask();
+          return;
+        }
         const c = cursor.current;
         const blocked =
           !!c && !lockedRef.current() && ((getText(now, c.path) ?? '') !== c.original || !has(res.html, c.path));

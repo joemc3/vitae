@@ -13,6 +13,7 @@ vi.mock('@/services/api', () => ({
   getResume: vi.fn(),
   getResumes: vi.fn(),
   getResumeContent: vi.fn(),
+  getResumeVersions: vi.fn(async () => []),
   viewResume: vi.fn(),
   saveResumeContent: vi.fn(),
   renderResume: vi.fn(),

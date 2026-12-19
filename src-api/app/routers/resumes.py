@@ -17,8 +17,11 @@ from app.models.user import User
 from app.schemas.resume import (
     GeneralResumeRequest,
     ResumeContentResponse,
+    ResumePutBackRequest,
     ResumeResponse,
     ResumeSaveRequest,
+    ResumeVersionItem,
+    ResumeVersionResponse,
     ResumeViewRequest,
     ResumeViewResponse,
     TargetedResumeRequest,
@@ -35,6 +38,7 @@ ENQUEUE_ACTION = "Delete it and make it again"
 CHANGED_ELSEWHERE = "This resume was changed somewhere else since you opened it. Your changes were not saved."
 # A new PDF that nobody has reported on this long after it was asked for is not coming
 # (the worker was killed, or the queue was emptied); the page offers to ask again.
+NOT_PUT_BACK_ELSEWHERE = "This resume was changed somewhere else since you opened it. Nothing was put back."
 RENDER_LOST_AFTER = timedelta(minutes=10)
 RENDER_LOST = "The new PDF was not made. Press Make the PDF again."
 
@@ -304,6 +308,74 @@ async def save_resume_content(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=resume_service.STILL_BEING_MADE)
     if outcome == output_content.CONFLICT:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CHANGED_ELSEWHERE)
+    resume = await resume_service.get_resume(db, resume_id, user_id)
+    if resume is None:  # deleted this moment
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
+    if resume.pdf_revision < resume.revision:
+        await enqueue_render(req.app, db, resume)
+        resume = await resume_service.get_resume(db, resume_id, user_id) or resume
+    return await _content_answer(db, resume)
+
+
+@router.get("/{resume_id}/versions", response_model=list[ResumeVersionItem])
+async def list_resume_versions(
+    resume_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """The earlier texts kept before a save or a put back replaced them, newest first, at most 20."""
+    user_id = uuid.UUID(current_user["id"])
+    await _openable_resume(db, resume_id, user_id)
+    return [
+        ResumeVersionItem(id=str(v.id), reason=v.reason, created_at=v.created_at.isoformat())
+        for v in await output_content.list_versions(db, resume_id, user_id)
+    ]
+
+
+@router.get("/{resume_id}/versions/{version_id}", response_model=ResumeVersionResponse)
+async def get_resume_version(
+    resume_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """One earlier text, brought into shape. Reads only."""
+    user_id = uuid.UUID(current_user["id"])
+    await _openable_resume(db, resume_id, user_id)
+    version = await output_content.get_version(db, resume_id, user_id, version_id)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    return ResumeVersionResponse(
+        id=str(version.id),
+        reason=version.reason,
+        created_at=version.created_at.isoformat(),
+        content=content_rules.normalise("resume", version.content),
+    )
+
+
+@router.post("/{resume_id}/versions/{version_id}/put-back", response_model=ResumeContentResponse)
+async def put_back_resume_version(
+    resume_id: uuid.UUID,
+    version_id: uuid.UUID,
+    request: ResumePutBackRequest,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Make an earlier text the resume's text (the present one is kept first), then ask for the new PDF.
+
+    The text it already is is a success that stores nothing; another revision than the stored one
+    is a 409.
+    """
+    user_id = uuid.UUID(current_user["id"])
+    _, outcome = await output_content.put_back_version(db, resume_id, user_id, version_id, request.revision)
+    if outcome in (output_content.NOT_FOUND, output_content.REFUSED):
+        await _openable_resume(db, resume_id, user_id)  # raises the answer for it
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=resume_service.STILL_BEING_MADE)
+    if outcome == output_content.NO_VERSION:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    if outcome == output_content.CONFLICT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PUT_BACK_ELSEWHERE)
     resume = await resume_service.get_resume(db, resume_id, user_id)
     if resume is None:  # deleted this moment
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")

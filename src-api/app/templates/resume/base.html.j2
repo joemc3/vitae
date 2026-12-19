@@ -12,41 +12,41 @@
 <body>
     {% block header %}
     <div class="header">
-        <div class="name">{{ edit(basics.name or "Name", "basics", "name") }}</div>
-        {% if basics.title %}<div class="title">{{ edit(basics.title, "basics", "title") }}</div>{% endif %}
+        <div class="name">{% if has(basics.name) %}{{ edit(basics.name, "basics", "name") }}{% else %}{{ edit("Name", "basics", "name") }}{% endif %}</div>
+        {% if has(basics.title) %}<div class="title">{{ edit(basics.title, "basics", "title") }}</div>{% endif %}
         <div class="contact">
-            {% if basics.email %}<span>{{ edit(basics.email, "basics", "email") }}</span>{% endif %}
-            {% if basics.phone %}<span>{{ edit(basics.phone, "basics", "phone") }}</span>{% endif %}
-            {% if basics.location %}<span>{{ edit(basics.location, "basics", "location") }}</span>{% endif %}
-            {% if basics.linkedin %}<span>{{ edit(basics.linkedin, "basics", "linkedin") }}</span>{% endif %}
-            {% if basics.website %}<span>{{ edit(basics.website, "basics", "website") }}</span>{% endif %}
+            {% if has(basics.email) %}<span>{{ edit(basics.email, "basics", "email") }}</span>{% endif %}
+            {% if has(basics.phone) %}<span>{{ edit(basics.phone, "basics", "phone") }}</span>{% endif %}
+            {% if has(basics.location) %}<span>{{ edit(basics.location, "basics", "location") }}</span>{% endif %}
+            {% if has(basics.linkedin) %}<span>{{ edit(basics.linkedin, "basics", "linkedin") }}</span>{% endif %}
+            {% if has(basics.website) %}<span>{{ edit(basics.website, "basics", "website") }}</span>{% endif %}
         </div>
     </div>
     {% endblock %}
 
     {% block divider %}{% endblock %}
 
-    {% if content.summary %}
+    {% if has(content.summary) %}
     {% block summary %}
-    <div class="section">
+    <div class="section"{{ item("summary") }}>
         <div class="section-title">Summary</div>
         <p style="font-size: 9pt;">{{ edit(content.summary, "summary") }}</p>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("summary") }}{% endif %}
 
     {% if content.experience %}
     {% block experience %}
-    <div class="section">
+    <div class="section"{{ item("experience") }}>
         <div class="section-title">Experience</div>
-        {% for group in experience_groups %}{% if group.positions | length == 1 %}{% set exp = group.positions[0] %}
-        <div class="entry">
+        {% for group in experience_groups %}{% if group.positions | length == 1 %}{% set exp = group.positions[0] %}{% set has_title = has(exp.title) %}
+        <div class="entry"{{ item("experience", exp.index) }}{{ company(group.indexes) }}>
             <div class="entry-header">
                 <div>
-                    <span class="entry-title">{{ edit(exp.title or exp.company or "", "experience", exp.index, "title" if exp.title else "company") }}</span>
-                    {% if exp.company and exp.title %}<span class="entry-subtitle"> — {{ edit(exp.company, "experience", exp.index, "company") }}</span>{% endif %}
+                    <span class="entry-title">{{ edit(exp.title if has_title else (exp.company or ""), "experience", exp.index, "title" if has_title else "company") }}</span>
+                    {% if has_title and has(exp.company) %}<span class="entry-subtitle"> — {{ edit(exp.company, "experience", exp.index, "company") }}</span>{% endif %}
                 </div>
-                {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ edit(exp.start_date or "", "experience", exp.index, "start_date") }}{% if exp.start_date %} – {% endif %}{{ edit(exp.end_date or "Present", "experience", exp.index, "end_date") }}</span>{% endif %}
+                {% if has(exp.start_date) or has(exp.end_date) %}<span class="entry-date">{{ dates(exp, "experience", exp.index) }}</span>{% endif %}
             </div>
             {% if exp.bullets %}
             <ul class="entry-bullets">
@@ -57,16 +57,16 @@
             {% endif %}
         </div>
         {% else %}
-        <div class="employer">
-            {% if group.company %}<div class="employer-name">{{ edit(group.company, "experience", group.company_index, "company", shared=group.shares) }}</div>{% endif %}
+        <div class="employer"{{ company(group.indexes) }}>
+            {% if group.company %}<div class="employer-name">{{ edit(group.company, "experience", group.company_index, "company", shared=group.shares) }}</div>{% elif group.empty_heading is not none %}<div class="employer-name">{{ edit("", "experience", group.empty_heading, "company", shared=group.empty_shares) }}</div>{% endif %}
             {% for exp in group.positions %}
-            <div class="position">
+            <div class="position"{{ item("experience", exp.index) }}>
                 <div class="entry-header">
                     <div>
-                        {% if exp.title %}<span class="entry-title">{{ edit(exp.title, "experience", exp.index, "title") }}</span>{% endif %}
-                        {% if exp.show_company and exp.company %}<span class="entry-subtitle">{% if exp.title %} — {% endif %}{{ edit(exp.company, "experience", exp.index, "company") }}</span>{% endif %}
+                        {% if has(exp.title) %}<span class="entry-title">{{ edit(exp.title, "experience", exp.index, "title") }}</span>{% endif %}
+                        {% if (exp.show_company and exp.company) or exp.empty_company %}<span class="entry-subtitle">{% if has(exp.title) %} — {% endif %}{{ edit(exp.company, "experience", exp.index, "company") }}</span>{% endif %}
                     </div>
-                    {% if exp.start_date or exp.end_date %}<span class="entry-date">{{ edit(exp.start_date or "", "experience", exp.index, "start_date") }}{% if exp.start_date %} – {% endif %}{{ edit(exp.end_date or "Present", "experience", exp.index, "end_date") }}</span>{% endif %}
+                    {% if has(exp.start_date) or has(exp.end_date) %}<span class="entry-date">{{ dates(exp, "experience", exp.index) }}</span>{% endif %}
                 </div>
                 {% if exp.bullets %}
                 <ul class="entry-bullets">
@@ -81,123 +81,123 @@
         {% endif %}{% endfor %}
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("experience") }}{% endif %}
 
     {% if content.skills %}
     {% block skills %}
-    <div class="section">
+    <div class="section"{{ item("skills") }}>
         <div class="section-title">Skills</div>
         <div class="skills-grid">
             {% for cat in content.skills %}{% set cat_index = loop.index0 %}
-            <div class="skill-category">
-                {% if cat.category %}<span class="label">{{ edit(cat.category, "skills", cat_index, "category") }}:</span>{% endif %}
+            <div class="skill-category"{{ item("skills", cat_index) }}>
+                {% if has(cat.category) %}<span class="label">{{ edit(cat.category, "skills", cat_index, "category") }}:</span>{% endif %}
                 {% for item in ((cat.get('items') if cat is mapping) or []) %}{{ edit(item, "skills", cat_index, "items", loop.index0) }}{% if not loop.last %}, {% endif %}{% endfor %}
             </div>
             {% endfor %}
         </div>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("skills") }}{% endif %}
 
     {% if content.education %}
     {% block education %}
-    <div class="section">
+    <div class="section"{{ item("education") }}>
         <div class="section-title">Education</div>
-        {% for edu in content.education %}{% set i = loop.index0 %}
-        <div class="entry">
+        {% for edu in content.education %}{% set i = loop.index0 %}{% set has_degree = has(edu.degree) %}
+        <div class="entry"{{ item("education", i) }}>
             <div class="entry-header">
                 <div>
-                    <span class="entry-title">{{ edit(edu.degree or edu.institution or "", "education", i, "degree" if edu.degree else "institution") }}</span>
-                    {% if edu.institution and edu.degree %}<span class="entry-subtitle"> — {{ edit(edu.institution, "education", i, "institution") }}</span>{% endif %}
+                    <span class="entry-title">{{ edit(edu.degree if has_degree else (edu.institution or ""), "education", i, "degree" if has_degree else "institution") }}</span>
+                    {% if has_degree and has(edu.institution) %}<span class="entry-subtitle"> — {{ edit(edu.institution, "education", i, "institution") }}</span>{% endif %}
                 </div>
-                {% if edu.end_date %}<span class="entry-date">{{ edit(edu.end_date, "education", i, "end_date") }}</span>{% endif %}
+                {% if has(edu.end_date) %}<span class="entry-date">{{ edit(edu.end_date, "education", i, "end_date") }}</span>{% endif %}
             </div>
         </div>
         {% endfor %}
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("education") }}{% endif %}
 
     {% if content.certifications %}
     {% block certifications %}
-    <div class="section">
+    <div class="section"{{ item("certifications") }}>
         <div class="section-title">Certifications</div>
         <div class="compact-list">
             {% for cert in content.certifications %}{% set i = loop.index0 %}
-            <div class="item">
+            <div class="item"{{ item("certifications", i) }}>
                 <span class="item-title">{{ edit(cert.name or "", "certifications", i, "name") }}</span>
-                {% if cert.issuer %}<span class="item-detail"> — {{ edit(cert.issuer, "certifications", i, "issuer") }}</span>{% endif %}
-                {% if cert.date %}<span class="entry-date"> ({{ edit(cert.date, "certifications", i, "date") }})</span>{% endif %}
+                {% if has(cert.issuer) %}<span class="item-detail"> — {{ edit(cert.issuer, "certifications", i, "issuer") }}</span>{% endif %}
+                {% if has(cert.date) %}<span class="entry-date"> ({{ edit(cert.date, "certifications", i, "date") }})</span>{% endif %}
             </div>
             {% endfor %}
         </div>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("certifications") }}{% endif %}
 
     {% if content.projects %}
     {% block projects %}
-    <div class="section">
+    <div class="section"{{ item("projects") }}>
         <div class="section-title">Projects</div>
         {% for proj in content.projects %}{% set i = loop.index0 %}
-        <div class="entry">
+        <div class="entry"{{ item("projects", i) }}>
             <span class="entry-title">{{ edit(proj.name or "", "projects", i, "name") }}</span>
-            {% if proj.description %}<p style="font-size: 9pt; margin-top: 1pt;">{{ edit(proj.description, "projects", i, "description") }}</p>{% endif %}
+            {% if has(proj.description) %}<p style="font-size: 9pt; margin-top: 1pt;">{{ edit(proj.description, "projects", i, "description") }}</p>{% endif %}
             {% if proj.technologies %}<p style="font-size: 8pt; color: var(--color-subtitle, #555); margin-top: 1pt;">{% for tech in proj.technologies %}{{ edit(tech, "projects", i, "technologies", loop.index0) }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
         </div>
         {% endfor %}
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("projects") }}{% endif %}
 
     {% if content.publications %}
     {% block publications %}
-    <div class="section">
+    <div class="section"{{ item("publications") }}>
         <div class="section-title">Publications</div>
         <div class="compact-list">
             {% for pub in content.publications %}{% set i = loop.index0 %}
-            <div class="item">
+            <div class="item"{{ item("publications", i) }}>
                 <span class="item-title">{{ edit(pub.title or "", "publications", i, "title") }}</span>
-                {% if pub.venue %}<span class="item-detail"> — {{ edit(pub.venue, "publications", i, "venue") }}</span>{% endif %}
-                {% if pub.date %}<span class="entry-date"> ({{ edit(pub.date, "publications", i, "date") }})</span>{% endif %}
+                {% if has(pub.venue) %}<span class="item-detail"> — {{ edit(pub.venue, "publications", i, "venue") }}</span>{% endif %}
+                {% if has(pub.date) %}<span class="entry-date"> ({{ edit(pub.date, "publications", i, "date") }})</span>{% endif %}
             </div>
             {% endfor %}
         </div>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("publications") }}{% endif %}
 
     {% if content.awards %}
     {% block awards %}
-    <div class="section">
+    <div class="section"{{ item("awards") }}>
         <div class="section-title">Awards</div>
         <div class="compact-list">
             {% for award in content.awards %}{% set i = loop.index0 %}
-            <div class="item">
+            <div class="item"{{ item("awards", i) }}>
                 <span class="item-title">{{ edit(award.title or "", "awards", i, "title") }}</span>
-                {% if award.issuer %}<span class="item-detail"> — {{ edit(award.issuer, "awards", i, "issuer") }}</span>{% endif %}
-                {% if award.date %}<span class="entry-date"> ({{ edit(award.date, "awards", i, "date") }})</span>{% endif %}
+                {% if has(award.issuer) %}<span class="item-detail"> — {{ edit(award.issuer, "awards", i, "issuer") }}</span>{% endif %}
+                {% if has(award.date) %}<span class="entry-date"> ({{ edit(award.date, "awards", i, "date") }})</span>{% endif %}
             </div>
             {% endfor %}
         </div>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("awards") }}{% endif %}
 
     {% if content.languages %}
     {% block languages %}
-    <div class="section">
+    <div class="section"{{ item("languages") }}>
         <div class="section-title">Languages</div>
         <div class="compact-list">
             {% for lang in content.languages %}{% set i = loop.index0 %}
-            <div class="item">
+            <div class="item"{{ item("languages", i) }}>
                 <span class="item-title">{{ edit(lang.language or "", "languages", i, "language") }}</span>
-                {% if lang.proficiency %}<span class="item-detail"> — {{ edit(lang.proficiency, "languages", i, "proficiency") }}</span>{% endif %}
+                {% if has(lang.proficiency) %}<span class="item-detail"> — {{ edit(lang.proficiency, "languages", i, "proficiency") }}</span>{% endif %}
             </div>
             {% endfor %}
         </div>
     </div>
     {% endblock %}
-    {% endif %}
+    {% else %}{{ add("languages") }}{% endif %}
 </body>
 </html>

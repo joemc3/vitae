@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import * as api from '@/services/api';
 import { useDrafts } from '@/contexts/drafts-context';
 import { useDraftView } from '@/hooks/use-draft-view';
 import {
-  endStep, hasUnsaved, isDirty, labelOf, pathOfLoc, redo, sameContent, sameStructure, setText, startDraft, undo,
-  type Base, type DraftState,
+  addEntry, addField, addLine, endStep, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText,
+  pathOfLoc, redo, remove, sameContent, sameStructure, setText, settle, splitLine, startDraft, undo,
+  type Base, type DraftState, type Focus, type OpResult,
 } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
+import { companiesOfHtml } from '@/components/page-editor/experience-rules';
+import type { HeldEvent } from '@/components/page-editor/frame';
 import { draftKey } from '@/lib/draft-storage';
 import type { ResumeContent, ResumeContentResponse } from '@/types/resume';
 
@@ -54,8 +57,23 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [focusPath, setFocusPath] = useState<{ path: string; n: number } | null>(null);
+  const [focusPath, setFocusPath] = useState<{ path: string; at?: number | 'end'; n: number } | null>(null);
   const [saved, setSaved] = useState(false);
+
+  // Waiting for the new view after an operation: what is typed goes into the draft at `target`.
+  const [holding, setHolding] = useState(false);
+  const holdRef = useRef(false);
+  const target = useRef<Focus | null>(null);
+  // The text the cursor was in when an operation began: its real leave is not told again.
+  const opLeft = useRef<string | null>(null);
+  // Texts typed while holding: they are "changed" when left, though the cursor came in with them.
+  const heldTexts = useRef(new Set<string>());
+  const cursorPaths = useRef<string[]>([]);
+  const lastPath = useRef<string | null>(null);
+  const [at, setAt] = useState<string | null>(null);
+  const [inStrip, setInStrip] = useState(false);
+  /** The page frame fills it: where the caret is in the text that has it. */
+  const getCaret = useRef<(() => number | null) | null>(null);
 
   const current = useCallback(() => drafts.get(key)?.now ?? serverRef.current?.content, [drafts, key]);
   // The page shown is not the draft's (the indexes of its texts would not fit): nothing is typed into it.
@@ -70,7 +88,24 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     (c) => api.viewResume(id, c as ResumeContent),
     current,
     draft?.now ?? server?.content,
-    lockedNow
+    lockedNow,
+    {
+      active: () => holdRef.current,
+      fits: (asked, now) => sameStructure(shape, asked, now),
+      taken: () => {
+        holdRef.current = false;
+        setHolding(false);
+        const t = target.current;
+        target.current = null;
+        if (!t) {
+          // The text the cursor was in is gone (a section was removed).
+          setAt(null);
+          return;
+        }
+        if (opLeft.current === t.path) opLeft.current = null;
+        setFocusPath((f) => ({ path: t.path, at: t.at, n: (f?.n ?? 0) + 1 }));
+      },
+    }
   );
   viewRef.current = view;
   // What a save stored, when its structure is not the draft's and the cursor was in a text: taken when it leaves.
@@ -126,9 +161,31 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     [edit]
   );
 
+  const onEnter = useCallback(
+    (path: string, paths?: string[]) => {
+      enter(path);
+      cursorPaths.current = paths && paths.length ? paths : [path];
+      lastPath.current = path;
+      opLeft.current = null;
+      setAt(path);
+    },
+    [enter]
+  );
+
   const onLeave = useCallback(
-    (path: string, changed: boolean) => {
-      drafts.edit(key, null, endStep);
+    (path: string, changed: boolean, paths?: string[]) => {
+      // An operation has already left this text: it was settled and the new view asked for then.
+      if (opLeft.current === path) {
+        opLeft.current = null;
+        drafts.edit(key, null, endStep);
+        return;
+      }
+      const did = changed || heldTexts.current.delete(path);
+      drafts.edit(key, null, (st) => {
+        const ended = endStep(st);
+        return did ? settle(ended, paths && paths.length ? paths : [path]) : ended;
+      });
+      if (!holdRef.current) setAt(null);
       const asked = leave();
       if (takeLater.current) {
         // Only when the cursor has gone out of the page, not into the next text: the page is locked
@@ -145,20 +202,178 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         }, 0);
       }
       if (asked) return;
-      if (changed && shape.redraw(path.split('.'))) ask();
+      if (did && shape.redraw(path.split('.'))) ask();
     },
     [drafts, key, shape, ask, leave, cursor]
   );
 
+  const beginHold = (focus: Focus | null) => {
+    target.current = focus;
+    holdRef.current = true;
+    setHolding(true);
+    if (focus) {
+      lastPath.current = focus.path;
+      setAt(focus.path);
+    }
+  };
+
   const stepBy = useCallback(
     (fn: (s: DraftState) => DraftState) => {
+      const before = drafts.get(key)?.now;
       const s = drafts.edit(key, null, fn);
-      if (s) ask(s.now);
+      if (!s) return;
+      // The indexes of the page shown no longer fit: wait for the new one, typing into the draft.
+      if (before !== undefined && !sameStructure(shape, before, s.now)) {
+        const from = target.current?.path ?? cursor.current?.path ?? lastPath.current;
+        const t = from ? nearestText(shape, s.now, from) : null;
+        opLeft.current = cursor.current?.path ?? opLeft.current;
+        cursor.current = null;
+        beginHold(t ? { path: t, at: 'end' } : null);
+      }
+      ask(s.now);
     },
-    [drafts, key, ask]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [drafts, key, ask, shape]
   );
   const onUndo = useCallback(() => stepBy(undo), [stepBy]);
   const onRedo = useCallback(() => stepBy(redo), [stepBy]);
+
+  // --- adding, moving, removing, and typing while the new view is on its way ---------------------
+
+  // The text the cursor is in is left by the operation: its typing ends and what follows from it is settled.
+  const leaveCursor = () => {
+    const c = cursor.current;
+    const s = drafts.get(key);
+    if (!c || !s) {
+      drafts.edit(key, null, endStep);
+      return;
+    }
+    const changed = (getText(s.now, c.path) ?? '') !== c.original || heldTexts.current.has(c.path);
+    heldTexts.current.delete(c.path);
+    drafts.edit(key, null, (st) => {
+      const ended = endStep(st);
+      return changed ? settle(ended, cursorPaths.current.length ? cursorPaths.current : [c.path]) : ended;
+    });
+    opLeft.current = c.path;
+    cursor.current = null;
+  };
+
+  const operate = (fn: (s: DraftState) => OpResult): boolean => {
+    if (holdRef.current) return false;
+    leaveCursor();
+    let from: DraftState | undefined;
+    let result: OpResult | undefined;
+    const next = edit((s) => {
+      from = s;
+      result = fn(s);
+      return result.state;
+    });
+    if (!next || !result) return false;
+    const focus = (result as OpResult).focus;
+    if (next === from) {
+      // Nothing changed (a field that is there is only gone to).
+      if (focus) setFocusPath((f) => ({ path: focus.path, at: focus.at, n: (f?.n ?? 0) + 1 }));
+      return false;
+    }
+    beginHold(focus);
+    ask(next.now);
+    return true;
+  };
+
+  const caretNow = (): number | 'end' => getCaret.current?.() ?? 'end';
+  const where = at ?? (inStrip ? lastPath.current : null);
+  const cursorFor = (): Focus | null => (where ? { path: where, at: caretNow() } : null);
+
+  const grouped = Object.entries(shape.sections).find(([, sec]) => sec.grouping);
+  const groupingOf = (section: string) => shape.sections[section]?.grouping;
+  const groups = useMemo(
+    () => (view && grouped ? companiesOfHtml(view.html, grouped[1].grouping?.attribute) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view?.html]
+  );
+  const groupOf = (index: number) => groups.findIndex((g) => g.includes(index));
+
+  const ops = {
+    addBelow: (item: string) => operate((s) => (isLinePath(shape, item) ? addLine(s, item) : addEntry(s, item))),
+    moveItem: (item: string, dir: -1 | 1) => operate((s) => move(s, item, dir, cursorFor())),
+    remove: (item: string) => operate((s) => remove(s, item)),
+    addField: (path: string, field: string) => operate((s) => addField(s, path, field)),
+    moveGroup: (section: string, index: number, dir: -1 | 1) =>
+      operate((s) => groupingOf(section)?.move(s, groups, groupOf(index), dir, cursorFor()) ?? { state: s, focus: null }),
+    addGroup: (section: string, index: number) =>
+      operate((s) => groupingOf(section)?.addGroup(s, groups, groupOf(index)) ?? { state: s, focus: null }),
+    addToGroup: (section: string, entryPath: string) =>
+      operate((s) => groupingOf(section)?.addToGroup(s, groups, entryPath) ?? { state: s, focus: null }),
+  };
+
+  const onSplit = (path: string, start: number, end: number) => void operate((s) => splitLine(s, path, start, end));
+  const onRemoveLine = (path: string) => void operate((s) => remove(s, path));
+  const onAdd = (section: string) => void operate((s) => addEntry(s, section));
+  const onMove = (path: string, dir: -1 | 1, caret?: number | 'end') => {
+    const item = itemOf(shape, path);
+    const w = item ? locate(shape, item) : null;
+    if (!item || !w || w.kind === 'section') return;
+    const cur: Focus = { path, at: caret ?? 'end' };
+    if (w.kind === 'entry' && groupingOf(w.section)) {
+      void operate((s) => groupingOf(w.section)?.move(s, groups, groupOf(w.index), dir, cur) ?? { state: s, focus: null });
+    } else void operate((s) => move(s, item, dir, cur));
+  };
+
+  // An operation of the held typing (Enter, Backspace in an empty line): the draft changes structure again.
+  const operateHeld = (fn: (s: DraftState) => OpResult) => {
+    holdRef.current = false;
+    if (!operate(fn)) holdRef.current = true;
+  };
+
+  // Typing, deleting and Enter while the page shown is not the draft's: into the draft, at the target.
+  const onHeld = (e: HeldEvent) => {
+    const t = target.current;
+    const st = drafts.get(key);
+    if (!t || !st) return;
+    const text = getText(st.now, t.path);
+    if (text === undefined) return;
+    const caret = t.at === 'end' ? text.length : Math.min(t.at, text.length);
+    const put = (next: string, to: number) => {
+      edit((s) => setText(s, [t.path], next, { time: Date.now() }));
+      heldTexts.current.add(t.path);
+      target.current = { path: t.path, at: to };
+    };
+    if (e.kind === 'insert') {
+      put(text.slice(0, caret) + e.text + text.slice(caret), caret + e.text.length);
+    } else if (e.kind === 'back') {
+      if (caret === 0) {
+        if (text === '' && !e.repeat && isLinePath(shape, t.path)) {
+          // The line is removed: the draft changes structure again, and the view is asked for again.
+          operateHeld((s) => remove(s, t.path));
+        }
+        return;
+      }
+      let from = caret - 1;
+      if (e.word) {
+        while (from > 0 && /\s/.test(text[from - 1] ?? '')) from--;
+        while (from > 0 && !/\s/.test(text[from - 1] ?? '')) from--;
+      } else if (from > 0 && /[\udc00-\udfff]/.test(text[from] ?? '') && /[\ud800-\udbff]/.test(text[from - 1] ?? '')) from--;
+      put(text.slice(0, from) + text.slice(caret), from);
+    } else if (e.kind === 'forward') {
+      if (caret >= text.length) return;
+      let to = caret;
+      if (e.word) {
+        while (to < text.length && /\s/.test(text[to])) to++;
+        while (to < text.length && !/\s/.test(text[to])) to++;
+      } else {
+        to = caret + 1;
+        if (/[\ud800-\udbff]/.test(text[caret] ?? '') && /[\udc00-\udfff]/.test(text[caret + 1] ?? '')) to++;
+      }
+      put(text.slice(0, caret) + text.slice(to), caret);
+    } else {
+      operateHeld((s) => splitLine(s, t.path, caret, caret));
+    }
+  };
+
+  const returnToText = () => {
+    const p = lastPath.current;
+    if (p) setFocusPath((f) => ({ path: p, at: 'end', n: (f?.n ?? 0) + 1 }));
+  };
 
   const clearSaying = () => {
     setNotice('');
@@ -355,6 +570,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     draft,
     content: draft?.now ?? server?.content,
     // Nothing is typed into a page that is not the draft's: its indexes would not fit.
+    holding,
+    where,
+    groups,
+    ops,
+    onSplit, onRemoveLine, onMove, onAdd, onHeld,
+    getCaret,
+    setInStrip,
+    returnToText,
     locked: !!view && (draft ? !sameStructure(shape, view.content, draft.now) : !!server && !same(view.content, server.content)),
     shape,
     dirty: !!draft && isDirty(draft),
@@ -371,7 +594,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     view,
     viewError,
     ask,
-    onEnter: enter,
+    onEnter,
     onText, onLeave, onUndo, onRedo,
     discard, save, loadStored, renderAgain,
   };

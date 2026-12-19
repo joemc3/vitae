@@ -24,7 +24,7 @@ The decisions marked **SETTLED** were open when this plan was written and were s
 1. On Resumes or Sites, each finished row has **Open**. It leads to `/app/resumes/:id` or `/app/sites/:id`.
 2. The page shows the resume or site as it looks, in its own theme. A line above says what it is, when it was made, and for a resume how many pages the PDF has.
 3. Moving over a text shows a thin outline; clicking puts the cursor in it. Enter in a bullet starts the next bullet. Escape undoes the current text.
-4. A bullet, a skill, an entry or a whole section shows small buttons when it has the focus: add below, move up, move down, remove. A section that is empty has an **Add** button at its place. Every change can be undone and redone.
+4. A strip above the page shows the buttons for the text that has the cursor: a bullet, a skill or an entry can be added below, moved up, moved down and removed, a whole section removed. A section that is empty has an **Add** button at its place. Every change can be undone and redone.
 5. A date is edited as it was typed (`2015-03`), and is shown formatted again when the cursor leaves it.
 6. A bar at the foot says "Not saved yet" with **Save** and **Discard**. For a site, and for the resume the portfolio offers for download (`on_portfolio`), the button says **Save and publish**: the public file changes at once. Leaving the page, a reload and an expired sign-in keep the draft in this tab.
 7. After Save a resume says "Updating the PDF…", then the new page count. If it is longer than was asked for, the page says so ("3 pages; you asked for 2") and shortens nothing by itself.
@@ -101,7 +101,7 @@ Every route looks the row up by `id` **and** `user_id`. A draft is at most 300 k
 - **`allow-scripts` has to be there:** without it WebKit does not deliver events to listeners attached from the parent page (bugs.webkit.org 218086), so nothing could be edited in Safari. What keeps a draft from running anything is the first element of the document's head: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src blob: data:">`. Tried on 2026-12-18 in headless Chromium: typing arrives, a `<script>` and an `onerror` in the document do not run.
 - Clicks on links are stopped (`preventDefault`): a `mailto:` or `resume.pdf` would otherwise act inside the frame.
 - `@page` margins do not exist in a browser: the resume's view gets the same margins as padding.
-- Editable text: `<span data-edit="experience.0.bullets.2">`. Things that can be moved or removed: `data-item="experience.0"`. Places to add: `data-add="awards"`. Paths always use the **content's** own names and indexes, not the theme's.
+- Editable text: `<span data-edit="experience.0.bullets.2">`. Entries and sections: `data-item="experience.0"`, `data-item="awards"`. A company with its positions: `data-company="0 2"`. Places to add: `data-add="awards"`. Paths always use the **content's** own names and indexes, not the theme's.
 - `contenteditable="plaintext-only"`; what comes back is `textContent`. Pasted formatting is never taken.
 - Typing changes the draft at once and redraws nothing. Adding, moving, removing, undo, and leaving a formatted text (a date, a degree line) ask for a new view and put focus and scroll back.
 - **Marks never reach a PDF or a public page.** The recorded output (`tests/unit/recorded_resumes/`, `src-generator/__tests__/themes/__recorded__/`) must not change by a byte.
@@ -144,13 +144,15 @@ Leaves `main` with: click a text, change it, Save, new PDF. Needs E1. Files: new
 
 ## Stage E3: adding, moving, removing; earlier versions of a resume
 
-Leaves `main` with: the whole editor for resumes. Needs E2. Files: `components/page-editor/` (`toolbar.tsx`, `draft.ts`, new `versions.tsx`), `templates/resume/base.html.j2` (places to add), `services/output_content.py`, `routers/resumes.py`, `pages/resume.tsx`.
+Leaves `main` with: the whole editor for resumes. Needs E2. Files: `components/page-editor/` (`toolbar.tsx`, `draft.ts`, new `experience-rules.ts`, `versions.tsx`), `frame.tsx`, `hooks/use-resume-editor.ts`, `hooks/use-draft-view.ts`, `templates/resume/*.j2`, `services/resume_generator.py` (the view), `services/output_content.py`, `routers/resumes.py`, `pages/resume.tsx`.
 
-- [ ] `add`, `move`, `remove` in `draft.ts`; the toolbar; `data-item` and `data-add`; after each a new view with focus and scroll back. By keyboard too.
-- [ ] **Grouping after an edit.** `with_groups_from` writes a group on every matched position, and a position with one is grouped by it alone. So "add below" inside a company copies the group; changing a company's name drops the group of that position, or of all positions under the heading when the heading was changed.
-- [ ] An end date that is typed clears `current` (a site's content), and clearing the end date does not set it.
-- [ ] A field that was emptied and saved (a phone number, a title) has no place on the page any more, since the template prints nothing for it: "add" has to offer such fields too.
-- [ ] Versions: list, look (the `view` route with that version's content), put back with its revision. Not `ProfileDiffView`: a resume's sections have other fields. The 21st drops the oldest.
+- [ ] Add, move and remove in `draft.ts`, each one undo step that says where the cursor goes. The buttons stand in a strip above the page that stays in view (a row over the text would cover the line above the one being typed); the place a button is about is outlined in the page. By keyboard too: Enter makes the next line, Backspace removes an empty one, Alt+Up and Alt+Down move, Alt+F10 leads to the strip.
+- [ ] **What can be moved.** Lines, entries, and in experience a whole company: companies stand in the order of the list, the positions inside one are sorted by date, so moving one of those would show nothing. Sections are added (at their place in the page, `data-add`) and removed, not moved.
+- [ ] **An empty text has a place** (the view only): a field that is there and empty prints an empty mark, shown by its name in grey; a missing one prints nothing and is offered under "Add". So a field that was emptied and saved can be had again. What is still empty at Save goes.
+- [ ] **No key is lost while the new view is on its way.** The indexes of the page shown do not fit the draft then, so what is typed goes into the draft at the new place, and the cursor goes there when the view is in. A view is taken when its structure is the draft's, even if a text differs by then.
+- [ ] **Grouping after an edit.** `with_groups_from` writes an id on every position that matches one of the profile's, and a position with one is grouped by it alone. A position added at a company copies it. A heading over several positions renamed: they stay together (a common id is written when none has one, or a placeholder name like "Confidential" would split them). One position renamed: it takes the id of a company that has that name already; otherwise it keeps an id it shares with others and loses one it has alone.
+- [ ] An end date that is typed clears `current` (a site's content), and clearing the end date does not set it. The function is shared (`experience-rules.ts`); a resume has no such field.
+- [ ] Versions: list, look (the `view` route with that version's content), put back with its revision. Not `ProfileDiffView`: a resume's sections have other fields. The 21st drops the oldest. Put back is off while the page has unsaved changes.
 - [ ] Tests for each; walk; `make check`, review, pull request.
 
 ## Stage E4: a site has its own page

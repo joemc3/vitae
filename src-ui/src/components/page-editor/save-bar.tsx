@@ -55,7 +55,7 @@ function pdfSentence(pdf: PdfStatus): string {
 export function SaveBar(p: SaveBarProps) {
   const [asking, setAsking] = useState<'discard' | 'load' | null>(null);
   const visible =
-    p.unsaved || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
+    p.unsaved || p.canUndo || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
   if (!visible) return null;
 
   return (

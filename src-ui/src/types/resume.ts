@@ -87,3 +87,15 @@ export interface ResumeContentResponse {
   /** A new PDF of this resume becomes public at once. Missing from an older API. */
   public?: boolean;
 }
+
+/** One earlier text of a resume, as the list gives it. */
+export interface ResumeVersion {
+  id: string;
+  /** What came after it: `edit`, `chat`, `put_back`, `again`. */
+  reason: string;
+  created_at: string;
+}
+
+export interface ResumeVersionDetail extends ResumeVersion {
+  content: ResumeContent;
+}

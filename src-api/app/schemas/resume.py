@@ -84,3 +84,19 @@ class ResumeSaveRequest(BaseModel):
     # Anything: `content_rules.check` answers a wrong form with the places and sentences.
     content: Any = None
     reason: Literal["edit", "chat"] = "edit"
+
+
+class ResumeVersionItem(BaseModel):
+    id: str
+    # What replaced it: edit, chat or put_back.
+    reason: str
+    created_at: str
+
+
+class ResumeVersionResponse(ResumeVersionItem):
+    content: dict
+
+
+class ResumePutBackRequest(BaseModel):
+    # The revision the page opened; the put back is refused when the resume has moved on.
+    revision: int = Field(ge=0)
