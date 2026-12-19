@@ -27,7 +27,7 @@ from app.services import content_rules, document_scope, output_content, resume_s
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
-from app.services.resume_generator import render_resume_view, stored_content
+from app.services.resume_generator import VALID_THEMES, render_resume_view, stored_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 
@@ -73,6 +73,13 @@ async def _chosen(db: AsyncSession, user_id: uuid.UUID, document_ids: object) ->
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(refused)) from None
 
 
+def _require_theme(theme: str) -> None:
+    if theme not in VALID_THEMES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This theme does not exist. Choose another."
+        )
+
+
 async def _get_user_and_profile(db: AsyncSession, user_id: uuid.UUID):
     """Load user and profile, raising if not set."""
     result = await db.execute(select(User).where(User.id == user_id))
@@ -104,6 +111,7 @@ async def generate_general(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    _require_theme(request.theme)
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
     await _require_model(db, user_id)
@@ -130,6 +138,7 @@ async def generate_targeted(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    _require_theme(request.theme)
     user_id = uuid.UUID(current_user["id"])
     user, profile = await _get_user_and_profile(db, user_id)
 

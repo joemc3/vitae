@@ -40,7 +40,7 @@ export function LeftOut({
   if (!entries) return null;
   if (entries.length === 0) {
     return (
-      <p className={className}>Everything in your profile is in these documents.</p>
+      <p className={className}>The documents you chose cover every entry of your profile.</p>
     );
   }
   return (
@@ -50,7 +50,7 @@ export function LeftOut({
       </summary>
       <div className="mt-2 space-y-2 text-sm">
         <p className="text-muted-foreground">
-          Not in the documents you chose, so this {noun} does not use them.
+          This {noun} does not use them. Most likely the documents you chose do not mention them.
         </p>
         {groupLeftOut(entries).map(([section, labels]) => (
           <div key={section}>

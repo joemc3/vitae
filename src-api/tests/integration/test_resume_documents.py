@@ -26,7 +26,7 @@ from app.services import document_scope
 from app.services.llm_service import LLMError
 from app.services.resume_generator import build_general_prompt, build_targeted_prompt
 from app.worker import RESUME_POSTING_DELETED, generate_resume_job
-from tests.fake_messages_api import FakeMessagesApi, message
+from tests.fake_messages_api import FakeMessagesApi, error, message
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
     client,
     db_url,
@@ -510,3 +510,37 @@ async def test_the_log_holds_no_text_of_the_person(client, session_factory, fold
     for secret in ("Tamsin", "Okoro", "MARKER", "tamsins-private-cv", "Northwind", "Harbor", "Tidepool", "dashboards"):
         assert secret not in caplog.text, secret
 
+
+
+async def test_the_log_holds_nothing_the_provider_quotes_of_a_document(client, session_factory, folders, messages_api, caplog):
+    person = await new_person(client, PROFILE)
+    cv = await add_document(session_factory, person, "cv.txt", CV + " Treated for SECRETILLNESS in 2019.")
+    answer = await made(client, session_factory, person, [cv])
+    messages_api.responder = lambda r: error(400, "invalid_request_error", "Input refused near: Treated for SECRETILLNESS in 2019")
+    caplog.set_level(logging.INFO)
+    await run(session_factory, answer["id"])
+    found = await row(session_factory, answer["id"])
+    assert found["status"] == "failed" and found["error_message"]
+    assert "SECRETILLNESS" not in caplog.text and "Treated for" not in caplog.text
+    assert answer["id"] in caplog.text
+
+
+async def test_a_theme_that_does_not_exist_is_refused_before_anything_is_stored(client, session_factory, folders):
+    person = await new_person(client, PROFILE)
+    await set_model(client, person)
+    cv = await add_document(session_factory, person, "cv.txt", CV)
+    posting = await new_posting(client, person)
+    for kind, extra in (("general", {}), ("targeted", {"job_posting_id": posting})):
+        response = await post(client, person, kind, [cv], theme="nope", **extra)
+        assert response.status_code == 422 and response.json()["detail"] == "This theme does not exist. Choose another."
+    async with session_factory() as db:
+        assert (await db.execute(select(func.count()).select_from(Resume))).scalar_one() == 0
+
+
+async def test_a_skill_the_document_says_is_not_listed_as_left_out(client, session_factory, folders, ai):
+    person = await new_person(client, PROFILE)
+    cv = await add_document(session_factory, person, "cv.txt", CV + " Daily Python scripting.")
+    answer = await made(client, session_factory, person, [cv])
+    await run(session_factory, answer["id"])
+    found = await row(session_factory, answer["id"])
+    assert {"section": "skills", "label": "Python"} not in found["left_out"]

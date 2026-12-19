@@ -196,7 +196,9 @@ def test_folding_and_the_ampersand_and_plus_and_hash():
     )
     assert [e["company"] for e in source["experience"]] == ["Smith and Sons", "SMITH & SONS Ltd", "Cafe Noir"]
     docs = [("cv.txt", "She knows C++.")]
-    assert ds._only_these("projects", [{"name": "C"}, {"name": "C#"}], [ds._squash(t) for _, t in docs])[1] == 1
+    pairs = [({"name": "C"}, None), ({"name": "C#"}, None), ({"name": "C++"}, None)]
+    kept, gone = ds._only_these("projects", pairs, ds._Corpus(["She knows C++."]), [])
+    assert kept == [{"name": "C++"}] and gone == 2  # "C" is not in "C++", nor "C#"
 
 
 def test_the_title_alone_keeps_a_position_and_a_word_of_four_letters_keeps_a_project():
@@ -447,3 +449,145 @@ def test_the_profiles_summary_title_contact_and_skills_are_not_sent():
     assert "Northquay Works" in sent.split("<profile>")[1]
     for word in ("Runa", "Harbourmaster", "Elmsea", "r@example.com", "Welding"):
         assert word not in sent
+
+
+# --- after the review ------------------------------------------------------------------------
+
+CORRECTED = {
+    "experience": [
+        {"company": "Meridian Health Trust", "title": "Software Engineer", "start_date": "2016", "end_date": "2019"},
+        {"company": "Arm", "title": "Baker", "start_date": "2001", "end_date": "2003"},
+        {"company": "Kestrel Freight", "title": "Consultant", "start_date": "2010", "end_date": "2012"},
+    ],
+    "projects": [{"name": "Harbour Atlas"}],
+    "languages": [{"language": "Hungarian"}],
+}
+MHT = [("a.txt", "2016-2019 Programmer at MHT: moved the booking system to Kubernetes. Independent consultant for farm cooperatives.")]
+
+
+def entry(**fields):
+    return {"company": "Meridian Health Trust", "title": "Software Engineer", **fields}
+
+
+def source_of(profile, docs, **sections):
+    return ds._source_from(answer(**sections), copy.deepcopy(profile), docs)
+
+
+def test_a_name_the_owner_corrected_is_kept_when_the_document_wrote_it_the_old_way():
+    kept = source_of(CORRECTED, MHT, experience=[entry(as_written="MHT")])
+    assert kept["experience"][0]["company"] == "Meridian Health Trust"
+    assert "as_written" not in json.dumps(kept)
+    with pytest.raises(JobError):  # without it nothing in the entry stands in the text
+        source_of(CORRECTED, MHT, experience=[entry()])
+
+
+def test_as_written_that_is_only_the_title_does_not_keep_an_entry():
+    docs = [("a.txt", "Independent consultant for farm cooperatives.")]
+    with pytest.raises(JobError):
+        source_of(CORRECTED, docs, experience=[{"company": "Kestrel Freight", "title": "Consultant", "as_written": "Consultant"}])
+
+
+def test_a_title_the_texts_know_is_not_enough_for_an_entry_with_the_profiles_company():
+    docs = [("a.txt", "Independent consultant for farm cooperatives since 2020.")]
+    with pytest.raises(JobError):
+        source_of(CORRECTED, docs, experience=[{"company": "Kestrel Freight", "title": "Consultant"}])
+    # a company the profile does not have, a missing company, a placeholder: the title is enough
+    for company in ({"company": "Farm Cooperatives"}, {}, {"company": "Confidential"}):
+        kept = source_of(CORRECTED, docs, experience=[{"title": "Consultant", **company}])
+        assert kept["experience"][0]["title"] == "Consultant"
+
+
+def test_a_short_name_is_found_only_as_a_whole_word():
+    farm = [("a.txt", "Worked on a farm cooperative.")]
+    with pytest.raises(JobError):
+        source_of(CORRECTED, farm, experience=[{"company": "Arm", "title": "Baker"}])
+    for text in ("Baker at Arm Holdings", "Worked for ARM.", "arm, 2001"):
+        assert source_of(CORRECTED, [("a.txt", text)], experience=[{"company": "Arm", "title": "Chef"}])["experience"]
+    assert source_of({}, [("a.txt", "Design at 3M, then EY.")], experience=[{"company": "3M", "title": "Qq"}, {"company": "EY", "title": "Zz"}])["experience"][1]["company"] == "EY"
+    with pytest.raises(JobError):
+        source_of({}, [("a.txt", "Plenty of money")], experience=[{"company": "EY", "title": "Zz"}])
+    # five characters and more: as before, also inside a longer word
+    assert source_of({}, [("a.txt", "Northwindworks Ltd")], experience=[{"company": "Northwind", "title": "Zz"}])["experience"]
+
+
+def test_a_named_entry_is_kept_by_what_the_document_wrote():
+    docs = [("a.txt", "Built the Harbor Map in 2018.")]
+    assert source_of(CORRECTED, docs, projects=[{"name": "Harbour Atlas", "as_written": "Harbor Map"}])["projects"]
+    with pytest.raises(JobError):
+        source_of(CORRECTED, docs, projects=[{"name": "Harbour Atlas"}])
+
+
+def test_the_languages_of_the_profile_are_not_sent():
+    content = ds.build_messages(CORRECTED, MHT)[1]["content"]
+    assert "Hungarian" not in content and "Harbour Atlas" in content
+    assert "as_written" in ds.SYSTEM_PROMPT and "letter for letter" in ds.SYSTEM_PROMPT and "No seasons" in ds.SYSTEM_PROMPT
+
+
+def test_a_skill_or_language_the_texts_or_the_source_mention_is_not_left_out():
+    profile = {
+        "skills": [{"category": "x", "items": ["PostgreSQL", "React", "Kubernetes", "Java", "C", "Rust", "Go Lang", "Machine Learning"]}],
+        "languages": [{"language": "Hungarian"}, {"language": "Latin"}],
+    }
+    source = {"experience": [{"highlights": ["Wrote Rust services"]}]}
+    texts = [("a.txt", "Postgres and React.js on Kubernetes. JavaScript and C++ and C#. Hungarian native. Machine learning at work.")]
+    listed = [e["label"] for e in ds.left_out(profile, source, texts)]
+    assert listed == ["Java", "C", "Go Lang", "Latin"]
+    # without the texts: only the source's own words count
+    assert "Rust" not in [e["label"] for e in ds.left_out(profile, source)]
+    assert "React" in [e["label"] for e in ds.left_out(profile, source)]
+
+
+def test_ids_are_read_fast_and_stop_early():
+    import time
+
+    ids = [str(uuid.uuid4()) for _ in range(40_000)]
+    started = time.perf_counter()
+    with pytest.raises(ds.ChoiceRefused):
+        ds._ids(ids)
+    assert time.perf_counter() - started < 0.5
+    few = [uuid.uuid4() for _ in range(50)]
+    assert ds._ids([*few, *few[:10], str(few[3])]) == few  # the order asked for, twins once
+    with pytest.raises(ds.ChoiceRefused, match="at most 50"):
+        ds._ids([*few, uuid.uuid4(), "not an id"])  # stops at the 51st: what follows is not read
+    started = time.perf_counter()
+    with pytest.raises(ds.ChoiceRefused, match="at most 50"):
+        ds._ids([str(uuid.uuid4()) for _ in range(1_001)])
+    assert time.perf_counter() - started < 0.2
+    assert len(ds._ids([str(uuid.uuid4()) for _ in range(50)] * 20)) == 50  # 1,000 raw items are allowed
+
+
+def test_a_date_with_one_year_in_it_becomes_the_year():
+    source = source_of(
+        {},
+        [("a.txt", "Interns at Northwind Works")],
+        experience=[
+            {"company": "Northwind Works", "title": "Intern", "start_date": "Summer 2014", "end_date": "mid 2019"},
+            {"company": "Northwind Works", "title": "Temp", "start_date": "2010", "end_date": "2015 (contract)"},
+            {"company": "Northwind Works", "title": "Guest", "start_date": "2012", "end_date": "2013 or 2014"},
+        ],
+    )
+    first, second, third = source["experience"]
+    assert (first["start_date"], first["end_date"]) == ("2014", "2019")
+    assert (second["start_date"], second["end_date"]) == ("2010", "2015")
+    assert "start_date" not in third and "end_date" not in third  # two years: nothing is made up
+    # a year that then ends before the start still goes with its start
+    back = source_of({}, [("a.txt", "Northwind Works")], experience=[{"company": "Northwind Works", "title": "Q", "start_date": "2018", "end_date": "early 2010"}])
+    assert "end_date" not in back["experience"][0] and "start_date" not in back["experience"][0]
+
+
+def test_prose_around_the_json_is_taken_off_before_asking_again():
+    body = answer(experience=[{"company": "Northwind Works", "title": "Analyst"}])
+    for text in (f"Here it is:\n{body}\nHope that helps.", f"Sure! {body}"):
+        assert ds._source_from(text, PROFILE, DOCUMENTS)["experience"]
+    for text in ("[" * 100_000, "no braces", "{ not json }"):
+        with pytest.raises(ds._Wrong) as wrong:
+            ds._source_from(text, PROFILE, DOCUMENTS)
+        assert wrong.value.kind == "json"
+
+
+def test_a_fence_inside_a_text_and_a_brace_without_its_partner_are_read_or_refused_never_raised():
+    body = '```json\n{"projects":[{"name":"Tidepool Queue","description":"uses ``` fences"}]}\n```'
+    assert ds._source_from(body, PROFILE, DOCUMENTS)["projects"][0]["name"] == "Tidepool Queue"
+    for text in ("{", "} {", "{{{", "}", "x { y"):
+        with pytest.raises(ds._Wrong):
+            ds._source_from(text, PROFILE, DOCUMENTS)

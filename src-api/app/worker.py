@@ -31,7 +31,7 @@ from app.services.job_errors import (
     JobError,
     reason_for,
 )
-from app.services.llm_service import NoModelConfigured, resolve_model
+from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
 from app.services.profile_tailor import tailor_profile
 from app.services.public_files import (
     photo_name,
@@ -572,7 +572,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
                     source = await document_scope.scope(session, resume.user_id, model, profile_data, documents)
                     resume.source = source
                     resume.source_read_at = read_at
-                    resume.left_out = document_scope.left_out(profile_data, source)
+                    resume.left_out = document_scope.left_out(profile_data, source, documents)
                     await session.commit()
                 basis = copy.deepcopy(resume.source)
             else:
@@ -647,7 +647,11 @@ async def _generate_resume(ctx, run: _ResumeRun):
             await session.rollback()
 
         except Exception as e:
-            logger.error(f"Failed to generate resume {run.resume_id}: {e}", exc_info=not isinstance(e, JobError))
+            if isinstance(e, LLMError):
+                # The provider's words may quote the prompt, a document among it: id and kind only.
+                logger.error(f"Failed to generate resume {run.resume_id}: the AI call failed ({e.kind})")
+            else:
+                logger.error(f"Failed to generate resume {run.resume_id}: {e}", exc_info=not isinstance(e, JobError))
             await session.rollback()
             await session.execute(
                 update(Resume)

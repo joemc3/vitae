@@ -327,7 +327,7 @@ describe('the resume page', () => {
     const summary = screen.getByText('Left out: 4 entries of your profile');
     const details = summary.closest('details')!;
     expect(details.open).toBe(false);
-    expect(within(details).getByText('Not in the documents you chose, so this resume does not use them.')).toBeInTheDocument();
+    expect(within(details).getByText('This resume does not use them. Most likely the documents you chose do not mention them.')).toBeInTheDocument();
     expect(within(details).getByText('Go, Rust')).toBeInTheDocument();
     expect(within(details).getByText('Experience')).toBeInTheDocument();
     expect(within(details).getByText('Cook at Diner')).toBeInTheDocument();
@@ -336,7 +336,7 @@ describe('the resume page', () => {
 
   it('says so when nothing was left out', async () => {
     await open(resume({ documents: two, left_out: [] }));
-    expect(screen.getByText('Everything in your profile is in these documents.')).toBeInTheDocument();
+    expect(screen.getByText('The documents you chose cover every entry of your profile.')).toBeInTheDocument();
   });
 
   it('shows nothing new for the whole profile, or for an older API', async () => {

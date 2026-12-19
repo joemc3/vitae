@@ -3,9 +3,11 @@
 One extra AI call, the "scope" call, turns the chosen documents into a profile-shaped
 `source`; everything after it uses the source where it used the profile. The profile is given
 to that call for one purpose only: where a document and the profile speak of the same
-position, the profile's own words win, since its owner may have corrected them. What no chosen
-document supports is left out, and code, not the model, holds that (`_only_these`) and says
-what was left out (`left_out`). Name and contact details are copied from the profile by code.
+position, the profile's own words win, since its owner may have corrected them; for that the
+model also writes each named entry's `as_written`, the name as the document has it. What no
+chosen document supports is left out, and code, not the model, holds that (`_only_these`,
+which reads `as_written` and drops it) and says what was left out (`left_out`). Name and
+contact details are copied from the profile by code.
 
 Built like `profile_refiner`: the documents and the profile are data in tags, the answer is
 cleaned with `section_rules`, and a wrong answer is asked for once more. Nothing here logs or
@@ -35,7 +37,7 @@ MAX_DOCUMENTS = 50
 MAX_TEXT = 400_000  # characters of all chosen texts together: about 100,000 tokens
 
 # Sections of the profile the scope call does not get.
-NOT_SENT = ("basics", "skills")
+NOT_SENT = ("basics", "skills", "languages")
 CONTACT = ("name", "email", "phone", "location", "linkedin", "website")
 
 MSG_NONE = "Choose at least one document."
@@ -59,16 +61,26 @@ class ChoiceRefused(Exception):
 # --- The choice ----------------------------------------------------------------------------
 
 
+MAX_RAW_IDS = 1_000  # what a request may hold before twins are removed; more is refused unread
+
+
 def _ids(raw: object) -> list[uuid.UUID]:
+    """The ids asked for, in that order, twins once. Stops at the 51st different one."""
     if not isinstance(raw, list):
         raise ChoiceRefused(MSG_NONE)
+    if len(raw) > MAX_RAW_IDS:
+        raise ChoiceRefused(MSG_TOO_MANY)
     ids: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
     for item in raw:
         try:
             one = item if isinstance(item, uuid.UUID) else uuid.UUID(str(item))
         except (ValueError, AttributeError):
             raise ChoiceRefused(MSG_GONE) from None
-        if one not in ids:  # twins are one
+        if one not in seen:  # twins are one
+            if len(ids) == MAX_DOCUMENTS:
+                raise ChoiceRefused(MSG_TOO_MANY)
+            seen.add(one)
             ids.append(one)
     return ids
 
@@ -166,13 +178,13 @@ Write what the documents say about the person's work, education and skills as on
 {
   "basics": {"title": "", "summary": ""},
   "skills": [{"category": "", "items": [""]}],
-  "experience": [{"company": "", "title": "", "start_date": "", "end_date": "", "current": true, "description": "", "highlights": [""]}],
-  "education": [{"institution": "", "degree": "", "field": "", "start_date": "", "end_date": "", "notes": ""}],
-  "certifications": [{"name": "", "issuer": "", "date_obtained": "", "expiration": "", "credential_id": ""}],
-  "projects": [{"name": "", "description": "", "role": "", "technologies": [""], "outcomes": [""]}],
-  "publications": [{"title": "", "venue": "", "date": "", "url": ""}],
-  "awards": [{"title": "", "issuer": "", "date": "", "description": ""}],
-  "volunteer": [{"organization": "", "role": "", "start_date": "", "end_date": "", "description": ""}],
+  "experience": [{"company": "", "title": "", "as_written": "", "start_date": "", "end_date": "", "current": true, "description": "", "highlights": [""]}],
+  "education": [{"institution": "", "degree": "", "as_written": "", "field": "", "start_date": "", "end_date": "", "notes": ""}],
+  "certifications": [{"name": "", "as_written": "", "issuer": "", "date_obtained": "", "expiration": "", "credential_id": ""}],
+  "projects": [{"name": "", "as_written": "", "description": "", "role": "", "technologies": [""], "outcomes": [""]}],
+  "publications": [{"title": "", "as_written": "", "venue": "", "date": "", "url": ""}],
+  "awards": [{"title": "", "as_written": "", "issuer": "", "date": "", "description": ""}],
+  "volunteer": [{"organization": "", "role": "", "as_written": "", "start_date": "", "end_date": "", "description": ""}],
   "languages": [{"language": "", "proficiency": ""}]
 }
 
@@ -181,7 +193,8 @@ Rules:
 - The profile has one purpose. Where a document and the profile speak of the same position, project, certification, degree or the like, take the profile's names, titles, dates and wording, since the owner may have corrected them. An entry that only the profile has is left out.
 - Keep one entry for each position, project, degree and so on. Write a company's name exactly as it is given.
 - Write "title" and "summary" in basics from the documents only. The name and contact details are not needed: they are added afterwards.
-- Write dates like 2015, March 2015 or 2015-03.
+- "as_written" is the name of the company, school, organization, project and so on, or the line that names it, copied letter for letter from the document, also when you write the profile's name in the other fields. The owner may have corrected the profile's name, and "as_written" is how the document is found again.
+- Write dates like 2015, March 2015 or 2015-03. No seasons: write the year.
 - Write in the language of the documents.
 - Leave out every section the documents say nothing about.
 
@@ -220,15 +233,26 @@ class _Wrong(Exception):
         self.told = told
 
 
+def _loads(text: str) -> object:
+    """The JSON in `text`, or None (also for text nested too deep to read)."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
 def _parse(text: str) -> dict:
     text = text.strip()
+    candidates = [text]
     fence = re.match(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL)
     if fence:
-        text = fence.group(1).strip()
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        raise _Wrong("json", "Your answer was not valid JSON.") from None
+        candidates.insert(0, fence.group(1).strip())
+    if "{" in text and "}" in text[text.index("{") :]:
+        # Words before or after the object: what stands from the first { to the last }.
+        candidates.append(text[text.index("{") : text.rindex("}") + 1])
+    answer = next((a for a in map(_loads, candidates) if a is not None), None)
+    if answer is None:
+        raise _Wrong("json", "Your answer was not valid JSON.")
     if not isinstance(answer, dict):
         raise _Wrong("shape", "Your answer must be one JSON object in the form shown.")
     return answer
@@ -250,18 +274,29 @@ def _entries(value: object) -> list[dict]:
     return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
+_YEAR = re.compile(r"(?<!\d)(19\d\d|20\d\d|21\d\d|2200)(?!\d)")
+
+
+def _the_year(value: object) -> str | None:
+    """The one year (1900 to 2200) a date that cannot be read holds ("Summer 2014"), or None."""
+    years = set(_YEAR.findall(value)) if isinstance(value, str) else set()
+    return years.pop() if len(years) == 1 else None
+
+
 def _clean_section(section: str, entries: list[dict], base: object) -> list[dict]:
     """The entries the rules accept. A refused field is removed rather than failing the job.
 
     The profile's own section is the base, so what it already holds is never refused. Each
-    pass removes at least one field or entry, so it ends for any input. In a period, an end
-    date that cannot be read (or is before the start) takes the start and `current` with it:
-    a start with no end is printed as "Present".
+    pass changes something (a date that cannot be read but holds one year becomes that year,
+    otherwise a field or an entry goes), so it ends for any input. What is still refused in a
+    period: an end date that cannot be read (or is before the start) takes the start and
+    `current` with it, since a start with no end is printed as "Present".
     """
     needed = section_rules.NEEDED[section][0]
+    dates = section_rules.DATE_FIELDS.get(section, ())
     entries = [{k: v for k, v in e.items() if k != employers.GROUP_FIELD} for e in entries]
     base_section = base if isinstance(base, list) else []
-    budget = sum(len(e) for e in entries) + len(entries) + 3
+    budget = 3 * sum(len(e) for e in entries) + len(entries) + 3
     while entries and budget > 0:
         budget -= 1
         try:
@@ -275,6 +310,7 @@ def _clean_section(section: str, entries: list[dict], base: object) -> list[dict
             continue
         drop: set[int] = set()
         fields: dict[int, set[str]] = {}
+        changed = False
         for problem in problems:
             loc = problem.get("loc") or []
             index = loc[0] if loc else None
@@ -283,9 +319,17 @@ def _clean_section(section: str, entries: list[dict], base: object) -> list[dict
             if len(loc) == 1 or loc[1] not in entries[index]:
                 drop.add(index)  # nothing to take out of it, or no name
                 continue
-            fields.setdefault(index, set()).add(loc[1])
-            if section in section_rules.PERIOD_SECTIONS and loc[1] == "end_date":
+            field = loc[1]
+            year = _the_year(entries[index][field]) if field in dates and problem.get("msg") == section_rules.MSG_DATE else None
+            if year is not None and year != entries[index][field]:
+                entries[index] = {**entries[index], field: year}
+                changed = True
+                continue
+            fields.setdefault(index, set()).add(field)
+            if section in section_rules.PERIOD_SECTIONS and field == "end_date":
                 fields[index] |= {"start_date", "current"}
+        if changed and not fields and not drop:
+            continue
         kept = []
         for index, entry in enumerate(entries):
             if index in drop:
@@ -297,8 +341,12 @@ def _clean_section(section: str, entries: list[dict], base: object) -> list[dict
     return []
 
 
-# What "stands in a text" means: case, accents and Unicode variants folded, and every space and
-# punctuation mark but "+" and "#" gone from both sides, since a PDF's text breaks words and lines.
+# What "stands in a text": case, accents and Unicode variants folded, and every space and
+# punctuation mark but "+" and "#" gone from both sides, since a PDF's text breaks words and
+# lines. A name of fewer than five such characters ("EY", "Arm", "3M") is looked for only as
+# whole words, so that "arm" is not found in "farm".
+
+SHORT = 5
 
 
 def _squash(text: str) -> str:
@@ -309,49 +357,125 @@ def _squash(text: str) -> str:
     )
 
 
-def _whole_name(value: object) -> list[str]:
-    return [v for v in (_squash(value),) if v] if isinstance(value, str) else []
+def _words(text: str) -> str:
+    """The folded words of a text between single spaces, with a space at each end."""
+    return f" {employers.normalise_text(text.replace('&', ' and '))} "
 
 
-def _company_name(value: object) -> list[str]:
+class _Corpus:
+    """The chosen texts, ready to be looked in."""
+
+    def __init__(self, texts: Iterable[str]):
+        texts = list(texts)
+        self.squashed = [_squash(t) for t in texts]
+        self.words = [_words(t) for t in texts]
+
+    def stands(self, name: object) -> bool:
+        """Whether a name is in a text: squashed when long, as whole words when short."""
+        if not isinstance(name, str):
+            return False
+        squashed = _squash(name)
+        if not squashed:
+            return False
+        if len(squashed) >= SHORT:
+            return any(squashed in t for t in self.squashed)
+        phrase = _words(name)
+        return phrase.strip() != "" and any(phrase in t for t in self.words)
+
+    def contains(self, squashed: str) -> bool:
+        """A piece (a word of four letters and more of a name) anywhere in a text."""
+        return any(squashed in t for t in self.squashed)
+
+
+def _company_names(value: object) -> list[str]:
     if not isinstance(value, str):
         return []
-    # "Smith & Sons" is "smith and sons" once normalised and "smithsons" once squashed: either.
-    return [v for v in {_squash(employers.normalise_company(value)), _squash(value)} if v]
+    # "Smith & Sons Ltd" is "smith and sons" once normalised: either form may be the one written.
+    return list(dict.fromkeys(n for n in (value, employers.normalise_company(value)) if n.strip()))
 
 
 def _long_words(value: object) -> list[str]:
-    """One of each word of four or more letters; a name without such a word is itself the one."""
+    """One of each word of four or more letters of a name."""
     if not isinstance(value, str):
         return []
     words = [w for w in re.split(r"[^\w+#]+", employers._fold(value)) if sum(c.isalpha() for c in w) >= 4]
-    return [v for v in (_squash(w) for w in words) if v] or _whole_name(value)
+    return [v for v in (_squash(w) for w in words) if v]
 
 
-# Per section: the fields that name an entry, and how each is looked for. An entry with no
-# name to compare is kept; so are skills and languages, which are not checked.
-_NAMES = {
-    "experience": (("company", _company_name), ("title", _whole_name)),
-    "education": (("institution", _company_name), ("degree", _whole_name)),
-    "volunteer": (("organization", _company_name), ("role", _whole_name)),
-    "certifications": (("name", _long_words),),
-    "projects": (("name", _long_words),),
-    "publications": (("title", _long_words),),
-    "awards": (("title", _long_words),),
-}
+# Positions and the like: (the employer's field, the title's field). Named entries: the field.
+_PLACES = {"experience": ("company", "title"), "education": ("institution", "degree"), "volunteer": ("organization", "role")}
+_NAMED = {"certifications": "name", "projects": "name", "publications": "title", "awards": "title"}
+AS_WRITTEN = "as_written"
 
 
-def _only_these(section: str, entries: list[dict], squashed: list[str]) -> tuple[list[dict], int]:
-    """The entries whose names stand in a chosen text, and how many were dropped. It leans to keeping."""
-    spec = _NAMES.get(section)
-    if spec is None:
-        return entries, 0
+def _as_written(entry_raw: object) -> str | None:
+    value = entry_raw.get(AS_WRITTEN) if isinstance(entry_raw, dict) else None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _only_these(
+    section: str, pairs: list[tuple[dict, str | None]], corpus: _Corpus, profile_section: object
+) -> tuple[list[dict], int]:
+    """The entries whose names stand in a chosen text, and how many were dropped. It leans to keeping.
+
+    `pairs` are entries with the `as_written` the model gave them. A position (or education,
+    or volunteer work) is kept when its company stands in a text; or what the document wrote
+    stands and is more than the title; or its title stands and the company is missing, a
+    placeholder, or not one the profile has (a common title of an entry copied from the
+    profile proves nothing). A named entry is kept when a word of four letters or more of the
+    name stands in a text, or what the document wrote does. An entry with nothing to compare
+    is kept; skills and languages are not checked.
+    """
     kept = []
-    for entry in entries:
-        candidates = [v for field, how in spec for v in how(entry.get(field))]
-        if not candidates or any(c in text for c in candidates for text in squashed):
+    for entry, written in pairs:
+        if _stands_in_texts(section, entry, written, corpus, profile_section):
             kept.append(entry)
-    return kept, len(entries) - len(kept)
+    return kept, len(pairs) - len(kept)
+
+
+def _stands_in_texts(section: str, entry: dict, written: str | None, corpus: _Corpus, profile_section: object) -> bool:
+    if section in _PLACES:
+        place_field, title_field = _PLACES[section]
+        place, title = entry.get(place_field), entry.get(title_field)
+        if not (isinstance(place, str) and place.strip()) and not (isinstance(title, str) and title.strip()):
+            return True
+        if any(corpus.stands(n) for n in _company_names(place)):
+            return True
+        if written and employers.normalise_text(written) != employers.normalise_text(title) and corpus.stands(written):
+            return True
+        if not corpus.stands(title):
+            return False
+        key = employers.normalise_company(place)
+        theirs = {
+            employers.normalise_company(e.get(place_field))
+            for e in (profile_section if isinstance(profile_section, list) else [])
+            if isinstance(e, dict)
+        }
+        return not key or key in employers.PLACEHOLDERS or key not in theirs
+    field = _NAMED.get(section)
+    if field is None:
+        return True
+    name = entry.get(field)
+    if not (isinstance(name, str) and name.strip()):
+        return True
+    words = _long_words(name)
+    found = any(corpus.contains(w) for w in words) if words else corpus.stands(name)
+    return found or bool(written and corpus.stands(written))
+
+
+def _pairs(section: str, raw_entries: object, normalised: object) -> list[tuple[dict, str | None]]:
+    """Each entry as `normalise` makes it, with the `as_written` of the entry the model wrote.
+
+    `normalise` leaves unknown fields out, so each raw entry is made on its own and the pair
+    kept. A section that is not a list of objects goes the old way, without the field.
+    """
+    if not isinstance(raw_entries, list):
+        return [(e, None) for e in _entries(normalised)]
+    pairs = []
+    for item in raw_entries:
+        made = _entries(content_rules.normalise("site", {section: [item]}).get(section))
+        pairs.extend((e, _as_written(item)) for e in made)
+    return pairs
 
 
 def _source_from(answer: str, profile: dict, documents: list[tuple[str, str]]) -> dict:
@@ -368,15 +492,20 @@ def _source_from(answer: str, profile: dict, documents: list[tuple[str, str]]) -
             "Your answer had nothing in it that belongs in a resume. Write what the documents say about the person.",
         )
 
-    squashed = [_squash(text) for _, text in documents]
+    corpus = _Corpus(text for _, text in documents)
     source: dict = {}
     dropped = 0
     for section in content_rules.SITE:
         if section == "basics" or section not in normalised:
             continue
-        entries = _clean_section(section, _entries(normalised[section]), profile.get(section))
-        entries, gone = _only_these(section, entries, squashed)
-        dropped += gone
+        if section in _PLACES or section in _NAMED:
+            pairs = _pairs(section, raw.get(section), normalised[section])
+            # The check comes first, on what the model wrote: the cleaning may change a name's spelling.
+            kept, gone = _only_these(section, pairs, corpus, profile.get(section))
+            dropped += gone
+            entries = _clean_section(section, kept, profile.get(section))
+        else:
+            entries = _clean_section(section, _entries(normalised[section]), profile.get(section))
         if entries:
             source[section] = entries
     if not source and not basics:
@@ -541,15 +670,56 @@ def _skill_items(entries: list[dict]) -> dict[str, str]:
     return items
 
 
-def left_out(profile: object, source: object) -> list[dict]:
+def _tokens(text: str) -> set[str]:
+    return set(employers.normalise_text(text).split())
+
+
+class _Mentions:
+    """Whether a skill or a language is said anywhere in the chosen texts or in the source's own words."""
+
+    def __init__(self, texts: Iterable[object], source: object):
+        pieces = [t[1] if isinstance(t, tuple) and len(t) == 2 else t for t in texts]
+        waiting, strings = [source], []
+        while waiting:  # without recursion: the source may be very deep
+            item = waiting.pop()
+            if isinstance(item, str):
+                strings.append(item)
+            elif isinstance(item, dict):
+                waiting.extend(item.values())
+            elif isinstance(item, list):
+                waiting.extend(item)
+        self.phrases = [_words(p) for p in pieces + strings if isinstance(p, str)]
+        self.tokens: set[str] = set().union(*(_tokens(p) for p in pieces + strings if isinstance(p, str)), set())
+
+    def says(self, item: str) -> bool:
+        """As whole words ("React.js" holds "React"); a one-word name also by its beginning
+        ("Postgres", "PostgreSQL"), when the shorter has six letters. "Java" is not in "JavaScript", "C" not in "C++"."""
+        words = employers.normalise_text(item).split()
+        if not words:
+            return False
+        phrase = f" {' '.join(words)} "
+        if any(phrase in p for p in self.phrases):
+            return True
+        if len(words) == 1:
+            one = words[0]
+            return any(
+                min(len(one), len(t)) >= 6 and (t.startswith(one) or one.startswith(t)) for t in self.tokens
+            )
+        return False
+
+
+def left_out(profile: object, source: object, texts: Iterable[object] = ()) -> list[dict]:
     """What the profile has that the source does not: [{section, label}], in the profile's order.
 
     Pure, and never raises for any JSON. Each source entry matches one profile entry at most.
-    Entries with no name at all are not listed, and neither is anything of `basics`.
+    Entries with no name at all are not listed, and neither is anything of `basics`. A skill or
+    a language the chosen `texts` (strings, or (name, text) pairs) or the source's own words
+    mention is not listed either: the source need not repeat what a highlight already says.
     """
     profile = profile if isinstance(profile, dict) else {}
     source = source if isinstance(source, dict) else {}
     found: list[dict] = []
+    mentions = _Mentions(texts, source)
 
     def add(section: str, label: str) -> None:
         if label:
@@ -562,7 +732,7 @@ def left_out(profile: object, source: object) -> list[dict]:
         if section == "skills":
             have = _skill_items(theirs)
             for key, item in _skill_items(mine).items():
-                if key not in have:
+                if key not in have and not mentions.says(item):
                     add(section, item)
         elif section == "experience":
             for e in _unmatched(mine, theirs, _period_levels("company", "title")):
@@ -576,6 +746,8 @@ def left_out(profile: object, source: object) -> list[dict]:
         else:
             field = {"languages": "language", "certifications": "name", "projects": "name"}.get(section, "title")
             for e in _unmatched(mine, theirs, _name_keys(field)):
+                if section == "languages" and mentions.says(_s(e.get(field))):
+                    continue
                 add(section, _s(e.get(field))[:300])
     return found
 
