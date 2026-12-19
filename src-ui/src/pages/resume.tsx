@@ -6,6 +6,7 @@ import { draftKey } from '@/lib/draft-storage';
 import { SaveBar } from '@/components/page-editor/save-bar';
 import { downloadResume } from '@/services/api';
 import { PageFrame } from '@/components/page-editor/frame';
+import { MadeFromLine, LeftOut } from '@/components/made-from';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { formatDate } from '@/lib/format-date';
 import { Button } from '@/components/ui/button';
@@ -153,10 +154,21 @@ function ResumeView({ id }: { id: string }) {
         </Alert>
       )}
 
+      {r.documents && r.documents.length > 0 && (
+        <div className="space-y-2">
+          <MadeFromLine
+            documents={r.documents}
+            status={r.status}
+            className="text-sm text-muted-foreground"
+          />
+          {r.status === 'ready' && <LeftOut entries={r.left_out} className="text-sm" />}
+        </div>
+      )}
+
       {IN_WORDS[r.status] && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
-          {IN_WORDS[r.status]} This page opens by itself when it is ready.
+          {r.step === 'reading' && r.status !== 'rendering' ? 'Reading your documents.' : IN_WORDS[r.status]} This page opens by itself when it is ready.
         </p>
       )}
 

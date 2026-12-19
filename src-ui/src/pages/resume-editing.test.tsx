@@ -160,6 +160,18 @@ describe('Typing and saving', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('lets typing go on with the documents line and Left out above the page', async () => {
+    getResume.mockResolvedValue(
+      row({ documents: [{ id: 'a', name: 'a.pdf' }], left_out: [{ section: 'skills', label: 'Go' }] })
+    );
+    open();
+    const doc = await frameDoc();
+    expect(screen.getByText('Made from 1 document: a.pdf')).toBeInTheDocument();
+    typeInto(doc, 'summary', 'Hello again');
+    expect(within(bar()!).getByText('Not saved yet')).toBeInTheDocument();
+    expect(screen.getByText(/Left out: 1 entry/)).toBeInTheDocument();
+  });
+
   it('cancels asking for the stored text before it saves', async () => {
     const { client } = open();
     const doc = await frameDoc();

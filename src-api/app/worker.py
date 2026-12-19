@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 from weakref import WeakValueDictionary
 
 from arq.connections import RedisSettings
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.exc import StaleDataError
@@ -22,7 +22,7 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.site import Site
-from app.services import content_rules
+from app.services import content_rules, document_scope
 from app.services.document_parser import parse_document
 from app.services.job_errors import (
     DOCUMENT_FAILED,
@@ -63,7 +63,11 @@ logger = logging.getLogger(__name__)
 # limit counts the wait for another build of the same site. (`next build` has its own,
 # in app.services.site_generator.)
 SITE_SECONDS = 30 * 60
-RESUME_SECONDS = 14 * 60
+# Two scope calls (document_scope.SCOPE_TIMEOUT_SECONDS) and three resume calls, one render
+# in between: 16 minutes and a little; a test holds the sum.
+RESUME_SECONDS = 20 * 60
+# One call that writes, or trims, the resume.
+RESUME_CALL_SECONDS = 120
 DOCUMENT_SECONDS = 10 * 60
 # A new PDF from stored text: no AI, one render. The wait for another render of the same resume counts.
 RENDER_SECONDS = 120
@@ -391,7 +395,7 @@ async def _generate_site(ctx, run: _SiteRun):
 
 
 RESUME_TOO_LONG = (
-    "Making the resume took more than 14 minutes and was stopped. "
+    f"Making the resume took more than {RESUME_SECONDS // 60} minutes and was stopped. "
     "Delete it and make it again; if it happens again, the server's log has the details."
 )
 RESUME_POSTING_DELETED = (
@@ -496,21 +500,34 @@ async def _generate_resume(ctx, run: _ResumeRun):
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
         # Wait for an edit in progress (it holds the profile row; its marking skips a queued
-        # resume), then claim in the same short transaction: the profile read below is then
-        # the edited one, and a later edit marks the resume. Profile first, then resume, as in
-        # write_profile, so the two cannot wait for each other.
-        await session.execute(
-            select(Profile.id)
+        # resume), then read the profile and claim in the same short transaction: what is
+        # read below is then the edited profile, and a later edit marks the resume. Profile
+        # first, then resume, as in write_profile, so the two cannot wait for each other. The
+        # lock is let go at the commit: never held over an AI call.
+        locked = await session.execute(
+            select(Profile)
             .join(Resume, Resume.profile_id == Profile.id)
             .where(Resume.id == run.resume_id)
             .with_for_update(read=True, of=Profile)
+            .execution_options(populate_existing=True)
         )
+        profile = locked.scalar_one_or_none()
+        # By the database's clock, which also dates the profile's changes.
+        read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+        profile_data = copy.deepcopy(profile.data) if profile is not None else None
+        changed_at = profile.updated_at if profile is not None else None
         claimed = await session.execute(
             update(Resume)
             .where(Resume.id == run.resume_id, Resume.status.in_(RESUME_ACTIVE))
-            # stale is cleared before the profile is read: a change made while the resume is
-            # made then marks it again (profile_service.write_profile).
-            .values(status="tailoring", stale=False)
+            # stale is cleared at the moment the profile is read: a change made while the resume
+            # is made then marks it again (profile_service.write_profile). A source kept from an
+            # earlier run is as old as its own date: a change since then is not forgotten.
+            .values(
+                status="tailoring",
+                stale=False
+                if changed_at is None
+                else case((Resume.source_read_at.is_(None), False), else_=Resume.source_read_at < changed_at),
+            )
         )
         await session.commit()
         if claimed.rowcount == 0:
@@ -524,19 +541,15 @@ async def _generate_resume(ctx, run: _ResumeRun):
             run.general = resume.job_posting_id is None
 
         try:
-            # Load profile
-            result = await session.execute(
-                select(Profile).where(Profile.id == resume.profile_id)
-            )
-            profile = result.scalar_one()
-            profile_data = profile.data
+            if profile_data is None:
+                raise LookupError("the profile is gone")
 
             model = await resolve_model(session, resume.user_id)
 
-            # Build prompt
-            if run.general:
-                messages = build_general_prompt(profile_data, resume.page_target)
-            else:
+            # The posting is looked for before any document is read: no call is paid for a job
+            # that will fail anyway.
+            job_dict = None
+            if not run.general:
                 result = await session.execute(
                     select(JobPosting).where(JobPosting.id == resume.job_posting_id)
                 )
@@ -549,15 +562,35 @@ async def _generate_resume(ctx, run: _ResumeRun):
                     "description": job_posting.description,
                     "requirements": job_posting.requirements,
                 }
-                messages = build_targeted_prompt(profile_data, job_dict, resume.page_target)
+
+            # Made from chosen documents: what the resume is written from is the source, not
+            # the profile. The source is kept at once, so that a job run again (the worker was
+            # restarted) does not pay for it twice.
+            if resume.documents is not None:
+                if resume.source is None:
+                    documents = await document_scope.texts(session, resume.user_id, resume.documents)
+                    source = await document_scope.scope(session, resume.user_id, model, profile_data, documents)
+                    resume.source = source
+                    resume.source_read_at = read_at
+                    resume.left_out = document_scope.left_out(profile_data, source)
+                    await session.commit()
+                basis = copy.deepcopy(resume.source)
+            else:
+                basis = profile_data
+
+            # Build prompt
+            if run.general:
+                messages = build_general_prompt(basis, resume.page_target)
+            else:
+                messages = build_targeted_prompt(basis, job_dict, resume.page_target)
 
             # LLM call
             from app.services import llm_service
 
             response_text = await llm_service.complete(
-                model, messages, resume.user_id, session, timeout=120
+                model, messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
             )
-            resume_content = _content_from(run.resume_id, response_text, profile_data)
+            resume_content = _content_from(run.resume_id, response_text, basis)
 
             # Render. Only the status moves now: what is stored is stored together with the PDF
             # it shows, in the last transaction.
@@ -578,9 +611,9 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 )
                 trim_messages = build_trim_prompt(resume_content, actual_pages, resume.page_target)
                 response_text = await llm_service.complete(
-                    model, trim_messages, resume.user_id, session, timeout=120
+                    model, trim_messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
                 )
-                resume_content = _content_from(run.resume_id, response_text, profile_data)
+                resume_content = _content_from(run.resume_id, response_text, basis)
 
                 html = render_resume_html(resume_content, resume_content.get("basics") or {}, resume.theme)
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)

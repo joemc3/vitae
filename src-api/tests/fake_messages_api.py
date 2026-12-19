@@ -31,10 +31,15 @@ def error(status: int, kind: str, text: str) -> tuple:
 
 
 class FakeMessagesApi:
-    """Answers each request with the next queued (status, body); the last one repeats."""
+    """Answers each request with the next queued (status, body); the last one repeats.
+
+    `responder`, when set, is called with the request's JSON and gives the (status, body) instead,
+    for a test that answers by what is asked.
+    """
 
     def __init__(self):
         self.queue: list[tuple] = []
+        self.responder = None
         self.requests: list[dict] = []
         outer = self
 
@@ -45,7 +50,10 @@ class FakeMessagesApi:
             def do_POST(self):
                 length = int(self.headers.get("content-length", 0))
                 outer.requests.append(json.loads(self.rfile.read(length) or b"{}"))
-                status, body = outer.queue.pop(0) if len(outer.queue) > 1 else outer.queue[0]
+                if outer.responder is not None:
+                    status, body = outer.responder(outer.requests[-1])
+                else:
+                    status, body = outer.queue.pop(0) if len(outer.queue) > 1 else outer.queue[0]
                 payload = json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("content-type", "application/json")

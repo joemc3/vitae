@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, type Dispatch, type SetStateAction } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   useResumesPolling,
   useGenerateGeneralResume,
@@ -6,6 +7,10 @@ import {
   useDeleteResume,
 } from '@/hooks/use-resumes';
 import { useJobPostings } from '@/hooks/use-job-postings';
+import { useApiKeyStatuses } from '@/hooks/use-settings';
+import { DocumentChoice } from '@/components/document-choice';
+import { documentProblem } from '@/lib/document-usable';
+import { madeFromWords, documentNames } from '@/lib/made-from';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -43,7 +48,7 @@ import {
   Eye,
   Loader2,
 } from 'lucide-react';
-import { downloadResume } from '@/services/api';
+import { downloadResume, getDocuments } from '@/services/api';
 import { formatDate } from '@/lib/format-date';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { useDrafts } from '@/contexts/drafts-context';
@@ -62,7 +67,23 @@ const THEMES = [
 
 const PAGE_OPTIONS = [1, 2, 3, 4];
 
-function statusBadge(status: string) {
+const NO_MODEL = 'No AI model is set up. Add a key and choose a model in Settings.';
+
+// The server's own sentence; anything else (a list of problems, an object) never reaches the screen.
+function refusal(err: unknown): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  return typeof detail === 'string' && detail ? detail : 'Generation failed';
+}
+
+function statusBadge(status: string, step?: string | null) {
+  if (step === 'reading' && ['queued', 'tailoring'].includes(status)) {
+    return (
+      <Badge variant="secondary">
+        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+        Reading your documents
+      </Badge>
+    );
+  }
   switch (status) {
     case 'ready':
       return <Badge>Ready</Badge>;
@@ -104,35 +125,61 @@ export default function ResumesPage() {
   const [selectedJobId, setSelectedJobId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ResumeResponse | null>(null);
   const [genError, setGenError] = useState('');
+  // null: the whole profile. Each opening of a dialog starts with it.
+  const [generalIds, setGeneralIds] = useState<string[] | null>(null);
+  const [targetedIds, setTargetedIds] = useState<string[] | null>(null);
+  const queryClient = useQueryClient();
+  // Only a loaded answer that says none is a reason to grey the choice.
+  const { data: apiKeyStatuses } = useApiKeyStatuses();
+  const noModel = !!apiKeyStatuses && !apiKeyStatuses.some((x) => x.is_set && x.selected_model);
+
+  // After a refusal the list is read again and what is gone or cannot be used is unticked, so that
+  // what stays ticked is what Generate would send.
+  // The ticks are those of that moment: the dialog may have been closed and opened again.
+  const dropUnusable = async (set: Dispatch<SetStateAction<string[] | null>>) => {
+    try {
+      const list = await queryClient.fetchQuery({
+        queryKey: ['documents'],
+        queryFn: () => getDocuments(),
+        staleTime: 0,
+      });
+      const usable = new Set(list.filter((d) => !documentProblem(d)).map((d) => d.id));
+      set((now) => now && now.filter((id) => usable.has(id)));
+    } catch {
+      // The list could not be read: the ticks stay and the sentence stands.
+    }
+  };
 
   const handleGenerateGeneral = async () => {
     setGenError('');
+    const ids = generalIds;
     try {
       await genGeneral.mutateAsync({
         theme: selectedTheme,
         page_target: parseInt(selectedPages, 10),
+        document_ids: ids,
       });
       setShowGeneralDialog(false);
     } catch (err) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-      setGenError(detail || 'Generation failed');
+      setGenError(refusal(err));
+      if (ids) await dropUnusable(setGeneralIds);
     }
   };
 
   const handleGenerateTargeted = async () => {
     setGenError('');
+    const ids = targetedIds;
     try {
       await genTargeted.mutateAsync({
         job_posting_id: selectedJobId,
         theme: selectedTheme,
         page_target: parseInt(selectedPages, 10),
+        document_ids: ids,
       });
       setShowTargetedDialog(false);
     } catch (err) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '';
-      setGenError(detail || 'Generation failed');
+      setGenError(refusal(err));
+      if (ids) await dropUnusable(setTargetedIds);
     }
   };
 
@@ -156,6 +203,7 @@ export default function ResumesPage() {
               onClick={() => {
                 setGenError('');
                 setSelectedPages('2');
+                setGeneralIds(null);
                 setShowGeneralDialog(true);
               }}
             >
@@ -166,6 +214,7 @@ export default function ResumesPage() {
               onClick={() => {
                 setGenError('');
                 setSelectedPages('1');
+                setTargetedIds(null);
                 setShowTargetedDialog(true);
               }}
             >
@@ -194,8 +243,8 @@ export default function ResumesPage() {
               <FileText className="mb-3 h-10 w-10 text-muted-foreground" />
               <h3 className="mb-1 text-lg font-medium">No resumes generated yet</h3>
               <p className="mb-2 text-sm text-muted-foreground">
-                Generate a <strong>general resume</strong> from your full profile, or a{' '}
-                <strong>targeted resume</strong> tailored to a specific job posting.
+                Generate a <strong>general resume</strong> from your profile or from documents you
+                choose, or a <strong>targeted resume</strong> tailored to a specific job posting.
               </p>
             </CardContent>
           </Card>
@@ -233,6 +282,14 @@ export default function ResumesPage() {
                           {resume.error_message}
                         </p>
                       )}
+                      {madeFromWords(resume.documents, resume.status) && (
+                        <p
+                          className="mt-1 max-w-xs break-words text-xs text-muted-foreground"
+                          title={documentNames(resume.documents ?? [])}
+                        >
+                          {madeFromWords(resume.documents, resume.status)}
+                        </p>
+                      )}
                       <StaleResumeNote
                         resume={resume}
                         className="mt-1 text-xs text-muted-foreground"
@@ -255,7 +312,7 @@ export default function ResumesPage() {
                         </span>
                       )}
                     </TableCell>
-                    <TableCell>{statusBadge(resume.status)}</TableCell>
+                    <TableCell>{statusBadge(resume.status, resume.step)}</TableCell>
                     <TableCell>{formatDate(resume.generated_at)}</TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
@@ -305,11 +362,11 @@ export default function ResumesPage() {
 
         {/* General Resume Dialog */}
         <Dialog open={showGeneralDialog} onOpenChange={setShowGeneralDialog}>
-          <DialogContent>
+          <DialogContent className="max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Generate General Resume</DialogTitle>
               <DialogDescription>
-                Create a resume from your full synthesized profile.
+                Create a resume from your profile, or only from documents you choose.
               </DialogDescription>
             </DialogHeader>
             {genError && (
@@ -348,12 +405,17 @@ export default function ResumesPage() {
                   </SelectContent>
                 </Select>
               </div>
+              <DocumentChoice
+                value={generalIds}
+                onChange={setGeneralIds}
+                unavailable={noModel ? NO_MODEL : undefined}
+              />
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowGeneralDialog(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleGenerateGeneral} disabled={genGeneral.isPending}>
+              <Button onClick={handleGenerateGeneral} disabled={genGeneral.isPending || (generalIds !== null && generalIds.length === 0)}>
                 {genGeneral.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate
               </Button>
@@ -363,11 +425,11 @@ export default function ResumesPage() {
 
         {/* Targeted Resume Dialog */}
         <Dialog open={showTargetedDialog} onOpenChange={setShowTargetedDialog}>
-          <DialogContent>
+          <DialogContent className="max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Generate Targeted Resume</DialogTitle>
               <DialogDescription>
-                Create a resume tailored to a specific job posting.
+                Create a resume tailored to a specific job posting, from your profile or only from documents you choose.
               </DialogDescription>
             </DialogHeader>
             {genError && (
@@ -426,6 +488,11 @@ export default function ResumesPage() {
                   </SelectContent>
                 </Select>
               </div>
+              <DocumentChoice
+                value={targetedIds}
+                onChange={setTargetedIds}
+                unavailable={noModel ? NO_MODEL : undefined}
+              />
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowTargetedDialog(false)}>
@@ -433,7 +500,11 @@ export default function ResumesPage() {
               </Button>
               <Button
                 onClick={handleGenerateTargeted}
-                disabled={!selectedJobId || genTargeted.isPending}
+                disabled={
+                  !selectedJobId ||
+                  genTargeted.isPending ||
+                  (targetedIds !== null && targetedIds.length === 0)
+                }
               >
                 {genTargeted.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate

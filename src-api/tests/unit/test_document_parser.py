@@ -231,3 +231,20 @@ class TestClassifyDoc:
         with pytest.raises(NotAWordDocument) as e:
             classify_doc(content, "cv.doc")
         assert str(e.value).startswith(expected)
+
+
+def test_a_resume_from_chosen_documents_fits_in_its_time():
+    """Two scope calls and three resume calls (the writing and two trims), and the job's own limit."""
+    from datetime import timedelta
+
+    from app.services.document_scope import SCOPE_TIMEOUT_SECONDS
+    from app.services.job_queue import RESUME_OVERDUE_AFTER
+    from app.worker import RESUME_CALL_SECONDS, RESUME_SECONDS, RESUME_TOO_LONG, WorkerSettings
+
+    calls = 2 * SCOPE_TIMEOUT_SECONDS + 3 * RESUME_CALL_SECONDS
+    assert calls < RESUME_SECONDS
+    assert WorkerSettings.job_timeout > RESUME_SECONDS
+    # After a worker was killed arq runs the job again after about half an hour (31 minutes here),
+    # and that run is not yet called lost.
+    assert timedelta(minutes=31, seconds=RESUME_SECONDS) <= RESUME_OVERDUE_AFTER
+    assert f"{RESUME_SECONDS // 60} minutes" in RESUME_TOO_LONG

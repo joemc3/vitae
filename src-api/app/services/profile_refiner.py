@@ -92,7 +92,7 @@ def model_view(data: dict) -> dict:
     return view
 
 
-def _tag_safe(text: str, *tags: str) -> str:
+def tag_safe(text: str, *tags: str) -> str:
     for tag in tags:
         text = re.sub(rf"</\s*{tag}\s*>", f"< /{tag}>", text, flags=re.IGNORECASE)
     return text
@@ -100,11 +100,11 @@ def _tag_safe(text: str, *tags: str) -> str:
 
 def build_messages(data: dict, instruction: str, today: str) -> list[dict]:
     # The long data first and the request last, each in its own tags.
-    profile = _tag_safe(json.dumps(model_view(data), ensure_ascii=False), "profile")
+    profile = tag_safe(json.dumps(model_view(data), ensure_ascii=False), "profile")
     user = (
         f"<profile>\n{profile}\n</profile>\n\n"
         f"<today>{today}</today>\n\n"
-        f"<instruction>\n{_tag_safe(instruction, 'instruction')}\n</instruction>"
+        f"<instruction>\n{tag_safe(instruction, 'instruction')}\n</instruction>"
     )
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 

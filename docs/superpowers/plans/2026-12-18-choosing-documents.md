@@ -4,7 +4,7 @@
 
 **Architecture:** One extra AI call ("scope") turns the chosen documents into a profile-shaped **source** for this one resume or site. The rest of the pipeline gets the source where it gets the profile today. The source and the choice are stored with the resume or site.
 
-**Read first:** `CLAUDE.md`, then the code named in each stage. Written against `main` at 1ce236a; re-read against the code before building.
+**Read first:** `CLAUDE.md`, then the code named in each stage. Written against `main` at 1ce236a; D1 re-read against 14f3421 and corrected there.
 
 **Related plans:** [building order](2026-12-18-build-order.md); [editing on the page](2026-12-18-editing-on-the-page.md), which holds the rules all three follow; [refining by chat](2026-12-18-refining-by-chat.md), which reads the `source` made here.
 
@@ -56,21 +56,23 @@ Migration **015** (stage D1, both tables, so that D2 needs none). Nullable, no r
 | `resumes`, `sites` | `source_read_at` timestamptz, null | the date of the profile that went into `source` (the database's clock, read with the profile) |
 | `resumes`, `sites` | `left_out` jsonb, null | `[{section, label}]`, worked out by code |
 
-`documents` is not a foreign key on purpose: the name has to outlive the document. **Downgrade 015** drops the columns; what was made stays and looks as if made from the whole profile.
+The models write SQL NULL for None (`none_as_null`), not JSON `null`. `documents` is not a foreign key on purpose: the name has to outlive the document. **Downgrade 015** drops the columns; what was made stays and looks as if made from the whole profile.
 
 **Who writes what, and when.** The job gets only the row's id, so the request writes the choice: `documents` as chosen, and `source`, `source_read_at` and `left_out` set to null, in the same transaction as `status='queued'`. The job commits `source`, `source_read_at` and `left_out` as soon as the scope call is done, before anything else. So a job that runs again (a Retry, or arq after a restart) finds `source` and does not pay twice, and a new request never uses the source of the one before.
 
-**A reused source keeps its date.** With `documents` set, a site's `generated_at` is `source_read_at`, not the time of the retry, and a resume's claim does not simply clear `stale`: it sets `stale` to whether the profile has changed since `source_read_at`. Otherwise an edit made in between would never be noticed.
+**A reused source keeps its date.** With `documents` set, a site's `generated_at` is `source_read_at`, not the time of the retry, and a resume's claim does not simply clear `stale`: it sets `stale` to whether the profile has changed since `source_read_at`. (A resume has no Retry; its source is used again only when arq runs the job again.) The claim reads the profile and the clock under its lock, so that source, date and `stale` speak of the same moment. Otherwise an edit made in between would never be noticed.
 
-**What the row says meanwhile:** "Being made from 2 documents" while queued or at work, "The last try, from 2 documents, failed" when failed, "Made from 2 documents" only when ready. The first two only with `build_from='profile'`: an edit being published goes through the same states and says "Publishing…". An older portfolio stays online during all of it, as today.
+**What the row says meanwhile:** "Being made from 2 documents" while queued or at work, "Making it from 2 documents failed" when failed, "Made from 2 documents" only when ready. The first two only with `build_from='profile'`: an edit being published goes through the same states and says "Publishing…". An older portfolio stays online during all of it, as today.
 
 ## The scope call
 
 `services/document_scope.py`, built like `profile_refiner.py`: the system prompt says what is data and what is a rule; each document in `<document name="…">`, the profile in `<profile>`, closing tags in the texts broken with `_tag_safe`; the answer is checked by `ProfileData` and cleaned with `section_rules` (an entry the rules refuse loses the refused field, it does not fail the job: nobody is there to correct it); wrong once, asked once more with what was wrong; wrong twice, the job ends with a sentence. The log gets ids and the kind of failure only.
 
-`left_out(profile, source)` is code: entries of the profile that no entry of the source matches, **one to one**: a position by company with title or start date, never by company alone (the looser keys of `employers.with_groups_from` would hide a dropped job at an employer with two), the others by name; compared without case and accents.
+**Shape first, then the rules.** `content_rules.normalise("site", …)` runs before anything is judged (a year written as a number is no reason to pay for a second call). Asked again only for: no JSON, no object, nothing usable, a section that cannot be read (`lost_sections`). `section_rules` gets the profile's section as its base, so that what the profile already holds is not refused. In positions, education and volunteer work a refused end date takes the start with it: a start without an end is printed as "Present".
 
-The answer also goes through `content_rules.normalise` (from E1) before it is stored.
+**"Only these" is also held by code.** The scope call does not get the profile's `basics` and `skills` at all: a summary speaks of everything the person ever did. A model may copy an entry of the profile that no chosen document mentions, or make one up. An entry whose names stand nowhere in the chosen texts is dropped (compared without case, accents, spaces and punctuation, since a PDF's text breaks words): a position when neither its company nor its title is found, education and volunteer work likewise, projects and the other named entries when no word of four or more letters of the name is. It leans to keeping; skills and languages are not checked. What is dropped stands under Left out, if the profile has it.
+
+`left_out(profile, source)` is code: entries of the profile that no entry of the source matches, **one to one**: a position by company with title or start date, never by company alone (the looser keys of `employers.with_groups_from` would hide a dropped job at an employer with two), the others by name, skills one by one; compared without case and accents.
 
 Text of all chosen documents together: at most 400,000 characters (about 100,000 tokens). More is refused in the dialog's answer (422) with the sizes, not cut off silently.
 

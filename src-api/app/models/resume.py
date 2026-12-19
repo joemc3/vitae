@@ -39,3 +39,11 @@ class Resume(Base):
     content_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     render_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     render_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Made from chosen documents only (migration 015). `documents` is the choice, [{id, name}];
+    # null: the whole profile. `source` is what the scope call made of them, in the shape of a
+    # profile, and `source_read_at` the database's clock when the profile that went into it was
+    # read. An explicit None is SQL NULL, not JSON null: null means "not made yet".
+    documents: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    source: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    source_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    left_out: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
