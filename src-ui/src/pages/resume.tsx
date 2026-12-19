@@ -74,6 +74,7 @@ function ResumeView({ id }: { id: string }) {
   const content = useResumeContent(id, r?.status === 'ready');
   const editor = useResumeEditor(id, content.data);
   const toolbar = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState<{ path: string; danger?: boolean } | null>(null);
   const drafts = useDrafts();
   const key = draftKey('resume', id);
@@ -217,6 +218,8 @@ function ResumeView({ id }: { id: string }) {
                 onHeld={editor.onHeld}
                 onHeldPress={editor.onHeldPress}
                 finishWord={editor.finishWord}
+                above={toolbar}
+                below={bar}
                 onDrawn={editor.onDrawn}
                 onSplit={editor.onSplit}
                 onRemoveLine={editor.onRemoveLine}
@@ -234,6 +237,7 @@ function ResumeView({ id }: { id: string }) {
 
       {r.status === 'ready' && c && (
         <SaveBar
+          rootRef={bar}
           unsaved={editor.unsaved}
           saving={editor.saving}
           canUndo={editor.canUndo}

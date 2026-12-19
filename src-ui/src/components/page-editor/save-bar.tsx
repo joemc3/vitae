@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { Loader2, Redo2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ export interface PdfStatus {
 }
 
 export interface SaveBarProps {
+  rootRef?: Ref<HTMLDivElement>;
   /** Typed text, or a save nobody answered. */
   unsaved: boolean;
   saving: boolean;
@@ -71,6 +72,7 @@ export function SaveBar(p: SaveBarProps) {
 
   return (
     <div
+      ref={p.rootRef}
       className="sticky bottom-0 z-10 -mx-6 space-y-2 border-t bg-background/95 px-6 py-3 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] backdrop-blur"
       data-testid="save-bar"
     >

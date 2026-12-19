@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { keepClear } from './keep-clear';
 import { getText, isLinePath, labelOf, type Shape } from './draft';
 
 // The server puts this meta first in every document's head. It is what keeps a script in a
@@ -61,6 +62,9 @@ export interface PageFrameProps {
   onMove?: (path: string, dir: -1 | 1, caret?: number | 'end') => void;
   /** Filled in by the frame: where the caret is in the text that has it. */
   getCaret?: { current: (() => number | null) | null };
+  /** What stays on the screen over the page, above and below: the cursor is kept clear of both. */
+  above?: { current: HTMLElement | null };
+  below?: { current: HTMLElement | null };
   /** Filled in by the frame: ends the word an input method is in the middle of, the cursor staying where it is. */
   finishWord?: { current: (() => void) | null };
   /** Alt+F10: to the strip above the page. */
@@ -291,6 +295,19 @@ function insertText(doc: Document, el: HTMLElement, text: string) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+// Where the cursor is in the frame's own window, or the text it is in when that cannot be had.
+function cursorBox(doc: Document, el: HTMLElement): { top: number; bottom: number } {
+  const s = doc.getSelection();
+  if (s?.focusNode && el.contains(s.focusNode)) {
+    const r = doc.createRange();
+    r.setStart(s.focusNode, s.focusOffset);
+    r.collapse(true);
+    const box = r.getClientRects?.()[0];
+    if (box && box.height > 0) return box;
+  }
+  return el.getBoundingClientRect();
+}
+
 // How far each scrolling ancestor of the frame is scrolled, to put it back after the page is replaced.
 function scrollsAround(frame: HTMLElement | null): [Element, number][] {
   const out: [Element, number][] = [];
@@ -343,6 +360,13 @@ export function PageFrame(props: PageFrameProps) {
   const composeHeld = useRef(false);
   /** What had the focus when holding began: the focus goes back to it. */
   const heldFocus = useRef<Element | null>(null);
+  /** When the cursor was last put or used: the page follows it then, and not when somebody scrolls away. */
+  const cursorUsed = useRef(0);
+  const showCursor = useRef(() => {
+    const d = doc.current;
+    const el = d && editOf(d.activeElement);
+    if (d && el && ref.current) keepClear(ref.current, cursorBox(d, el), latest.current.above?.current, latest.current.below?.current);
+  }).current;
   /** Makes the record of the text the cursor is in anew from the present draft, and tells the hook. */
   const begin = useRef<(el: HTMLElement) => void>(() => {});
 
@@ -512,6 +536,12 @@ export function PageFrame(props: PageFrameProps) {
       if (!el || !editing() || latest.current.holding || composeHeld.current) return;
       setEmpty(el);
       latest.current.onText?.([pathOf(el), ...withOf(el)], plain(el.textContent));
+      cursorUsed.current = Date.now();
+      showCursor();
+    });
+    // Arrows and Tab: the browser shows the cursor at the very edge, under the bar.
+    on<KeyboardEvent>('keyup', () => {
+      if (!latest.current.holding) showCursor();
     });
 
     // Enter in a line: the line is split where the selection is.
@@ -747,7 +777,7 @@ export function PageFrame(props: PageFrameProps) {
       if (latest.current.finishWord) latest.current.finishWord.current = null;
       doc.current = null;
     };
-  }, [apply]);
+  }, [apply, showCursor]);
 
   // React may run an effect's cleanup and the effect again without a new load (StrictMode does, in
   // development). The load can come before that, and the page would be left without its listeners:
@@ -828,8 +858,14 @@ export function PageFrame(props: PageFrameProps) {
     setCaret(d, el, at === 'end' ? 'end' : { start: at, end: at });
     // No focus event comes when the cursor was in a text of that path already: the record is made anew.
     if (!latest.current.holding && latest.current.draft && editing()) begin.current(el);
-    el.scrollIntoView?.({ block: 'nearest' });
-  }, [focusPath]);
+    cursorUsed.current = Date.now();
+    showCursor();
+  }, [focusPath, showCursor]);
+
+  // The page has just grown to its new height: only now it can be scrolled as far as the cursor needs.
+  useLayoutEffect(() => {
+    if (Date.now() - cursorUsed.current < 1000) showCursor();
+  }, [height, showCursor]);
 
   if (first.current === null) {
     return (
