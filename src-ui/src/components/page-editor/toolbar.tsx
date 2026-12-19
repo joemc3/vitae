@@ -14,8 +14,6 @@ export interface ToolbarOps {
 }
 
 export interface ToolbarProps {
-  /** Whether an input method is in the middle of a word in the page. */
-  composing?: { current: boolean };
   shape: Shape;
   /** The draft. */
   content: unknown;
@@ -140,10 +138,9 @@ export function Toolbar(p: ToolbarProps) {
   const lineWord = lineKind ? cap(section?.fields?.[lineKind.field]?.item ?? 'line') : '';
   const entryWord = section?.item ?? 'Entry';
 
-  // A press on a button must not take the focus out of the page. In the middle of a word of an input
-  // method it does: that ends the word, and it is kept.
+  // A press on a button must not take the focus out of the page.
   const keep = (e: { preventDefault: () => void; target: EventTarget }) => {
-    if (!p.composing?.current && (e.target as Element).closest?.('button')) e.preventDefault();
+    if ((e.target as Element).closest?.('button')) e.preventDefault();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {

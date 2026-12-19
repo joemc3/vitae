@@ -646,4 +646,46 @@ describe('Save with the cursor still in a company name', () => {
     expect(now[1].company).toBe('Acme');
     expect(now[1].employer_group).toBe(now[0].employer_group);
   });
+
+  it('undo of another text leaves two companies of one name apart', async () => {
+    two();
+    (server.content as { experience: { company: string }[] }).experience[1].company = 'Acme';
+    const clock = vi.spyOn(Date, 'now');
+    let time = 1_800_000_000_000;
+    clock.mockImplementation(() => time);
+    try {
+      open();
+      const doc = await frameDoc();
+      focusText(doc, 'experience.0.bullets.0');
+      typeInto(doc, 'experience.0.bullets.0', 'xa');
+      time += 5000;
+      typeInto(doc, 'experience.0.bullets.0', 'xab');
+      focusText(doc, 'experience.1.company');
+      await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+      expect(bullets()).toEqual(['xa']);
+      act(() => (doc.activeElement as HTMLElement | null)?.blur());
+      await settle();
+      const now = draftNow()!.experience as { employer_group?: string }[];
+      expect(now.map((e) => e.employer_group)).toEqual(['g0', 'g1']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('a button pressed in the middle of a word of an input method', () => {
+  it('acts on the whole word, and the cursor stays in the page', async () => {
+    open();
+    const doc = await frameDoc();
+    const el = focusText(doc, 'experience.0.bullets.0');
+    const say = (type: string) => el.dispatchEvent(new (doc.defaultView as unknown as typeof window).CompositionEvent(type, { bubbles: true, data: 'wor' }));
+    // As a browser does: leaving the text ends the word.
+    el.addEventListener('blur', () => void say('compositionend'), { once: true });
+    act(() => void say('compositionstart'));
+    typeInto(doc, 'experience.0.bullets.0', 'one wor');
+    await press('Bullet', 'Add bullet below');
+    expect(bullets()).toEqual(['one wor', '', 'two']);
+    await settle();
+    expect(doc.activeElement).toBe(edit(doc, 'experience.0.bullets.1'));
+  });
 });

@@ -197,7 +197,6 @@ function ResumeView({ id }: { id: string }) {
               onEscape={editor.returnToText}
               onFocusChange={editor.setInStrip}
               rootRef={toolbar}
-              composing={editor.composing}
               holding={editor.holding}
               onHeld={editor.onHeld}
             />
@@ -217,7 +216,7 @@ function ResumeView({ id }: { id: string }) {
                 holding={editor.holding}
                 onHeld={editor.onHeld}
                 onHeldPress={editor.onHeldPress}
-                composingRef={editor.composing}
+                finishWord={editor.finishWord}
                 onDrawn={editor.onDrawn}
                 onSplit={editor.onSplit}
                 onRemoveLine={editor.onRemoveLine}
@@ -235,7 +234,6 @@ function ResumeView({ id }: { id: string }) {
 
       {r.status === 'ready' && c && (
         <SaveBar
-          composing={editor.composing}
           unsaved={editor.unsaved}
           saving={editor.saving}
           canUndo={editor.canUndo}

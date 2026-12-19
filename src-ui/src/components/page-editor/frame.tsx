@@ -61,8 +61,8 @@ export interface PageFrameProps {
   onMove?: (path: string, dir: -1 | 1, caret?: number | 'end') => void;
   /** Filled in by the frame: where the caret is in the text that has it. */
   getCaret?: { current: (() => number | null) | null };
-  /** Filled in by the frame: whether an input method is in the middle of a word. */
-  composingRef?: { current: boolean };
+  /** Filled in by the frame: ends the word an input method is in the middle of, the cursor staying where it is. */
+  finishWord?: { current: (() => void) | null };
   /** Alt+F10: to the strip above the page. */
   onToolbar?: () => void;
   /** A place with nothing in it was asked to be filled (`data-add`). */
@@ -676,12 +676,10 @@ export function PageFrame(props: PageFrameProps) {
 
     on<Event>('compositionstart', () => {
       composing.current = true;
-      if (latest.current.composingRef) latest.current.composingRef.current = true;
       composeHeld.current = !!latest.current.holding;
     });
     on<CompositionEvent>('compositionend', (e) => {
       composing.current = false;
-      if (latest.current.composingRef) latest.current.composingRef.current = false;
       const el = editOf(e.target);
       const given = composeHeld.current;
       composeHeld.current = false;
@@ -697,6 +695,29 @@ export function PageFrame(props: PageFrameProps) {
         flushSync(() => apply(next));
       }
     });
+
+    // Leaving the text and coming back is what ends a word; nobody is told, since the cursor stays.
+    const finish = latest.current.finishWord;
+    if (finish) {
+      finish.current = () => {
+        const el = editOf(d.activeElement);
+        if (!composing.current || !el) return;
+        const next = pending.current;
+        pending.current = null;
+        const was = restoring.current;
+        restoring.current = true;
+        try {
+          el.blur();
+          const caret = caretOf(d, el);
+          el.focus({ preventScroll: true });
+          if (caret) setCaret(d, el, caret);
+        } finally {
+          restoring.current = was;
+        }
+        composing.current = false;
+        if (next !== null) flushSync(() => apply(next));
+      };
+    }
 
     // The height follows the document when its width or its fonts change it.
     let observer: ResizeObserver | undefined;
@@ -723,6 +744,7 @@ export function PageFrame(props: PageFrameProps) {
       for (const [type, fn] of listeners) d.removeEventListener(type, fn as EventListener);
       observer?.disconnect();
       if (latest.current.getCaret) latest.current.getCaret.current = null;
+      if (latest.current.finishWord) latest.current.finishWord.current = null;
       doc.current = null;
     };
   }, [apply]);

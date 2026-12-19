@@ -85,7 +85,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const nowSettled = (c: unknown) => {
     if (c && typeof c === 'object') settledContents.add(c);
   };
-  const composing = useRef(false);
+  /** Ends the word an input method is in the middle of: a button acts on what is typed, the whole of it. */
+  const finishWord = useRef<(() => void) | null>(null);
   const lastPath = useRef<string | null>(null);
   const [at, setAt] = useState<string | null>(null);
   const [inStrip, setInStrip] = useState(false);
@@ -287,7 +288,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
         // The cursor's text as it now stands is what it came in with: the record is made anew.
         const p = cursor.current.path;
         // Half of a typed name is still a typed name: it is settled when it is left.
-        if (unsettled) heldTexts.current.add(p);
+        // Only where the undo changed this very text: another one's undo says nothing about this name.
+        if (unsettled && getText(before, p) !== getText(s.now, p)) heldTexts.current.add(p);
         setFocusPath((f) => ({ path: p, at: getCaret.current?.() ?? 'end', n: (f?.n ?? 0) + 1 }));
       }
       ask(s.now);
@@ -295,8 +297,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [drafts, key, ask, shape]
   );
-  const onUndo = useCallback(() => atOnce(() => stepBy(undo, 'before')), [stepBy]);
-  const onRedo = useCallback(() => atOnce(() => stepBy(redo, 'after')), [stepBy]);
+  const onUndo = useCallback(() => {
+    finishWord.current?.();
+    atOnce(() => stepBy(undo, 'before'));
+  }, [stepBy]);
+  const onRedo = useCallback(() => {
+    finishWord.current?.();
+    atOnce(() => stepBy(redo, 'after'));
+  }, [stepBy]);
 
   // --- adding, moving, removing, and typing while the new view is on its way ---------------------
 
@@ -318,7 +326,10 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     cursor.current = null;
   };
 
-  const operate = (fn: (s: DraftState) => OpResult): boolean => atOnce(() => operation(fn));
+  const operate = (fn: (s: DraftState) => OpResult): boolean => {
+    finishWord.current?.();
+    return atOnce(() => operation(fn));
+  };
 
 
   const operation = (fn: (s: DraftState) => OpResult, waiting = false): boolean => {
@@ -596,6 +607,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const save = useCallback(
     async (instead = false) => {
       if (savingRef.current || !drafts.get(key)) return;
+      finishWord.current?.();
       settleNow();
       savingRef.current = true;
       setSaving(true);
@@ -721,7 +733,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     ops,
     onSplit, onRemoveLine, onMove, onAdd, onHeld, onHeldPress, onDrawn,
     getCaret,
-    composing,
+    finishWord,
     setInStrip,
     returnToText,
     locked: !!view && (draft ? !sameStructure(shape, view.content, draft.now) : !!server && !same(view.content, server.content)),
