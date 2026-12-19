@@ -230,6 +230,8 @@ function SiteView({ id }: { id: string }) {
         }
         if (now && !sameChoice(idsOf(now.documents_asked), seen)) {
           start(what, now);
+          // Ticks are never turned into the whole profile: only the person does that.
+          if (sent && !now.documents_asked) setIds(sent);
         }
         setProblem(words);
       } else {

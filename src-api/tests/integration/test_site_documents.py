@@ -1112,3 +1112,114 @@ async def test_an_explicit_null_without_documents_seen_is_the_whole_profile_as_b
     assert answer.status_code == 201 and answer.json()["documents"] is None
     fresh = await new_person(client, PROFILE)  # no portfolio yet: nothing to be behind
     assert (await client.post("/api/sites/portfolio", headers=fresh.headers, json={"theme": "minimal"})).status_code == 201
+
+
+# --- a build from the text needs the row to say so still -------------------------------------------
+
+
+async def test_a_text_put_back_is_not_published_when_the_same_choice_is_asked_for_while_it_is_published(
+    client, session_factory, stand, monkeypatch
+):
+    person = await new_person(client, PROFILE)
+    cv, _ = await two_documents(client, session_factory, person)
+    site_id = await made_portfolio(client, session_factory, person)  # the whole profile
+    opened = await _opened(client, person, site_id)
+    edited = {**opened["content"], "basics": {**opened["content"]["basics"], "title": "Edited by hand"}}
+    assert (
+        await client.put(f"/api/sites/{site_id}/content", headers=person.headers, json={"revision": opened["revision"], "content": edited})
+    ).status_code == 200
+    await run(session_factory, site_id)
+    [whole] = await versions(session_factory, site_id)
+    assert (await portfolio(client, person, None)).status_code == 201
+    assert (await portfolio(client, person, [cv])).status_code == 201
+    await run(session_factory, site_id)  # made from cv.txt
+    from_cv = await row(session_factory, site_id)
+    page = _page(from_cv)
+    assert "Harbor Light" not in page and from_cv.status == "ready"
+
+    opened = await _opened(client, person, site_id)
+    back = await client.post(
+        f"/api/sites/{site_id}/versions/{whole.id}/put-back", headers=person.headers, json={"revision": opened["revision"]}
+    )
+    assert back.status_code == 200
+
+    async def asked_again():
+        # while that is published, the same choice is asked for again
+        assert (await portfolio(client, person, [cv], documents_seen=[cv])).status_code == 201
+
+    _watch_build(monkeypatch, asked_again)
+    await run(session_factory, site_id)  # the put back's job: the row is another making now
+    now = await row(session_factory, site_id)
+    assert _page(now) == page and "Harbor Light" not in _page(now)
+
+    # and when the job that replaced it fails, the whole-profile page never went public
+    stand.scope = [LLMError("The model is down.", kind="unavailable")]
+    await run(session_factory, site_id)
+    failed = await row(session_factory, site_id)
+    assert failed.status == "failed" and _page(failed) == page and "Harbor Light" not in _page(failed)
+    answer = await get(client, person, site_id)
+    assert (answer["status"], answer["build_from"], answer["documents"]) == ("failed", "profile", [{"id": cv, "name": "cv.txt"}])
+
+
+@pytest.mark.parametrize("second", ["succeeds", "fails"])
+async def test_a_quick_regenerate_after_a_save_keeps_the_saved_text_until_the_second_job_is_done(
+    client, session_factory, stand, monkeypatch, second
+):
+    person = await new_person(client, PROFILE)
+    site_id = await made_portfolio(client, session_factory, person)
+    old_page = _page(await row(session_factory, site_id))
+    opened = await _opened(client, person, site_id)
+    saved = {**opened["content"], "basics": {**opened["content"]["basics"], "title": "Saved title"}}
+    assert (
+        await client.put(f"/api/sites/{site_id}/content", headers=person.headers, json={"revision": opened["revision"], "content": saved})
+    ).status_code == 200
+
+    async def asked_again():
+        assert (await portfolio(client, person, None)).status_code == 201
+
+    _watch_build(monkeypatch, asked_again)
+    await run(session_factory, site_id)  # the save's job: stands down
+    site = await row(session_factory, site_id)
+    assert _page(site) == old_page and site.content["basics"]["title"] == "Saved title" and site.status == "queued"
+
+    stand.breaks = second == "fails"
+    await run(session_factory, site_id)
+    site = await row(session_factory, site_id)
+    if second == "succeeds":
+        assert site.status == "ready" and "Saved title" not in _page(site) and site.content["basics"]["title"] == "Analyst"
+        assert any(v.reason == "again" and v.content["basics"]["title"] == "Saved title" for v in await versions(session_factory, site_id))
+    else:
+        # nothing public changed, and the stored text is the saved one that was never published
+        assert site.status == "failed" and _page(site) == old_page and site.content["basics"]["title"] == "Saved title"
+        assert (await get(client, person, site_id))["build_from"] == "profile"
+
+
+# --- the copy and the store are never cut in two -----------------------------------------------
+
+
+async def test_a_job_cancelled_while_it_copies_ends_the_copy_and_the_store_first(client, session_factory, stand, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    import app.worker as worker
+
+    person = await new_person(client, PROFILE)
+    site_id = (await portfolio(client, person)).json()["id"]
+    started, real = threading.Event(), worker.publish_pages
+
+    def slow(built, public):
+        started.set()
+        time.sleep(1.5)
+        real(built, public)
+
+    monkeypatch.setattr("app.worker.publish_pages", slow)
+    job = asyncio.create_task(run(session_factory, site_id))
+    while not started.is_set():
+        await asyncio.sleep(0.05)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    site = await row(session_factory, site_id)
+    assert site.content is not None and site.revision == 1  # stored with the pages, not left out
+    assert "MARKER-SUMMARY" in _page(site)

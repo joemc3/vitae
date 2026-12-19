@@ -243,25 +243,54 @@ def _attribute_safe(name: str) -> str:
 # The free text inside an entry of the profile: the model gets it only where a chosen text backs it.
 _FREE_TEXT = ("description", "notes")
 _FREE_LISTS = ("highlights", "outcomes")
-SUPPORTED = 2 / 3  # of an entry's words that say something, how many a chosen text must have
+SUPPORTED = 2 / 3  # of a text's telling words, how many a chosen text must have close together
+NEAR_BASE = 400  # characters of squashed text a bullet's words may be spread over, plus three times its own length
+
+
+def _stand_close(words: list[str], corpus: "_Corpus", reach: int) -> bool:
+    """Whether at least two thirds of `words` stand within one stretch of `reach` characters of a chosen text.
+
+    The texts are squashed (no spaces or punctuation), so that a word a PDF broke still counts. The
+    positions of every occurrence are merged and a window slides over them: one pass, so that a long
+    text with many bullets stays fast.
+    """
+    need = -(-len(words) * 2 // 3)
+    for index in range(len(corpus.squashed)):
+        found = [(position, k) for k, word in enumerate(words) for position in corpus.positions(index, word)]
+        if len({k for _, k in found}) < need:
+            continue
+        found.sort()
+        counts: dict[int, int] = {}
+        low = 0
+        for high, (position, k) in enumerate(found):
+            counts[k] = counts.get(k, 0) + 1
+            while position - found[low][0] > reach:
+                gone = found[low][1]
+                counts[gone] -= 1
+                if not counts[gone]:
+                    del counts[gone]
+                low += 1
+            if len(counts) >= need:
+                return True
+    return False
 
 
 def _supported(text: object, corpus: "_Corpus") -> bool:
     """Whether the chosen texts back a bullet or a description of the profile.
 
-    Of the words that say something (a word of four letters or more, once each, and a number of two
-    digits or more) at least two thirds stand in a chosen text. A text with no such word is not
-    backed. A bullet the person corrected shares most of its words with the document, so it is.
+    By its telling words (a word of four letters or more, once each): at least two thirds of them
+    must stand close together in a chosen text, within about 400 characters and three times the
+    bullet's own length. Numbers do not count against words that are backed (a corrected number is
+    the usual correction: it must be sent). A text with no telling word is judged by its numbers of
+    two digits or more, and a text with neither is not backed.
     """
     if not isinstance(text, str):
         return False
     words = list(dict.fromkeys(_long_words(text)))
+    if words:
+        return _stand_close(words, corpus, NEAR_BASE + 3 * len(_squash(text)))
     numbers = list(dict.fromkeys(re.findall(r"\d{2,}", text)))
-    total = len(words) + len(numbers)
-    if total == 0:
-        return False
-    stands = sum(corpus.contains(w) for w in words) + sum(corpus.has_number(n) for n in numbers)
-    return stands >= total * SUPPORTED
+    return bool(numbers) and sum(corpus.has_number(n) for n in numbers) >= len(numbers) * SUPPORTED
 
 
 def _backed(view: dict, corpus: "_Corpus") -> dict:
@@ -283,7 +312,7 @@ def _backed(view: dict, corpus: "_Corpus") -> dict:
                 continue
             kept = {}
             for key, item in entry.items():
-                if key in _FREE_TEXT:
+                if key in _FREE_TEXT or (section == "projects" and key == "role"):
                     if _supported(item, corpus):
                         kept[key] = item
                 elif key in _FREE_LISTS and isinstance(item, list):
@@ -481,6 +510,7 @@ class _Corpus:
         texts = list(texts)
         self.squashed = [_squash(t) for t in texts]
         self.words = [_words(t) for t in texts]
+        self._positions: dict[tuple[int, str], list[int]] = {}
 
     def stands(self, name: object) -> bool:
         """Whether a name is in a text: squashed when long, as whole words when short."""
@@ -498,6 +528,13 @@ class _Corpus:
         """Whether the year of an entry's date is in a text."""
         read = employers.parse_date(date)
         return read is not None and any(re.search(rf"(?<!\d){read[0]}(?!\d)", t) for t in self.words)
+
+    def positions(self, index: int, word: str) -> list[int]:
+        """Where `word` (squashed) starts in text number `index`; looked up once for all the bullets."""
+        cached = self._positions.get((index, word))
+        if cached is None:
+            cached = self._positions[(index, word)] = [m.start() for m in re.finditer(f"(?={re.escape(word)})", self.squashed[index])]
+        return cached
 
     def has_number(self, number: str) -> bool:
         """A number of its own (not a piece of a longer one) in a text."""
@@ -636,6 +673,10 @@ def with_contact(source: dict, profile: object) -> dict:
     own = profile.get("basics") if isinstance(profile, dict) and isinstance(profile.get("basics"), dict) else {}
     basics = {k: v for k, v in (source.get("basics") or {}).items() if k not in CONTACT}
     contact = {f: own[f] for f in CONTACT if isinstance(own.get(f), str) and own[f].strip()}
+    # A small model has written the person's name as their title: that says nothing, and it goes.
+    name = employers.normalise_text(contact.get("name"))
+    if name and employers.normalise_text(basics.get("title")) == name:
+        basics.pop("title")
     return content_rules.normalise("site", {**source, "basics": {**contact, **basics}})
 
 

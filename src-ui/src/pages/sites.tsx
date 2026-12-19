@@ -206,13 +206,14 @@ export default function SitesPage() {
     } catch (err) {
       setGenError(errorText(err));
       if (statusOf(err) === 409) {
-        // This page may be behind: if the row has another choice now, the dialog takes it.
+        // This page may be behind: if the row has another choice now, the dialog takes it. Ticks are
+        // never turned into the whole profile: only the person does that.
         try {
           const { data } = await readSites();
           const row = data?.find((s) => s.type === 'portfolio');
           if (row && !sameChoice(idsOf(row.documents_asked), seen)) {
             setPortfolioAsked(row.documents_asked ?? null);
-            setPortfolioIds(idsOf(row.documents_asked));
+            if (row.documents_asked || !ids) setPortfolioIds(idsOf(row.documents_asked));
           }
         } catch {
           // The row could not be read: the sentence stands.
@@ -461,7 +462,6 @@ export default function SitesPage() {
               </DialogTitle>
               <DialogDescription>Choose a theme, and what it is made from.</DialogDescription>
             </DialogHeader>
-            {genError && <GenError text={genError} />}
             {offeredResumeIsOld && (
               <p className="text-sm text-muted-foreground">
                 Your general resume was made before your last profile change. The portfolio offers it
@@ -499,6 +499,8 @@ export default function SitesPage() {
             />
             <OfferedResumeLine chosen={portfolioIds} />
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
+            {/* Beside the button: the dialog scrolls, and a refusal at its top would not be seen. */}
+            {genError && <GenError text={genError} />}
             <DialogFooter>
               {PREVIEW_WORKS && (
                 <Button
@@ -528,7 +530,6 @@ export default function SitesPage() {
                 Create a site tailored to a specific job posting.
               </DialogDescription>
             </DialogHeader>
-            {genError && <GenError text={genError} />}
             <div className="space-y-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Job Posting</label>
@@ -571,6 +572,7 @@ export default function SitesPage() {
               />
               <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="targeted" />
             </div>
+            {genError && <GenError text={genError} />}
             <DialogFooter>
               {PREVIEW_WORKS && (
                 <Button

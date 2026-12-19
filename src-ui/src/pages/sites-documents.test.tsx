@@ -421,6 +421,40 @@ describe('a page that is behind', () => {
     expect(makeAgain).toHaveBeenCalledWith('s2', ['d1'], ['d1', 'd2']);
   });
 
+  it('the list: a 409 because the row has no choice any more keeps the ticks', async () => {
+    getSites.mockResolvedValue([site({ documents_asked: [ch('d1', 'garden-notes.pdf')] })]);
+    await openPortfolio();
+    getSites.mockResolvedValue([site({ documents_asked: null })]);
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(whole()).not.toBeChecked();
+    expect(box('garden-notes')).toBeChecked();
+    // The sentence stands beside the button, after the choice: the dialog scrolls.
+    const words = within(dialog()).getByText('The choice was changed since this was shown.');
+    expect(box('garden-notes').compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(generatePortfolio).toHaveBeenLastCalledWith({ theme: 'onyx', document_ids: ['d1'], documents_seen: null });
+  });
+
+  it('the page with a dialog: a 409 because the row has no choice any more keeps the ticks', async () => {
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: [ch('d1', 'garden-notes.pdf')] }));
+    renderAt('/app/sites/s1');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
+    await settle();
+    getSite.mockResolvedValue(site({ stale: true, documents_asked: null }));
+    generatePortfolio.mockRejectedValueOnce(conflict);
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(whole()).not.toBeChecked();
+    expect(box('garden-notes')).toBeChecked();
+    fireEvent.click(press('Regenerate'));
+    await settle();
+    expect(generatePortfolio).toHaveBeenLastCalledWith({ theme: 'onyx', document_ids: ['d1'], documents_seen: null });
+  });
+
   it('the page without a dialog: opens it with the row\'s choice after a 409', async () => {
     getSite.mockResolvedValue(site({ stale: true }));
     renderAt('/app/sites/s1');

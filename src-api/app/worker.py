@@ -303,14 +303,19 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     return True
 
 
-async def _still_this_making(session, run: _SiteRun, site_id: uuid.UUID, began_with, lock: bool = False) -> bool:
-    """Whether the row still is the making this job began: it exists and its choice is the one the job began with.
+async def _still_this_making(
+    session, run: _SiteRun, site_id: uuid.UUID, began_with, from_content: bool, lock: bool = False
+) -> bool:
+    """Whether the row still is the making this job began: it exists, its choice is the one the job
+    began with and, for a build from the text, it still says it is built from the text.
 
-    The same choice, or none and none, goes on. With `lock` the row is locked and stays so until the
-    caller's transaction ends. When it is not, the transaction is ended here, so that nothing stays
-    open or locked; what was asked for again is queued for its own job, or the row ended and says so.
+    The same choice, or none and none, goes on. A build from the text that finds the row built from
+    the profile again must not go on even with the same choice: the text it holds may be an older
+    one than the person's last request wants public, and that request has a job of its own. With
+    `lock` the row is locked and stays so until the caller's transaction ends. When it is not, the
+    transaction is ended here, so that nothing stays open or locked.
     """
-    query = select(Site.documents).where(Site.id == site_id)
+    query = select(Site.documents, Site.build_from).where(Site.id == site_id)
     found = (await session.execute(query.with_for_update() if lock else query)).first()
     if found is None:
         await session.rollback()
@@ -319,6 +324,10 @@ async def _still_this_making(session, run: _SiteRun, site_id: uuid.UUID, began_w
     if found[0] != began_with:
         await session.rollback()
         logger.info(f"Site {run.site_id} was asked for again with another choice; this build is not published")
+        return False
+    if from_content and found[1] != "content":
+        await session.rollback()
+        logger.info(f"Site {run.site_id} was asked for again while its text was published; this build is not published")
         return False
     return True
 
@@ -329,13 +338,14 @@ async def _publish_site(
 ) -> bool:
     """Make a finished build public, in one transaction that holds the site's row. False: nothing was published.
 
-    Nothing is published when the row is gone, when its choice is not the one this job began with
-    (the job that replaced it is queued, or the row ended and says so), or, for a build from the
-    profile, when the row says `content` with a text there: a saved text waits to be published, and
-    its own job follows. Otherwise the pages are copied into the public folder with the lock held
-    and, for a build from the profile, the text is stored before the transaction ends.
+    Nothing is published when the row is gone, when its choice is not the one this job began with, when
+    a build from the text finds the row built from the profile again, or, for a build from the profile,
+    when the row says `content` with a text there: a saved text waits to be published. The request that
+    changed the row has a job of its own, or the row ended and says so. Otherwise the pages are copied
+    into the public folder with the lock held and, for a build from the profile, the text is stored
+    before the transaction ends.
     """
-    if not await _still_this_making(session, run, site_id, began_with, lock=True):
+    if not await _still_this_making(session, run, site_id, began_with, from_content, lock=True):
         return False
     site = (
         await session.execute(select(Site).where(Site.id == site_id).execution_options(populate_existing=True))
@@ -350,6 +360,27 @@ async def _publish_site(
         await session.commit()
         return True
     return await _store_site_content(session, site_id, content, tailored, read_at)
+
+
+async def _shielded(work):
+    """Run `work` to its end even when this job is cancelled meanwhile, then let the cancellation through.
+
+    The copy into the public folder runs in a thread that nothing can stop, and the text is stored
+    with it: the public pages and the stored text must never differ, and no thread may go on copying
+    after the job has ended the row.
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(f"Publishing failed after its job was ended: {type(task.exception()).__name__}")
+        raise
 
 
 async def _generate_site(ctx, run: _SiteRun):
@@ -528,7 +559,7 @@ async def _generate_site(ctx, run: _SiteRun):
 
             # An early look, to save a build: the person may have asked for another choice (or none)
             # while the model worked. The one that counts is made under the row's lock after the build.
-            if not await _still_this_making(session, run, site.id, began_with):
+            if not await _still_this_making(session, run, site.id, began_with, from_content):
                 return
 
             # The link to the general resume, if one is published for the portfolio.
@@ -575,9 +606,11 @@ async def _generate_site(ctx, run: _SiteRun):
             # the profile, their text is stored in the same transaction, the old one going into a
             # version. Never held over the AI call or the build. What fails after this leaves the text
             # that visitors see.
-            published = await _publish_site(
-                session, run, site.id, began_with, from_content, Path(output_dir), public_dir, content, tailored,
-                None if from_content else read_at,
+            published = await _shielded(
+                _publish_site(
+                    session, run, site.id, began_with, from_content, Path(output_dir), public_dir, content, tailored,
+                    None if from_content else read_at,
+                )
             )
             if not published:
                 return
