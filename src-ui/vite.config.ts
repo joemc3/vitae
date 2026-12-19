@@ -3,6 +3,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+// Node 25 and later have a localStorage of their own, which is undefined without a file
+// and hides jsdom's. An older Node does not know the option and refuses to start with it.
+const noNodeStorage = ['--no-experimental-webstorage'].filter((flag) =>
+  process.allowedNodeEnvironmentFlags.has(flag),
+);
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -23,6 +29,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     css: false,
+    poolOptions: { forks: { execArgv: noNodeStorage } },
   },
   build: {
     target: 'es2020',
