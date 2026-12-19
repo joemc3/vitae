@@ -337,15 +337,22 @@ async def complete(
     db: AsyncSession,
     timeout: int = 60,
     max_tokens: int | None = None,
+    end_read: bool = False,
 ) -> str:
     """Send a completion request via LiteLLM and return the response content.
 
     `max_tokens` caps the answer: the lower of it and the model's own limit in LiteLLM's
     table. For a model the table does not know no number is sent, and LiteLLM uses its own.
     Without it the request is as it always was.
+
+    `end_read`: the session is used only to read the key, and its transaction is ended (rolled
+    back) before the call, so that nothing stays open while the model works. Only for a caller
+    that holds nothing else in the session.
     """
     provider = extract_provider(model)
     api_key = await get_api_key_for_provider(db, user_id, provider)
+    if end_read:
+        await db.rollback()
 
     kwargs: dict = {
         "model": model,

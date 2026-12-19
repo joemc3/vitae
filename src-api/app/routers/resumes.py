@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -14,6 +15,8 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.resume import Resume
 from app.models.user import User
+from app.routers.ai_stream import refine_stream
+from app.schemas.refine import OutputRefineRequest
 from app.schemas.resume import (
     GeneralResumeRequest,
     ResumeContentResponse,
@@ -26,13 +29,19 @@ from app.schemas.resume import (
     ResumeViewResponse,
     TargetedResumeRequest,
 )
-from app.services import content_rules, document_scope, output_content, resume_service
+from app.services import content_rules, document_scope, output_content, output_refiner, profile_service, resume_service, section_rules
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
 from app.services.resume_generator import VALID_THEMES, render_resume_view, stored_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
+logger = logging.getLogger(__name__)
+
+# While the AI call runs the stream sends a comment this often, so that no proxy closes it as idle.
+SSE_KEEPALIVE_SECONDS = 15.0
+CHANGE_FAILED = "The change could not be made because of an unexpected problem. Nothing was changed. Try again."
+CONTENT_UNREADABLE = "The text of this page could not be read. Reload the page and ask again."
 
 ENQUEUE_ACTION = "Delete it and make it again"
 CHANGED_ELSEWHERE = "This resume was changed somewhere else since you opened it. Your changes were not saved."
@@ -476,3 +485,87 @@ async def delete_resume(
     await publish_general_resume(db, user_id)
 
     return None
+
+
+@router.post("/{resume_id}/refine")
+async def refine_resume(
+    resume_id: uuid.UUID,
+    request: OutputRefineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """A change to the resume asked for in a conversation, answered as a stream that ends with
+    one `change` or one `error`. Stores nothing and changes no row. Nothing of the message, the
+    text or the answer is logged: only the person's id and the kind of failure."""
+    user_id = uuid.UUID(current_user["id"])
+    resume = await _openable_resume(db, resume_id, user_id)
+    try:
+        model = await resolve_model(db, user_id, provider=request.provider)
+    except NoModelConfigured as e:
+        logger.warning("Resume refine refused for user %s: no model", user_id)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    message = request.message.strip()
+    if not message:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Write what should change.")
+    if len(message) > output_refiner.MAX_MESSAGE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Use at most {output_refiner.MAX_MESSAGE:,} characters.",
+        )
+    if output_refiner.has_bad_character(message):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=section_rules.MSG_CHARACTER)
+    try:
+        draft = content_rules.shape("resume", request.content)
+    except content_rules.ContentRefused as refused:
+        too_big = any(not p["loc"] and p["msg"] == content_rules.MSG_TOO_BIG for p in refused.problems)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=content_rules.MSG_TOO_BIG if too_big else CONTENT_UNREADABLE,
+        ) from None
+
+    # Everything the call needs is read now, as plain data; the transaction ends before the call.
+    if resume.documents is not None:
+        source = (await db.execute(select(Resume.source).where(Resume.id == resume.id))).scalar_one_or_none() or {}
+    else:
+        source = await profile_service.read_data(db, user_id) or {}
+    posting = None
+    if resume.job_posting_id is not None:
+        row = (
+            await db.execute(
+                select(JobPosting).where(JobPosting.id == resume.job_posting_id, JobPosting.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            posting = {
+                "title": row.title,
+                "company": row.company,
+                "description": row.description,
+                "requirements": row.requirements,
+            }
+    case = output_refiner.Case(
+        draft=draft,
+        message=message,
+        source=source if isinstance(source, dict) else {},
+        posting=posting,
+        facts={
+            "today": output_refiner.today(),
+            "pages_asked": resume.page_target,
+            "pages_of_pdf": resume.actual_pages,
+            "theme": resume.theme,
+        },
+        before=output_refiner.read_before("resume", request.before),
+        turns=output_refiner.read_turns(request.turns),
+    )
+    await db.commit()
+
+    return refine_stream(
+        logger=logger,
+        log_name="Resume refine",
+        user_id=user_id,
+        statuses=["Reading your resume...", "Asking the AI for a change..."],
+        start=lambda: output_refiner.propose(db, user_id, model, output_refiner.RESUME, case),
+        result=lambda change: ("change", {"sections": change.sections, "note": change.note, "check": change.check, "renamed": change.renamed}),
+        keepalive=SSE_KEEPALIVE_SECONDS,
+        unexpected=CHANGE_FAILED,
+    )

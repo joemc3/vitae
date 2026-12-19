@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import json
 import logging
 import uuid
@@ -26,6 +25,7 @@ from app.schemas.profile import (
     SectionUpdate,
     SynthesizeRequest,
 )
+from app.routers.ai_stream import end_task, refine_stream, sse_event
 from app.services import profile_refiner, profile_service, section_rules
 from app.services.employers import group_indexes
 from app.services.llm_service import LLMError, NoModelConfigured, resolve_model
@@ -41,20 +41,7 @@ logger = logging.getLogger(__name__)
 SSE_KEEPALIVE_SECONDS = 15.0
 
 
-async def _end(task: asyncio.Task | None) -> None:
-    """The stream is over (it ended, or the client went away): do not leave the AI call running.
-
-    A call still running is cancelled and let finish unwinding before the request's database
-    session closes. One that has already failed is awaited too, so that its error is retrieved:
-    left alone, asyncio logs "Task exception was never retrieved" with the error's text, which
-    may hold the person's words.
-    """
-    if task is None:
-        return
-    if not task.done():
-        task.cancel()
-    with contextlib.suppress(BaseException):
-        await task
+_end = end_task
 
 
 def profile_response(profile) -> ProfileResponse:
@@ -250,38 +237,15 @@ async def refine_profile_endpoint(
     # What the page is shown and sends back: in the shape of an answer's `data`.
     base = ProfileData(**data).model_dump(mode="json")
 
-    async def event_stream():
-        task: asyncio.Task | None = None
-        try:
-            yield _sse_event("status", {"message": "Reading your profile..."})
-            yield _sse_event("status", {"message": "Asking the AI for a proposal..."})
-            task = asyncio.create_task(profile_refiner.propose(db, user_id, model, instruction, data))
-            while True:
-                done, _ = await asyncio.wait({task}, timeout=SSE_KEEPALIVE_SECONDS)
-                if done:
-                    break
-                yield ": keepalive\n\n"
-            proposal = task.result()
-            yield _sse_event("proposal", {"base": base, "sections": proposal.sections, "note": proposal.note})
-        except profile_refiner.RefineFailed as e:
-            logger.error("Profile refine failed for user %s: %s", user_id, e.kind)
-            yield _sse_event("error", {"message": str(e)})
-        except LLMError as e:
-            logger.error("Profile refine failed for user %s: %s", user_id, e.kind)
-            said = str(e).rstrip()
-            end = "" if said.endswith((".", "!", "?")) else "."
-            yield _sse_event("error", {"message": f"{said}{end} Nothing was changed."})
-        except Exception as e:
-            # The type only: what an unexpected error says may hold the person's text.
-            logger.error("Profile refine failed for user %s: %s", user_id, type(e).__name__)
-            yield _sse_event("error", {"message": REFINE_FAILED})
-        finally:
-            await _end(task)
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return refine_stream(
+        logger=logger,
+        log_name="Profile refine",
+        user_id=user_id,
+        statuses=["Reading your profile...", "Asking the AI for a proposal..."],
+        start=lambda: profile_refiner.propose(db, user_id, model, instruction, data),
+        result=lambda proposal: ("proposal", {"base": base, "sections": proposal.sections, "note": proposal.note}),
+        keepalive=SSE_KEEPALIVE_SECONDS,
+        unexpected=REFINE_FAILED,
     )
 
 
@@ -376,8 +340,7 @@ def synthesis_failure_reason(e: Exception) -> str:
     return " ".join(text.split())[:500]
 
 
-def _sse_event(event_type: str, data: dict) -> str:
-    return f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+_sse_event = sse_event
 
 
 @router.post("/photo", response_model=ProfileResponse)

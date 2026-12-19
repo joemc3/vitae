@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import * as api from '@/services/api';
 import type { ResumeResponse } from '@/types/resume';
 import type { DocumentResponse } from '@/types/api';
@@ -72,14 +73,14 @@ function renderAt(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <DraftsProvider personId="person-1">
+      <DraftsProvider personId="person-1"><ChatsProvider personId="person-1">
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/app/resumes" element={<ResumesPage />} />
             <Route path="/app/resumes/:id" element={<ResumePage />} />
           </Routes>
         </MemoryRouter>
-      </DraftsProvider>
+      </ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
 }

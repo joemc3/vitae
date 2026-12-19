@@ -4,6 +4,7 @@ import {
   sameStructure, setSections, setText, startDraft, undo,
 } from './draft';
 import { RESUME_SHAPE as shape } from './resume-shape';
+import { placeAfterAnswer } from './draft';
 
 const content = () => ({
   summary: 'Hello',
@@ -265,5 +266,74 @@ describe('an entry with only a group left', () => {
       experience: [{ company: 'A', employer_group: 'g' }],
     });
     expect(isDirty({ ...fresh(), now: { ...content(), experience: [...content().experience, { employer_group: 'x' }] } })).toBe(false);
+  });
+});
+
+describe('placeAfterAnswer', () => {
+  const job = (company: string, title: string, bullets: string[]) => ({ company, title, bullets });
+  const at = (a: unknown, b: unknown, path: string) => placeAfterAnswer(shape, a, b, path);
+
+  it('is the path for a summary that is there', () => {
+    expect(at({ summary: 'a' }, { summary: 'b' }, 'summary')).toBe('summary');
+    expect(at({ summary: 'a' }, {}, 'summary')).toBeNull();
+  });
+
+  it('is the path for a bullet that was rewritten, and for all of them', () => {
+    const a = { experience: [job('A', 'x', ['one', 'two']), job('B', 'y', ['three'])] };
+    const one = { experience: [job('A', 'x', ['ONE', 'two']), job('B', 'y', ['three'])] };
+    expect(at(a, one, 'experience.0.bullets.0')).toBe('experience.0.bullets.0');
+    const all = { experience: [job('A', 'x', ['p', 'q']), job('B', 'y', ['three'])] };
+    expect(at(a, all, 'experience.0.bullets.1')).toBeNull();
+  });
+
+  it('is null for bullets reworded and put in another order', () => {
+    const a = { experience: [job('Acme', 'Dev', ['Baked bread', 'Ran the shop', 'Hired staff'])] };
+    const b = { experience: [job('Acme', 'Dev', ['Hired six staff', 'Baked good bread', 'Ran one shop'])] };
+    for (const n of [0, 1, 2]) expect(at(a, b, `experience.0.bullets.${n}`)).toBeNull();
+  });
+
+  it('is null when the only entry that differs is another job now', () => {
+    const a = { experience: [job('Acme', 'Dev', ['Baked']), job('Wend', 'Clerk', ['Filed'])] };
+    const b = { experience: [job('Orchard', 'Head', ['Picked']), job('Wend', 'Clerk', ['Filed'])] };
+    expect(at(a, b, 'experience.0.bullets.0')).toBeNull();
+    expect(at(a, b, 'experience.0.title')).toBeNull();
+    expect(at(a, b, 'experience.1.bullets.0')).toBe('experience.1.bullets.0');
+  });
+
+  it('is null for two bullets exchanged', () => {
+    const a = { experience: [job('A', 'x', ['one', 'two']), job('B', 'y', ['three'])] };
+    const b = { experience: [job('A', 'x', ['two', 'one']), job('B', 'y', ['three'])] };
+    expect(at(a, b, 'experience.0.bullets.0')).toBeNull();
+  });
+
+  it('is null for two positions exchanged, with and without changed bullets', () => {
+    const a = { experience: [job('A', 'x', ['one']), job('B', 'y', ['two'])] };
+    expect(at(a, { experience: [job('B', 'y', ['two']), job('A', 'x', ['one'])] }, 'experience.0.bullets.0')).toBeNull();
+    expect(at(a, { experience: [job('B', 'y', ['TWO']), job('A', 'x', ['ONE'])] }, 'experience.0.bullets.0')).toBeNull();
+  });
+
+  it('is the path for a title rewritten in one position, null for the same in two', () => {
+    const a = { experience: [job('A', 'x', ['one']), job('B', 'y', ['two']), job('C', 'z', ['three'])] };
+    const one = { experience: [job('A', 'X2', ['one']), job('B', 'y', ['two']), job('C', 'z', ['three'])] };
+    expect(at(a, one, 'experience.0.title')).toBe('experience.0.title');
+    expect(at(a, one, 'experience.0.bullets.0')).toBe('experience.0.bullets.0');
+    const two = { experience: [job('A', 'X2', ['one']), job('B', 'Y2', ['two']), job('C', 'z', ['three'])] };
+    expect(at(a, two, 'experience.0.title')).toBeNull();
+    // A position that is the same by its names is still itself.
+    expect(at(a, two, 'experience.2.bullets.0')).toBe('experience.2.bullets.0');
+  });
+
+  it('is null when two entries have the same names, unless only one differs', () => {
+    const a = { experience: [job('A', 'x', ['one']), job('A', 'x', ['two'])] };
+    const b = { experience: [job('A', 'x', ['TWO']), job('A', 'x', ['ONE'])] };
+    expect(at(a, b, 'experience.0.bullets.0')).toBeNull();
+    const c = { experience: [job('A', 'x', ['one']), job('A', 'x', ['TWO'])] };
+    expect(at(a, c, 'experience.1.bullets.0')).toBe('experience.1.bullets.0');
+  });
+
+  it('is null when the lists are not the same length', () => {
+    const a = { experience: [job('A', 'x', ['one'])] };
+    expect(at(a, { experience: [job('A', 'x', ['one']), job('B', 'y', [])] }, 'experience.0.bullets.0')).toBeNull();
+    expect(at(a, { experience: [job('A', 'x', ['one', 'two'])] }, 'experience.0.bullets.0')).toBeNull();
   });
 });

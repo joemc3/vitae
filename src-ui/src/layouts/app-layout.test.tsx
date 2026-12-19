@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '@/layouts/app-layout';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
+import { ChatsProvider, useChats } from '@/contexts/chats-context';
 import { setText } from '@/components/page-editor/draft';
 
 const logout = vi.fn();
@@ -18,13 +19,15 @@ function Typer() {
   return null;
 }
 
-function open() {
+function open(at = '/') {
   render(
     <DraftsProvider personId="p1">
-      <MemoryRouter>
-        <Typer />
-        <AppLayout />
-      </MemoryRouter>
+      <ChatsProvider personId="p1">
+        <MemoryRouter initialEntries={[at]}>
+          <Typer />
+          <AppLayout />
+        </MemoryRouter>
+      </ChatsProvider>
     </DraftsProvider>
   );
 }
@@ -73,5 +76,62 @@ describe('the question at Log out', () => {
     expect(
       screen.getByText('You have text in a Profile form and changes to a resume that are not saved. Logging out throws them away.')
     ).toBeInTheDocument();
+  });
+});
+
+describe('the width of the column', () => {
+  const column = () => document.querySelector('main > div') as HTMLElement;
+  it('is wider on a resume\'s page only, where a panel stands beside the page', () => {
+    open('/app/resumes/r1');
+    expect(column().className).toContain('max-w-[1280px]');
+  });
+  it('is the same on the other pages', () => {
+    open('/app/resumes');
+    expect(column().className).toContain('max-w-5xl');
+  });
+});
+
+describe('a conversation', () => {
+  let say: (box: string, asking?: string | null) => void = () => {};
+  function Talker() {
+    const c = useChats();
+    say = (box, asking = null) => c.update('resume:r1', (x) => ({ ...x, box, asking }));
+    return null;
+  }
+  const mount = () =>
+    render(
+      <DraftsProvider personId="p1">
+        <ChatsProvider personId="p1">
+          <MemoryRouter>
+            <Talker />
+            <AppLayout />
+          </MemoryRouter>
+        </ChatsProvider>
+      </DraftsProvider>
+    );
+
+  it('with no message waiting is nothing unsaved: Log out does not ask', () => {
+    mount();
+    act(() => say(''));
+    logOut();
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('with a message that was not sent asks first, in words that fit', () => {
+    mount();
+    act(() => say('half a thought'));
+    logOut();
+    expect(logout).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('dialog')).getByText(/You have a message you did not send\./)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Log out and discard' }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('with a message on its way asks too', () => {
+    mount();
+    act(() => say('', 'Shorten it'));
+    logOut();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });

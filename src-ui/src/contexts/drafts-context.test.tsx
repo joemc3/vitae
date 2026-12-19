@@ -4,7 +4,7 @@ import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
 import { setText } from '@/components/page-editor/draft';
 import * as api from '@/services/api';
 
-vi.mock('@/services/api', () => ({ isLeaving: vi.fn(() => false) }));
+vi.mock('@/services/api', () => ({ isLeaving: vi.fn(() => false), isStoringStopped: vi.fn(() => false) }));
 
 let ctx: ReturnType<typeof useDrafts>;
 function Probe() {
@@ -29,7 +29,7 @@ const beforeUnload = () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.mocked(api.isLeaving).mockReturnValue(false);
+  vi.mocked(api.isStoringStopped).mockReturnValue(false);
   sessionStorage.clear();
 });
 

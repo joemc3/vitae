@@ -52,6 +52,7 @@ import { downloadResume, getDocuments } from '@/services/api';
 import { formatDate } from '@/lib/format-date';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { useDrafts } from '@/contexts/drafts-context';
+import { useChats } from '@/contexts/chats-context';
 import { draftKey } from '@/lib/draft-storage';
 import { Link } from 'react-router-dom';
 import type { ResumeResponse } from '@/types/resume';
@@ -117,6 +118,7 @@ export default function ResumesPage() {
   const genTargeted = useGenerateTargetedResume();
   const deleteMut = useDeleteResume();
   const drafts = useDrafts();
+  const chats = useChats();
 
   const [showGeneralDialog, setShowGeneralDialog] = useState(false);
   const [showTargetedDialog, setShowTargetedDialog] = useState(false);
@@ -186,8 +188,12 @@ export default function ResumesPage() {
   const confirmDelete = () => {
     if (deleteTarget) {
       const id = deleteTarget.id;
-      // The draft goes only when the server has said the resume is deleted.
-      deleteMut.mutate(id, { onSuccess: () => drafts.forget(draftKey('resume', id)) });
+      // The draft and the conversation go only when the server has said the resume is deleted.
+      deleteMut.mutate(id, { onSuccess: () => {
+          drafts.forget(draftKey('resume', id));
+          chats.forget(draftKey('resume', id));
+        },
+      });
       setDeleteTarget(null);
     }
   };

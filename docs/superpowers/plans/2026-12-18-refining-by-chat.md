@@ -22,7 +22,7 @@ The decisions marked **SETTLED** were settled on 2026-12-18 as this plan recomme
 
 1. On the page of a resume or site there is a panel **Ask for a change** beside the page (under it on a narrow screen), with a few examples: "Make the summary two sentences", "Leave out the oldest job", "Fit it on one page".
 2. They write, press Enter, and see "Working…" with **Stop**. The page is locked meanwhile (rule 3 of the editing plan).
-3. The answer is one short sentence under their message ("Shortened three bullets at the first position"), and the page shows the change, the changed places tinted until the next action. Under the answer: **Undo**.
+3. The answer is one short sentence under their message ("Shortened three bullets at the first position"), and the page shows the change, the changed places tinted until the next action. Under the answer: what was taken away, if anything (a tint cannot show it), and **Undo**.
 4. They go on. "No, only the second one" is understood: the conversation so far goes with each message.
 5. They can type in the page between messages. The next message is about the page as it is then.
 6. **Save** stores everything, typed and asked for, as one new revision with one earlier version. **Discard** throws away the draft and keeps the conversation.
@@ -51,13 +51,13 @@ The decisions marked **SETTLED** were settled on 2026-12-18 as this plan recomme
 
 `POST /api/resumes/:id/refine` and `POST /api/sites/:id/refine`, an SSE stream like `/api/profile/refine` (the same `_end` handling when the person stops or leaves):
 
-- Body: `{provider, message, content, turns: [{you, answer}]}`. `message` at most 4,000 characters, `turns` the last 10, `content` at most 300 kB.
-- Before the stream: 400 no model, 404, 409 while it is being made or after a try that failed (as Save: the source may be missing), 422, each with a sentence.
-- Ends with `change` `{sections, note}` or `error` `{message}`. `sections` may be empty (a question, or nothing to change). `note` is always there.
+- Body: `{provider, message, content, turns: [{you, answer, undone}], before}`. `message` at most 4,000 characters, `turns` the last 10, `content` at most 300 kB. `before` holds the sections the newest change touched, as they were before it (nothing when it was undone): after "Shortened three bullets", "no, only the second one" can only be done by somebody who has the old words of the other two.
+- Before the stream: 400 no model, 404, 409 while it is being made, 422, each with a sentence. A resume that failed answers as it does to Save.
+- Ends with `change` `{sections, note, check, renamed}` or `error` `{message}`. `sections` may be empty (a question, or nothing to change), and `null` in it is a section that is empty now. `note` is always there. `check` names what is neither in the draft, the source nor the person's words: an employer, a degree, a number. It stops nothing; the page shows it under the answer, since the person may have said it in other words. `renamed` (`[{from, to}]`) holds a title or name only reworded on an entry that is there (a translation, a shorter one): said as a fact, not as a warning, or people learn to ignore `check`. A list entry without what names it, or a line that cannot be read, is told back once; an entry beyond the draft's is to be left out and asked for in the note, so that the model is not pushed to invent a name.
 
 `services/refiner_core.py` is taken out of `profile_refiner.py`: building the tagged message, taking the answer apart, the one retry, the failures. The profile box goes on using it, with its own prompt and its tests unchanged. Two descriptions plug in:
 
-- **resume**: the sections of `content_rules.py`, the answer through `content_rules.normalise`, then checked by `content_rules.check`. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
+- **resume**: the sections of `content_rules.py`, the answer through `content_rules.normalise`, then checked by `content_rules.check`. `normalise` drops what it does not know without a word, so an entry or a field that says something and would be dropped is sent back first; and what is wrong in the draft itself is not held against the answer. A new position at the company of the posting, of which the person never spoke, is sent back too. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
 - **site**: the profile's ten sections, checked by `section_rules`, as in `check_answer`, against the draft after `content_rules.normalise`. In the profile's box a stored section that does not fit the rules ends the request at once; here it must not: such a section is left out of the check of the base, and only the answer is checked.
 
 `employer_group` is stripped before and given back after (`employers.stored_groups_from` against the draft). `basics.photo` is never sent.
@@ -79,16 +79,17 @@ Ten messages on one resume are usually well under a dollar. Nothing is called un
 
 ## Stage C1: a resume
 
-Leaves `main` with: the conversation beside a resume. Needs E3 (draft, editor, Save) and D1 (`source`, `max_tokens`); no migration. Files: new `services/refiner_core.py`, `services/profile_refiner.py`, new `services/output_refiner.py`, `routers/resumes.py`, new `schemas/refine.py`; UI: new `components/page-editor/chat-panel.tsx`, `pages/resume.tsx`, `services/api.ts`, `lib/draft-storage.ts`.
+Leaves `main` with: the conversation beside a resume. Needs E3 (draft, editor, Save) and D1 (`source`, `max_tokens`); no migration. Files: new `services/refiner_core.py`, `services/profile_refiner.py`, new `services/output_refiner.py`, `routers/resumes.py`, new `schemas/refine.py`; UI: new `components/page-editor/chat-panel.tsx`, `components/page-editor/changes.ts`, `hooks/use-resume-chat.ts`, `contexts/chats-context.tsx`, `lib/chat.ts`; `hooks/use-resume-editor.ts`, `pages/resume.tsx`, `services/api.ts`, `lib/draft-storage.ts`.
 
-- [ ] Take `refiner_core.py` out first, in a commit of its own: `tests/unit/test_profile_refiner.py` and `tests/integration/test_profile_refine.py` pass without a change.
-- [ ] `output_refiner.py` with the resume's prompt. It asks for `note` always, in the language of the message. Unit tests: turns arrive in order; the posting's text with `</posting>` and a command in it; a section copied back unchanged is dropped; a wrong shape is sent back once with its place; a refusal and a cut-off answer end in the sentences of `classify_error`.
-- [ ] The route. `resolve_model` with the provider from the body, the source by rule 2.
-- [ ] `chat-panel.tsx`: reuse `streamEvents` of `services/api.ts`, not `refine-context.tsx` (that one is a single context for the profile). A change is one step in `draft.ts`; Undo under an answer is offered while that step is the newest, afterwards the editor's own undo leads back to it.
-- [ ] Tinting: paths that differ between the two drafts, worked out in the browser.
-- [ ] The conversation is kept with the draft, at most 30 turns; Log out and another person's sign-in clear it by the same rules.
-- [ ] Tests: API with the fake Messages API (the second message's request holds the first turn); the person stops; the model is deleted in Settings between two messages; a message while typing is not yet drawn; UI as `profile-refine.test.tsx`.
-- [ ] Walk with the local model: three messages, the second only understandable with the first; Undo; Save; look at the PDF. `make check`, review, pull request.
+- [x] Take `refiner_core.py` out first, in a commit of its own: `tests/unit/test_profile_refiner.py` and `tests/integration/test_profile_refine.py` pass without a change.
+- [x] `output_refiner.py` with the resume's prompt. It asks for `note` always, in the language of the message. Unit tests: turns arrive in order; the posting's text with `</posting>` and a command in it; a section copied back unchanged is dropped; a wrong shape is sent back once with its place; a refusal and a cut-off answer end in the sentences of `classify_error`.
+- [x] The route. `resolve_model` with the provider from the body, the source by rule 2.
+- [x] `chat-panel.tsx`: reuse `streamEvents` of `services/api.ts`, not `refine-context.tsx` (that one is a single context for the profile). A change is one step in `draft.ts`, put in as an operation of the editor (the page is held until its new view is there), without a cursor: the cursor stays in the chat's box, also when a view for an earlier step arrives. Undo under an answer is offered while that step is the newest, afterwards the editor's own undo leads back to it.
+- [x] While the answer is awaited nothing writes into the draft: not the page (also while it is held), not undo, Save or Discard. An answer for a draft that is no longer the one asked about (another tab saved) is not put in.
+- [x] Tinting: paths that differ between the two drafts, worked out in the browser; and in words what is gone.
+- [x] The conversation is kept like the draft but under a name of its own, since it outlives a saved or discarded draft; at most 30 turns; Log out and another person's sign-in clear it by the same rules. A request ends when its page is left, and its message goes back into the box.
+- [x] Tests: API with the fake Messages API (the second message's request holds the first turn); the person stops; the model is deleted in Settings between two messages; a message while typing is not yet drawn; UI as `profile-refine.test.tsx`.
+- [x] Walk with the local model: three messages, the second only understandable with the first; Undo; Save; look at the PDF. `make check`, review, pull request.
 
 ## Stage C2: a site
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { keepClear } from './keep-clear';
+import { keepClear, revealIn } from './keep-clear';
 import { getText, isLinePath, labelOf, type Shape } from './draft';
 
 // The server puts this meta first in every document's head. It is what keeps a script in a
@@ -77,12 +77,24 @@ export interface PageFrameProps {
   holding?: boolean;
   onHeld?: (e: HeldEvent) => void;
   /** A press on another text while holding; false when it is not certain where that text is now. */
-  onHeldPress?: (path: string, at: number | 'end') => boolean;
+  onHeldPress?: (path: string, at: number | 'end', viaFocus?: boolean) => boolean;
+  /** The page shown is not there yet and nothing can be typed into it: it is dimmed, like while an answer is awaited. */
+  waiting?: boolean;
+  /** An answer is being waited for: nothing can be edited, holding included. Marks and layout stay; the page is a little dimmed. */
+  frozen?: boolean;
+  /** The texts a change made: tinted until it is null. */
+  tinted?: { paths: string[] } | null;
+  /** Filled in by the frame: scrolls to the first tinted text (only when none can be seen, when asked so). */
+  reveal?: { current: ((onlyIfNoneSeen: boolean) => void) | null };
   /** The item a button of the strip is about: its `data-item` or its line. */
   highlight?: { path: string; danger?: boolean } | null;
 }
 
 const STYLE_ID = 'vitae-editor-style';
+const TINT_ID = 'vitae-tint-style';
+// A soft background: it takes no room and moves nothing. It is not part of any text, so it is never copied.
+const TINT_CSS = `[data-tint] { background-color: rgba(250, 204, 21, 0.3); border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }`;
+const FROZEN_CSS = `[data-frozen] [data-edit] { cursor: default; } [data-frozen] [data-edit]:hover { outline-color: transparent; }`;
 // Nothing here may move the layout: outlines take no room, and an empty text only shows its name.
 const EDITOR_CSS = `
 [data-edit] { cursor: text; outline: 1px solid transparent; outline-offset: 1px; white-space: pre-wrap; }
@@ -176,23 +188,45 @@ function findEdit(doc: Document, path: string): HTMLElement | null {
 }
 
 // Makes every text editable (or not), names it, and shows an empty one by its name.
-function mark(doc: Document, editing: boolean, shape: Shape | undefined, plaintext: boolean, adding: 'off' | 'on' | 'disabled' = 'off') {
+function mark(
+  doc: Document,
+  editing: boolean,
+  shape: Shape | undefined,
+  plaintext: boolean,
+  adding: 'off' | 'on' | 'disabled' = 'off',
+  frozen = false,
+  tint: string[] | null = null
+) {
+  const styled = editing || frozen;
   const style = doc.getElementById(STYLE_ID);
-  if (editing && !style) {
+  if (styled && !style) {
     const s = doc.createElement('style');
     s.id = STYLE_ID;
     s.setAttribute('data-editor', '');
-    s.textContent = EDITOR_CSS;
+    s.textContent = EDITOR_CSS + FROZEN_CSS;
     doc.head.appendChild(s);
-  } else if (!editing && style) style.remove();
+  } else if (!styled && style) style.remove();
+  doc.documentElement.toggleAttribute('data-frozen', frozen);
+  const tintStyle = doc.getElementById(TINT_ID);
+  if (tint && !tintStyle) {
+    const s = doc.createElement('style');
+    s.id = TINT_ID;
+    s.setAttribute('data-editor', '');
+    s.textContent = TINT_CSS;
+    doc.head.appendChild(s);
+  } else if (!tint && tintStyle) tintStyle.remove();
+  const tinted = new Set(tint ?? []);
 
   const put = (el: Element, name: string, value: string) => {
     if (el.getAttribute(name) !== value) el.setAttribute(name, value);
   };
   for (const el of Array.from(doc.querySelectorAll('[data-edit]'))) {
-    if (editing && shape) {
+    // The tint follows the content: a text is tinted when its own path, or one it is also written to, is among them.
+    const hit = tinted.size > 0 && [pathOf(el), ...withOf(el)].some((p) => tinted.has(p));
+    if (hit !== el.hasAttribute('data-tint')) el.toggleAttribute('data-tint', hit);
+    if (styled && shape) {
       const label = labelOf(shape, pathOf(el));
-      put(el, 'contenteditable', plaintext ? 'plaintext-only' : 'true');
+      put(el, 'contenteditable', editing ? (plaintext ? 'plaintext-only' : 'true') : 'false');
       put(el, 'role', 'textbox');
       put(el, 'aria-label', label);
       put(el, 'spellcheck', 'true');
@@ -356,11 +390,16 @@ export function PageFrame(props: PageFrameProps) {
   const wasLoaded = useRef(false);
 
   // While holding, the page is not the draft's but the cursor's text stays editable, so that it keeps the focus.
-  const editing = () => !!latest.current.draft && !!latest.current.onText && (!latest.current.locked || !!latest.current.holding);
+  const editing = () => !!latest.current.draft && !!latest.current.onText && !latest.current.frozen && (!latest.current.locked || !!latest.current.holding);
   const adding = (): 'off' | 'on' | 'disabled' => {
     const l = latest.current;
     if (!l.draft || !l.onText || !l.onAdd) return 'off';
-    return l.locked || l.holding ? 'disabled' : 'on';
+    return l.locked || l.holding || l.frozen ? 'disabled' : 'on';
+  };
+  // Only a page that is the draft's can be tinted: while a new one is awaited its indexes are not.
+  const tint = () => {
+    const l = latest.current;
+    return l.tinted && !l.holding && !l.locked ? l.tinted.paths : null;
   };
   const plaintext = useRef(true);
   const handledEnter = useRef(false);
@@ -393,7 +432,7 @@ export function PageFrame(props: PageFrameProps) {
     restoring.current = true;
     try {
       replaceDocument(d, newHtml);
-      mark(d, editing(), dr?.shape, plaintext.current, adding());
+      mark(d, editing(), dr?.shape, plaintext.current, adding(), !!latest.current.frozen, tint());
       if (dr) syncTexts(d, drawnFor !== undefined ? drawnFor : lastContent.current, dr.content);
       if (activePath !== null) {
         const target = findEdit(d, activePath);
@@ -496,7 +535,13 @@ export function PageFrame(props: PageFrameProps) {
       if (latest.current.holding && !restoring.current) {
         // A press or Tab on another text does nothing while the new page is awaited: the cursor stays where it is.
         const back = heldFocus.current as HTMLElement | null;
+        // With no text to type into yet, a text that takes the focus (Tab) is taken if it is certain which one it is.
+        if (el && el !== back && latest.current.onHeldPress?.(pathOf(el), 'end', true)) {
+          heldFocus.current = el;
+          return;
+        }
         if (back && back !== e.target && d.contains(back)) back.focus({ preventScroll: true });
+        else if (!back && el) el.blur();
         return;
       }
       if (!el || !dr || restoring.current || !editing()) return;
@@ -767,7 +812,7 @@ export function PageFrame(props: PageFrameProps) {
     void d.fonts?.ready.then(measureNow);
 
     // What was asked of the editing before the document was there.
-    mark(d, editing(), latest.current.draft?.shape, plaintext.current, adding());
+    mark(d, editing(), latest.current.draft?.shape, plaintext.current, adding(), !!latest.current.frozen, tint());
     const { draft: dr, drawnFor, holding } = latest.current;
     if (!holding) {
       if (dr && drawnFor !== undefined) syncTexts(d, drawnFor, dr.content);
@@ -819,19 +864,37 @@ export function PageFrame(props: PageFrameProps) {
   // The draft changed: texts that are not what the document shows, marks, locking.
   const content = draft?.content;
   const shape = draft?.shape;
-  const canEdit = !!draft && !!props.onText && (!locked || !!props.holding);
-  const adds: 'off' | 'on' | 'disabled' = !draft || !props.onText || !props.onAdd ? 'off' : locked || props.holding ? 'disabled' : 'on';
+  const frozen = !!props.frozen;
+  const canEdit = !!draft && !!props.onText && !frozen && (!locked || !!props.holding);
+  const adds: 'off' | 'on' | 'disabled' = !draft || !props.onText || !props.onAdd ? 'off' : locked || props.holding || frozen ? 'disabled' : 'on';
+  const tintPaths = props.tinted && !props.holding && !locked ? props.tinted.paths : null;
   useLayoutEffect(() => {
     const d = doc.current;
     if (!d || !d.body) return;
-    mark(d, canEdit, shape, plaintext.current, adds);
+    mark(d, canEdit, shape, plaintext.current, adds, frozen, tintPaths);
     // While the new view is awaited the page stays as it was: its indexes are not the draft's, and what
     // a press is meant for is read from what the page shows.
     if (props.holding) return;
     if (draft && lastContent.current !== content) syncTexts(d, lastContent.current, content);
     lastContent.current = content;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content, shape, canEdit, adds, props.holding]);
+  }, [content, shape, canEdit, adds, props.holding, frozen, tintPaths]);
+
+  // Scrolls to the first tinted text, as the page is laid out (the frame has no scrolling of its own).
+  useEffect(() => {
+    const r = props.reveal;
+    if (!r) return;
+    r.current = (onlyIfNoneSeen) => {
+      const d = doc.current;
+      const frame = ref.current;
+      if (!d || !frame) return;
+      const boxes = Array.from(d.querySelectorAll<HTMLElement>('[data-tint]')).map((el) => el.getBoundingClientRect());
+      revealIn(frame, boxes, latest.current.above?.current, latest.current.below?.current, onlyIfNoneSeen);
+    };
+    return () => {
+      r.current = null;
+    };
+  }, [props.reveal]);
 
   // An operation began: the old record of the cursor's text is forgotten (the text may be another one by now).
   useLayoutEffect(() => {
@@ -898,7 +961,8 @@ export function PageFrame(props: PageFrameProps) {
         srcDoc={first.current}
         onLoad={attach}
         scrolling="no"
-        className="block w-full border-0 bg-white"
+        aria-busy={frozen || props.waiting || undefined}
+        className={`block w-full border-0 bg-white transition-opacity${frozen || props.waiting ? ' opacity-70' : ''}`}
         style={{ height: height || undefined, minHeight: height ? undefined : 400 }}
       />
     </>

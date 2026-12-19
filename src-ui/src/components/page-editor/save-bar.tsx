@@ -21,6 +21,8 @@ export interface SaveBarProps {
   /** Typed text, or a save nobody answered. */
   unsaved: boolean;
   saving: boolean;
+  /** An answer is being waited for: nothing here can be used. */
+  asking?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   /** Visitors download the new PDF as soon as it is made. */
@@ -69,6 +71,7 @@ export function SaveBar(p: SaveBarProps) {
   const visible =
     p.unsaved || p.canUndo || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
   if (!visible) return null;
+  const busy = p.saving || !!p.asking;
 
   return (
     <div
@@ -81,22 +84,22 @@ export function SaveBar(p: SaveBarProps) {
         {!p.unsaved && <span className="mr-auto" />}
         {/* Not `disabled`: a disabled button drops the focus (after Save by keyboard it fell to nowhere),
             and a press with the pointer must not take the cursor out of the page. */}
-        <Button variant="outline" size="sm" aria-label="Undo" title="Undo" {...soft(!p.canUndo)}
-          onClick={() => p.canUndo && p.onUndo()}>
+        <Button variant="outline" size="sm" aria-label="Undo" title="Undo" {...soft(!p.canUndo || !!p.asking)}
+          onClick={() => p.canUndo && !p.asking && p.onUndo()}>
           <Undo2 className="h-4 w-4 sm:mr-1" />
           <span className="hidden sm:inline">Undo</span>
         </Button>
-        <Button variant="outline" size="sm" aria-label="Redo" title="Redo" {...soft(!p.canRedo)}
-          onClick={() => p.canRedo && p.onRedo()}>
+        <Button variant="outline" size="sm" aria-label="Redo" title="Redo" {...soft(!p.canRedo || !!p.asking)}
+          onClick={() => p.canRedo && !p.asking && p.onRedo()}>
           <Redo2 className="h-4 w-4 sm:mr-1" />
           <span className="hidden sm:inline">Redo</span>
         </Button>
-        <Button variant="outline" size="sm" {...soft(!p.unsaved || p.saving)}
-          onClick={() => p.unsaved && !p.saving && setAsking('discard')}>
+        <Button variant="outline" size="sm" {...soft(!p.unsaved || busy)}
+          onClick={() => p.unsaved && !busy && setAsking('discard')}>
           Discard
         </Button>
-        <Button size="sm" {...soft(!p.unsaved || p.saving || p.conflict)}
-          onClick={() => p.unsaved && !p.saving && !p.conflict && p.onSave()}>
+        <Button size="sm" {...soft(!p.unsaved || busy || p.conflict)}
+          onClick={() => p.unsaved && !busy && !p.conflict && p.onSave()}>
           {p.saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {p.publish ? 'Save and publish' : 'Save'}
         </Button>
@@ -110,10 +113,10 @@ export function SaveBar(p: SaveBarProps) {
         <div className="space-y-2 rounded-md border border-destructive/40 p-3 text-sm">
           <p>This resume was changed somewhere else since you opened it. Your changes are still here, not saved.</p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => setAsking('load')} disabled={p.saving}>
+            <Button variant="outline" size="sm" onClick={() => setAsking('load')} disabled={busy}>
               Load the stored one
             </Button>
-            <Button variant="outline" size="sm" onClick={p.onSaveInstead} disabled={p.saving}>
+            <Button variant="outline" size="sm" onClick={p.onSaveInstead} disabled={busy}>
               Save mine instead
             </Button>
           </div>
@@ -163,8 +166,8 @@ export function SaveBar(p: SaveBarProps) {
             <DialogTitle>{asking === 'load' ? 'Load the stored one?' : 'Discard your changes?'}</DialogTitle>
             <DialogDescription>
               {asking === 'load'
-                ? 'Your changes here are thrown away, and the stored resume is shown instead.'
-                : 'What you typed since the last save is thrown away.'}
+                ? 'Your changes here are thrown away, and the stored resume is shown instead. The conversation stays.'
+                : 'Your changes since the last save are thrown away. The conversation stays.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

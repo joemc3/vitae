@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { hasUnsaved, startDraft, type Base, type DraftState } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
 import { loadDrafts, storeDrafts, type DraftKind, type Drafts } from '@/lib/draft-storage';
-import { isLeaving } from '@/services/api';
+import { isLeaving, isStoringStopped } from '@/services/api';
 
 const SHAPES = { resume: RESUME_SHAPE };
 
@@ -36,7 +36,8 @@ export function DraftsProvider({ personId, children }: { personId: string; child
       ref.current = next;
       setDrafts(next);
       // At each change, not after the next render: a tab closed now still has it.
-      storeDrafts(personId, next);
+      // Not once the page is leaving (Log out): an answer that comes late must not write it back.
+      if (!isStoringStopped()) storeDrafts(personId, next);
     },
     [personId]
   );

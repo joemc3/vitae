@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import { cleaned } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
 import * as api from '@/services/api';
@@ -19,6 +20,7 @@ vi.mock('@/services/api', () => ({
   downloadResume: vi.fn(),
   deleteResume: vi.fn(),
   isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 vi.mock('@/hooks/use-job-postings', () => ({ useJobPostings: () => ({ data: [] }) }));
 
@@ -96,14 +98,14 @@ function open() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <DraftsProvider personId="p1">
+      <DraftsProvider personId="p1"><ChatsProvider personId="p1">
         <Probe />
         <MemoryRouter initialEntries={['/app/resumes/r1']}>
           <Routes>
             <Route path="/app/resumes/:id" element={<ResumePage />} />
           </Routes>
         </MemoryRouter>
-      </DraftsProvider>
+      </ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearStoredDrafts, draftKey, loadDrafts, storeDrafts } from '@/lib/draft-storage';
+import { clearStoredDrafts, draftKey, loadChats, loadDrafts, storeChats, storeDrafts } from '@/lib/draft-storage';
 import { setText, startDraft } from '@/components/page-editor/draft';
 import { RESUME_SHAPE as shape } from '@/components/page-editor/resume-shape';
 
@@ -92,5 +92,76 @@ describe('draft storage', () => {
     sessionStorage.setItem('vitae.profile-forms.p1', '{}');
     clearStoredDrafts();
     expect(Object.keys(sessionStorage)).toEqual(['vitae.profile-forms.p1']);
+  });
+});
+
+describe('conversation storage', () => {
+  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], changed: true, undone: false, saved: false });
+  const chat = (n = 1, box = '') => ({ turns: Array.from({ length: n }, (_, i) => turn(`t${i}`)), box, before: { summary: 'x' }, asking: null });
+
+  it('keeps a conversation under a prefix of its own, apart from the drafts', () => {
+    storeChats('p1', { 'resume:r1': chat(2, 'half') });
+    expect(Object.keys(sessionStorage)).toEqual(['vitae.chat.p1.resume.r1']);
+    // Storing drafts does not remove it.
+    storeDrafts('p1', {});
+    expect(loadChats('p1')['resume:r1']).toEqual(chat(2, 'half'));
+  });
+
+  it('stores nothing for an empty one, and removes what was there', () => {
+    storeChats('p1', { 'resume:r1': chat() });
+    storeChats('p1', { 'resume:r1': { turns: [], box: '', before: null, asking: null } });
+    expect(Object.keys(sessionStorage)).toEqual([]);
+  });
+
+  it('puts a message that was on its way back into the box when loading', () => {
+    storeChats('p1', { 'resume:r1': { ...chat(1, 'next'), asking: 'Shorten it' } });
+    expect(JSON.parse(sessionStorage.getItem('vitae.chat.p1.resume.r1')!).asking).toBe('Shorten it');
+    const back = loadChats('p1')['resume:r1'];
+    expect(back.box).toBe('Shorten it\nnext');
+    expect(back.asking).toBeNull();
+  });
+
+  it('keeps what was renamed, reads an older turn without it, and drops one that is not right', () => {
+    const named = { ...turn('a'), renamed: [{ from: 'Bookkeeper', to: 'Buchhalter' }] };
+    const older: Record<string, unknown> = { ...turn('b') };
+    delete older.renamed;
+    sessionStorage.setItem(
+      'vitae.chat.p1.resume.r1',
+      JSON.stringify({ turns: [named, older, { ...turn('c'), renamed: [{ from: 'x' }] }, { ...turn('d'), renamed: 'x' }], box: '', before: null })
+    );
+    const back = loadChats('p1')['resume:r1'];
+    expect(back.turns.map((t) => t.id)).toEqual(['a', 'b']);
+    expect(back.turns[0].renamed).toEqual([{ from: 'Bookkeeper', to: 'Buchhalter' }]);
+    expect(back.turns[1].renamed).toEqual([]);
+  });
+
+  it('removes another person\'s when loading, and never shows them', () => {
+    storeChats('p2', { 'resume:r9': chat() });
+    storeChats('p1', { 'resume:r1': chat() });
+    expect(Object.keys(loadChats('p1'))).toEqual(['resume:r1']);
+    expect(Object.keys(sessionStorage)).toEqual(['vitae.chat.p1.resume.r1']);
+  });
+
+  it('drops what does not fit and keeps the rest, at most 30 turns', () => {
+    sessionStorage.setItem('vitae.chat.p1.resume.r1', JSON.stringify({ turns: [turn('a'), { id: 5 }, ...Array.from({ length: 40 }, (_, i) => turn(`z${i}`))], box: 3, before: 'no' }));
+    const back = loadChats('p1')['resume:r1'];
+    expect(back.turns).toHaveLength(30);
+    expect(back.box).toBe('');
+    expect(back.before).toBeNull();
+    sessionStorage.setItem('vitae.chat.p1.resume.r2', '{nonsense');
+    expect(loadChats('p1')['resume:r2']).toBeUndefined();
+    expect(sessionStorage.getItem('vitae.chat.p1.resume.r2')).toBeNull();
+  });
+
+  it('is cleared by Log out together with the drafts, and storage that is full or forbidden is ignored', () => {
+    storeChats('p1', { 'resume:r1': chat() });
+    storeDrafts('p1', { 'resume:r1': typed() });
+    sessionStorage.setItem('other', 'kept');
+    clearStoredDrafts();
+    expect(Object.keys(sessionStorage)).toEqual(['other']);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full');
+    });
+    expect(() => storeChats('p1', { 'resume:r1': chat() })).not.toThrow();
   });
 });

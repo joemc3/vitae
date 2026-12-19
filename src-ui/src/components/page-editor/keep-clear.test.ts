@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { keepClear } from './keep-clear';
+import { keepClear, revealIn } from './keep-clear';
 
 const box = (el: HTMLElement, top: number, bottom: number) => {
   el.getBoundingClientRect = () => ({ top, bottom, height: bottom - top }) as DOMRect;
@@ -37,5 +37,20 @@ describe('the cursor is kept clear of the strip and the bar', () => {
     expect(p.scroller.scrollTop).toBe(200);
     keepClear(p.frame, { top: 460, bottom: 480 });
     expect(p.scroller.scrollTop).toBe(200);
+  });
+});
+
+describe('the page goes to the first changed place', () => {
+  it('scrolls it to just under the strip when none can be seen', () => {
+    const p = page();
+    revealIn(p.frame, [{ top: 900, bottom: 920 }, { top: 1000, bottom: 1020 }], p.strip, p.bar, true);
+    expect(p.scroller.scrollTop).toBe(200 + 100 + 900 - 50 - 24);
+  });
+  it('does nothing when one can be seen and that was asked, and goes to the first when it was not', () => {
+    const seen = page();
+    revealIn(seen.frame, [{ top: 900, bottom: 920 }, { top: 250, bottom: 270 }], seen.strip, seen.bar, true);
+    expect(seen.scroller.scrollTop).toBe(200);
+    revealIn(seen.frame, [{ top: 900, bottom: 920 }, { top: 250, bottom: 270 }], seen.strip, seen.bar, false);
+    expect(seen.scroller.scrollTop).toBe(200 + 100 + 900 - 50 - 24);
   });
 });

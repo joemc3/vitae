@@ -105,6 +105,7 @@ export async function saveProfileSection(section: string, base: unknown, value: 
 
 export const synthesizeProfile = vi.fn((): (() => void) => () => {});
 export const isLeaving = () => fake.leaving;
+export const isStoringStopped = () => fake.leaving;
 export const uploadPhoto = vi.fn();
 export const deletePhoto = vi.fn();
 

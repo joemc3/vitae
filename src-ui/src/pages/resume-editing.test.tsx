@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
+import { ChatsProvider, useChats } from '@/contexts/chats-context';
 import { getText } from '@/components/page-editor/draft';
 import * as api from '@/services/api';
 import type { ResumeContentResponse, ResumeResponse } from '@/types/resume';
@@ -20,6 +21,7 @@ vi.mock('@/services/api', () => ({
   downloadResume: vi.fn(),
   deleteResume: vi.fn(),
   isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 vi.mock('@/hooks/use-job-postings', () => ({ useJobPostings: () => ({ data: [] }) }));
 
@@ -61,15 +63,17 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 const reply = (status: number, detail: unknown) => ({ response: { status, data: { detail } } });
 
 let drafts: ReturnType<typeof useDrafts>;
+let chats: ReturnType<typeof useChats>;
 function Probe() {
   drafts = useDrafts();
+  chats = useChats();
   return null;
 }
 
 function Tree({ client, path, person = 'p1' }: { client: QueryClient; path: string; person?: string }) {
   return (
     <QueryClientProvider client={client}>
-      <DraftsProvider personId={person}>
+      <DraftsProvider personId={person}><ChatsProvider personId={person}>
         <Probe />
         <MemoryRouter initialEntries={[path]}>
           <Link to="/app/resumes">to list</Link>
@@ -79,7 +83,7 @@ function Tree({ client, path, person = 'p1' }: { client: QueryClient; path: stri
             <Route path="/app/resumes/:id" element={<ResumePage />} />
           </Routes>
         </MemoryRouter>
-      </DraftsProvider>
+      </ChatsProvider></DraftsProvider>
     </QueryClientProvider>
   );
 }
@@ -597,14 +601,14 @@ describe('A kept draft', () => {
     const client = newClient();
     render(
       <QueryClientProvider client={client}>
-        <DraftsProvider personId="p1">
+        <DraftsProvider personId="p1"><ChatsProvider personId="p1">
           <Probe />
           <MemoryRouter initialEntries={['/app/resumes/r1']}>
             <Routes>
               <Route path="/app/resumes/:id" element={<ResumePage />} />
             </Routes>
           </MemoryRouter>
-        </DraftsProvider>
+        </ChatsProvider></DraftsProvider>
       </QueryClientProvider>
     );
     await settle();
@@ -786,17 +790,20 @@ describe('The list', () => {
     act(() => {
       drafts.edit('resume:r1', { content: { summary: 'a' }, revision: 1 }, (s) => ({ ...s, now: { summary: 'b' } }));
     });
+    act(() => chats.update('resume:r1', (c) => ({ ...c, box: 'a thought' })));
     deleteResume.mockRejectedValueOnce(new Error('Network Error'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete resume' }));
     // The question is as it was.
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Delete$/ }));
     await settle();
     expect(drafts.get('resume:r1')).toBeDefined();
+    expect(chats.chat('resume:r1').box).toBe('a thought');
     fireEvent.click(screen.getByRole('button', { name: 'Delete resume' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Delete$/ }));
     await settle();
     expect(deleteResume).toHaveBeenCalledTimes(2);
     expect(drafts.get('resume:r1')).toBeUndefined();
+    expect(chats.chat('resume:r1').box).toBe('');
   });
 });
 
