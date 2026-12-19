@@ -6,6 +6,18 @@ COMPOSE_DEV := docker compose --profile dev
 COMPOSE_PROD := sudo docker compose -f /opt/vitae/docker-compose.prod.yml
 BACKUP_DIR := backups
 
+# A machine with rootless Podman and no usable Docker socket: compose, the image
+# check and the tests' throwaway PostgreSQL use Podman's socket, which speaks the same
+# API. A DOCKER_HOST that is already set, or a usable Docker socket, is left alone.
+ifeq ($(origin DOCKER_HOST),undefined)
+ifneq ($(shell test -w /var/run/docker.sock && echo yes),yes)
+PODMAN_SOCKET := $(or $(XDG_RUNTIME_DIR),/run/user/$(shell id -u))/podman/podman.sock
+ifneq ($(wildcard $(PODMAN_SOCKET)),)
+export DOCKER_HOST := unix://$(PODMAN_SOCKET)
+endif
+endif
+endif
+
 .PHONY: help
 help:
 	@echo "Vitae targets:"

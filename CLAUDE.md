@@ -110,6 +110,8 @@ make check-image                          # Build the API image and start it wit
 make tidy                                 # Stop and remove this repo's dev containers + network (keeps volumes and data)
 ```
 
+**A Linux machine without the Docker daemon:** the `make` targets use rootless Podman's socket when there is no usable Docker socket (`Makefile`); for a bare `docker compose` or `pytest` set `DOCKER_HOST=unix:///run/user/<uid>/podman/podman.sock`. Host ports of the dev stack are set with `DEV_*_PORT` in `.env`. A real model without a key: a local one through `ANTHROPIC_API_BASE` in `.env`, see `docs/superpowers/plans/2026-12-18-build-order.md`.
+
 ## The API/worker image fetches nothing at start
 
 `vitae-api` and `vitae-worker` run what the image holds. `UV_NO_SYNC=1` stops `uv run` installing anything, and LiteLLM's model table (output limits among it) is downloaded by the build, not at start: it replaces the copy in the installed package and `/app/model-table.json` records where and when it was taken. A Claude model newer than that table gets LiteLLM's 4096-token default until the image is rebuilt. Python packages come from the standard index.
@@ -295,6 +297,8 @@ Practices:
 - At the end of a session run `make tidy`; it stops and removes this repo's dev containers and network (volumes and data are kept).
 
 Design spec (revival): `docs/superpowers/specs/2026-03-30-project-revival-design.md`
+
+Planned, not built: choosing documents for one resume or site, refining by chat, editing on the page. Start at `docs/superpowers/plans/2026-12-18-build-order.md`.
 
 ## Current Phase
 
