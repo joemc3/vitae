@@ -244,7 +244,7 @@ def _loads(text: str) -> object:
 def _parse(text: str) -> dict:
     text = text.strip()
     candidates = [text]
-    fence = re.match(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL)
+    fence = re.match(r"```(?:json)?(.*?)```", text, re.DOTALL)
     if fence:
         candidates.insert(0, fence.group(1).strip())
     if "{" in text and "}" in text[text.index("{") :]:
@@ -275,12 +275,21 @@ def _entries(value: object) -> list[dict]:
 
 
 _YEAR = re.compile(r"(?<!\d)(19\d\d|20\d\d|21\d\d|2200)(?!\d)")
+# What may stand beside a year without changing what it says. Anything else ("2014 - present",
+# "after 2014", "since 2014") is not that year.
+_BESIDE_A_YEAR = frozenset(
+    "spring summer fall autumn winter early mid middle late end beginning start of the in about around approx circa ca c".split()
+)
 
 
 def _the_year(value: object) -> str | None:
-    """The one year (1900 to 2200) a date that cannot be read holds ("Summer 2014"), or None."""
-    years = set(_YEAR.findall(value)) if isinstance(value, str) else set()
-    return years.pop() if len(years) == 1 else None
+    """The year of a date that cannot be read but only names one ("Summer 2014", "mid-2019"), or None."""
+    if not isinstance(value, str):
+        return None
+    years = _YEAR.findall(value)
+    if len(years) != 1 or not set(employers.normalise_text(_YEAR.sub(" ", value)).split()) <= _BESIDE_A_YEAR:
+        return None
+    return years[0]
 
 
 def _clean_section(section: str, entries: list[dict], base: object) -> list[dict]:
@@ -344,9 +353,10 @@ def _clean_section(section: str, entries: list[dict], base: object) -> list[dict
 # What "stands in a text": case, accents and Unicode variants folded, and every space and
 # punctuation mark but "+" and "#" gone from both sides, since a PDF's text breaks words and
 # lines. A name of fewer than five such characters ("EY", "Arm", "3M") is looked for only as
-# whole words, so that "arm" is not found in "farm".
+# whole words, so that "arm" is not found in "farm"; not in a script written without spaces.
 
 SHORT = 5
+_NO_SPACES = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR")
 
 
 def _squash(text: str) -> str:
@@ -377,10 +387,16 @@ class _Corpus:
         squashed = _squash(name)
         if not squashed:
             return False
-        if len(squashed) >= SHORT:
+        unspaced = len(squashed) > 1 and any(unicodedata.name(c, "").startswith(_NO_SPACES) for c in squashed)
+        if len(squashed) >= SHORT or unspaced:
             return any(squashed in t for t in self.squashed)
         phrase = _words(name)
         return phrase.strip() != "" and any(phrase in t for t in self.words)
+
+    def has_year(self, date: object) -> bool:
+        """Whether the year of an entry's date is in a text."""
+        read = employers.parse_date(date)
+        return read is not None and any(re.search(rf"(?<!\d){read[0]}(?!\d)", t) for t in self.words)
 
     def contains(self, squashed: str) -> bool:
         """A piece (a word of four letters and more of a name) anywhere in a text."""
@@ -413,62 +429,83 @@ def _as_written(entry_raw: object) -> str | None:
     return value.strip() or None if isinstance(value, str) else None
 
 
+# Where a line that names an entry ("Programmer at MHT, 2016-2019") is taken apart.
+_BETWEEN = re.compile(r"[,;:|/()\[\]\n\t\u2013\u2014\u2022\u00b7]|\s-\s|\s(?:at|@)\s", re.IGNORECASE)
+
+
+def _written_stands(written: str | None, corpus: _Corpus, nothing: Iterable[object]) -> bool:
+    """Whether what the model says the document wrote is there, whole or a piece of it.
+
+    A piece that says nothing about which entry it is does not count: fewer than two letters
+    (a date), or one of `nothing` (the entry's own title, the person's name).
+    """
+    if not written:
+        return False
+    ignored = {employers.normalise_text(n) for n in nothing}
+    for piece in (written, *_BETWEEN.split(written)):
+        if sum(c.isalpha() for c in piece) < 2 or employers.normalise_text(piece) in ignored:
+            continue
+        if corpus.stands(piece):
+            return True
+    return False
+
+
 def _only_these(
-    section: str, pairs: list[tuple[dict, str | None]], corpus: _Corpus, profile_section: object
+    section: str, pairs: list[tuple[dict, str | None]], corpus: _Corpus, profile: dict
 ) -> tuple[list[dict], int]:
     """The entries whose names stand in a chosen text, and how many were dropped. It leans to keeping.
 
-    `pairs` are entries with the `as_written` the model gave them. A position (or education,
-    or volunteer work) is kept when its company stands in a text; or what the document wrote
-    stands and is more than the title; or its title stands and the company is missing, a
-    placeholder, or not one the profile has (a common title of an entry copied from the
-    profile proves nothing). A named entry is kept when a word of four letters or more of the
-    name stands in a text, or what the document wrote does. An entry with nothing to compare
-    is kept; skills and languages are not checked.
+    `pairs` are entries with the `as_written` the model gave them.
+    - A position, education or volunteer work is kept when its company stands in a text; or
+      what the document wrote does; or its title does and either the company is not one the
+      profile has, or the year it began or ended is there too. (A common title alone proves
+      nothing for an entry that may be copied from the profile.)
+    - A named entry is kept when its name or what the document wrote stands in a text; one that
+      is not the profile's also for one word of four letters or more of its name.
+    - An entry with nothing to compare is kept; skills and languages are not checked.
     """
-    kept = []
-    for entry, written in pairs:
-        if _stands_in_texts(section, entry, written, corpus, profile_section):
-            kept.append(entry)
+    kept = [entry for entry, written in pairs if _stands_in_texts(section, entry, written, corpus, profile)]
     return kept, len(pairs) - len(kept)
 
 
-def _stands_in_texts(section: str, entry: dict, written: str | None, corpus: _Corpus, profile_section: object) -> bool:
+def _stands_in_texts(section: str, entry: dict, written: str | None, corpus: _Corpus, profile: dict) -> bool:
+    own = profile.get("basics")
+    person = own.get("name") if isinstance(own, dict) else None
+    theirs = _entries(profile.get(section))
     if section in _PLACES:
         place_field, title_field = _PLACES[section]
         place, title = entry.get(place_field), entry.get(title_field)
-        if not (isinstance(place, str) and place.strip()) and not (isinstance(title, str) and title.strip()):
+        if not _s(place) and not _s(title):
             return True
-        if any(corpus.stands(n) for n in _company_names(place)):
-            return True
-        if written and employers.normalise_text(written) != employers.normalise_text(title) and corpus.stands(written):
+        if any(corpus.stands(n) for n in _company_names(place)) or _written_stands(written, corpus, (title, person)):
             return True
         if not corpus.stands(title):
             return False
         key = employers.normalise_company(place)
-        theirs = {
-            employers.normalise_company(e.get(place_field))
-            for e in (profile_section if isinstance(profile_section, list) else [])
-            if isinstance(e, dict)
-        }
-        return not key or key in employers.PLACEHOLDERS or key not in theirs
+        if not key or key in employers.PLACEHOLDERS:
+            return True
+        if key not in {employers.normalise_company(e.get(place_field)) for e in theirs}:
+            return True
+        return corpus.has_year(entry.get("start_date")) or corpus.has_year(entry.get("end_date"))
     field = _NAMED.get(section)
-    if field is None:
+    name = entry.get(field) if field else None
+    if not _s(name):
         return True
-    name = entry.get(field)
-    if not (isinstance(name, str) and name.strip()):
+    if corpus.stands(name) or _written_stands(written, corpus, (person,)):
         return True
-    words = _long_words(name)
-    found = any(corpus.contains(w) for w in words) if words else corpus.stands(name)
-    return found or bool(written and corpus.stands(written))
+    if employers.normalise_text(name) in {employers.normalise_text(e.get(field)) for e in theirs}:
+        return False
+    return any(corpus.contains(w) for w in _long_words(name))
 
 
 def _pairs(section: str, raw_entries: object, normalised: object) -> list[tuple[dict, str | None]]:
     """Each entry as `normalise` makes it, with the `as_written` of the entry the model wrote.
 
     `normalise` leaves unknown fields out, so each raw entry is made on its own and the pair
-    kept. A section that is not a list of objects goes the old way, without the field.
+    kept. One object where a list belongs is a list of one.
     """
+    if isinstance(raw_entries, dict):
+        raw_entries = [raw_entries]
     if not isinstance(raw_entries, list):
         return [(e, None) for e in _entries(normalised)]
     pairs = []
@@ -501,7 +538,7 @@ def _source_from(answer: str, profile: dict, documents: list[tuple[str, str]]) -
         if section in _PLACES or section in _NAMED:
             pairs = _pairs(section, raw.get(section), normalised[section])
             # The check comes first, on what the model wrote: the cleaning may change a name's spelling.
-            kept, gone = _only_these(section, pairs, corpus, profile.get(section))
+            kept, gone = _only_these(section, pairs, corpus, profile)
             dropped += gone
             entries = _clean_section(section, kept, profile.get(section))
         else:
@@ -670,42 +707,43 @@ def _skill_items(entries: list[dict]) -> dict[str, str]:
     return items
 
 
-def _tokens(text: str) -> set[str]:
-    return set(employers.normalise_text(text).split())
+# Two common ways to write one skill; compared word by word.
+_SAME_WORD = {
+    "postgres": "postgresql", "k8s": "kubernetes", "golang": "go", "reactjs": "react", "nodejs": "node", "vuejs": "vue",
+}
+
+
+def _said(text: str) -> str:
+    return f" {' '.join(_SAME_WORD.get(w, w) for w in _words(text).split())} "
 
 
 class _Mentions:
-    """Whether a skill or a language is said anywhere in the chosen texts or in the source's own words."""
+    """Whether a skill or a language is named anywhere in the chosen texts or in the source's own words.
 
-    def __init__(self, texts: Iterable[object], source: object):
+    As whole words: "React.js" names React, "JavaScript" does not name Java, nor "C++" C.
+    `basics` is not looked in: the contact details come from the profile, not from a document.
+    """
+
+    def __init__(self, texts: Iterable[object], source: dict):
         pieces = [t[1] if isinstance(t, tuple) and len(t) == 2 else t for t in texts]
-        waiting, strings = [source], []
+        waiting: list = [v for k, v in source.items() if k != "basics"]
         while waiting:  # without recursion: the source may be very deep
             item = waiting.pop()
             if isinstance(item, str):
-                strings.append(item)
+                pieces.append(item)
             elif isinstance(item, dict):
                 waiting.extend(item.values())
             elif isinstance(item, list):
                 waiting.extend(item)
-        self.phrases = [_words(p) for p in pieces + strings if isinstance(p, str)]
-        self.tokens: set[str] = set().union(*(_tokens(p) for p in pieces + strings if isinstance(p, str)), set())
+        self.phrases = [_said(p) for p in pieces if isinstance(p, str)]
+        self.words = {w for p in self.phrases for w in p.split()}
 
     def says(self, item: str) -> bool:
-        """As whole words ("React.js" holds "React"); a one-word name also by its beginning
-        ("Postgres", "PostgreSQL"), when the shorter has six letters. "Java" is not in "JavaScript", "C" not in "C++"."""
-        words = employers.normalise_text(item).split()
-        if not words:
-            return False
+        words = _said(item).split()
+        if len(words) < 2:
+            return bool(words) and words[0] in self.words
         phrase = f" {' '.join(words)} "
-        if any(phrase in p for p in self.phrases):
-            return True
-        if len(words) == 1:
-            one = words[0]
-            return any(
-                min(len(one), len(t)) >= 6 and (t.startswith(one) or one.startswith(t)) for t in self.tokens
-            )
-        return False
+        return any(phrase in p for p in self.phrases)
 
 
 def left_out(profile: object, source: object, texts: Iterable[object] = ()) -> list[dict]:

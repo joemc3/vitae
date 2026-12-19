@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import random
+import time
 import uuid
 from unittest.mock import AsyncMock, patch
 
@@ -197,7 +198,7 @@ def test_folding_and_the_ampersand_and_plus_and_hash():
     assert [e["company"] for e in source["experience"]] == ["Smith and Sons", "SMITH & SONS Ltd", "Cafe Noir"]
     docs = [("cv.txt", "She knows C++.")]
     pairs = [({"name": "C"}, None), ({"name": "C#"}, None), ({"name": "C++"}, None)]
-    kept, gone = ds._only_these("projects", pairs, ds._Corpus(["She knows C++."]), [])
+    kept, gone = ds._only_these("projects", pairs, ds._Corpus(["She knows C++."]), {})
     assert kept == [{"name": "C++"}] and gone == 2  # "C" is not in "C++", nor "C#"
 
 
@@ -562,7 +563,7 @@ def test_a_date_with_one_year_in_it_becomes_the_year():
         [("a.txt", "Interns at Northwind Works")],
         experience=[
             {"company": "Northwind Works", "title": "Intern", "start_date": "Summer 2014", "end_date": "mid 2019"},
-            {"company": "Northwind Works", "title": "Temp", "start_date": "2010", "end_date": "2015 (contract)"},
+            {"company": "Northwind Works", "title": "Temp", "start_date": "2010", "end_date": "end of 2015"},
             {"company": "Northwind Works", "title": "Guest", "start_date": "2012", "end_date": "2013 or 2014"},
         ],
     )
@@ -591,3 +592,88 @@ def test_a_fence_inside_a_text_and_a_brace_without_its_partner_are_read_or_refus
     for text in ("{", "} {", "{{{", "}", "x { y"):
         with pytest.raises(ds._Wrong):
             ds._source_from(text, PROFILE, DOCUMENTS)
+
+
+# --- After the second look of the review ---------------------------------------------------
+
+MHT_PROFILE = {
+    "basics": {"name": "Runa Feld", "website": "https://python.example.com"},
+    "experience": [
+        {"company": "Meridian Health Trust", "title": "Software Engineer", "start_date": "2016", "end_date": "2019"},
+        {"company": "Kestrel Freight", "title": "Consultant", "start_date": "2010", "end_date": "2012"},
+    ],
+    "certifications": [{"name": "Certified Scrum Master"}],
+}
+
+
+def _made(answer: dict, text: str, profile: dict = MHT_PROFILE) -> dict:
+    return ds._source_from(json.dumps(answer), profile, [("cv.txt", text)])
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["MHT", "Programmer at MHT", "Programmer, MHT", "MHT (2016-2019)", "Programmer at MHT, 2016-2019", "Programmer \u2013 MHT"],
+)
+@pytest.mark.parametrize("as_list", [True, False])
+def test_a_corrected_position_is_kept_however_the_document_is_quoted(written, as_list):
+    entry = {"company": "Meridian Health Trust", "title": "Software Engineer", "as_written": written, "start_date": "2016"}
+    source = _made({"experience": [entry] if as_list else entry}, "2016-2019 Programmer at MHT")
+    assert [e["company"] for e in source["experience"]] == ["Meridian Health Trust"]
+    assert "as_written" not in json.dumps(source)
+
+
+def test_a_corrected_company_without_a_quote_is_kept_by_title_and_year_and_a_copied_one_is_not():
+    kept = {"company": "Meridian Health Trust", "title": "Software Engineer", "start_date": "2016", "end_date": "2019"}
+    copied = {"company": "Kestrel Freight", "title": "Consultant", "start_date": "2010", "end_date": "2012"}
+    text = "2016-2019 Software Engineer at MHT. Independent consultant since 2020."
+    assert [e["company"] for e in _made({"experience": [kept, copied]}, text)["experience"]] == ["Meridian Health Trust"]
+
+
+@pytest.mark.parametrize("written", ["a", "2020", "Runa Feld", "Consultant", "Consultant, 2020"])
+def test_a_quote_that_says_nothing_does_not_keep_a_copied_entry(written):
+    copied = {"company": "Kestrel Freight", "title": "Consultant", "start_date": "2010", "as_written": written}
+    source = _made({"basics": {"title": "Consultant"}, "experience": [copied]}, "Runa Feld, a consultant since 2020.")
+    assert "experience" not in source
+
+
+def test_a_named_entry_of_the_profile_needs_more_than_a_common_word():
+    answer = {"basics": {"title": "Accountant"}, "certifications": [{"name": "Certified Scrum Master"}, {"name": "Certified Accountant"}]}
+    assert _made(answer, "A certified public accountant.")["certifications"] == [{"name": "Certified Accountant"}]
+
+
+def test_short_names_in_a_script_without_spaces_are_found():
+    answer = {"experience": [{"company": "\u6771\u829d", "title": "\u6280\u5e2b", "as_written": ""}]}
+    assert _made(answer, "2015\u5e74\u6771\u829d\u5165\u793e\u3001\u6280\u5e2b")["experience"]
+
+
+@pytest.mark.parametrize(
+    ("end", "kept"),
+    [("Summer 2014", "2014"), ("mid-2014", "2014"), ("2014 - present", None), ("after 2014", None), ("since 2014", None), ("2014 - heute", None)],
+)
+def test_only_a_date_that_names_one_year_becomes_that_year(end, kept):
+    answer = {"experience": [{"company": "MHT", "title": "Programmer", "start_date": "2012", "end_date": end}]}
+    entry = _made(answer, "Programmer at MHT")["experience"][0]
+    assert entry.get("end_date") == kept
+    assert entry.get("start_date") == ("2012" if kept else None)
+
+
+def test_left_out_hides_nothing_that_only_looks_alike():
+    profile = {
+        "skills": [{"items": ["Marketing", "Express", "Python", "PostgreSQL", "React", "R&D", "Java", "C"]}],
+        "languages": [{"language": "German"}, {"language": "Russian"}, {"language": "Norwegian"}],
+    }
+    source = {"basics": {"website": "https://python.example.com"}, "skills": [{"items": ["Postgres"]}]}
+    text = "Expressed the market of Germany and Russia. R&D with React.js, JavaScript and C++. Speaks Norwegian."
+    labels = [e["label"] for e in ds.left_out(profile, source, [("cv.txt", text)])]
+    assert labels == ["Marketing", "Express", "Python", "Java", "C", "German", "Russian"]
+
+
+def test_large_texts_and_an_open_fence_take_no_time():
+    rng = random.Random(7)
+    words = ["".join(rng.choices("abcdefghijklmnop", k=7)) for _ in range(50_000)]
+    profile = {"skills": [{"items": [f"{w} {w[::-1]}" if i % 2 else w[::-1] for i, w in enumerate(words[:1000])]}]}
+    started = time.perf_counter()
+    ds.left_out(profile, {}, [("a.txt", " ".join(words))])
+    with pytest.raises(ds._Wrong):
+        ds._parse("```" + "\n" * 20_000)
+    assert time.perf_counter() - started < 5
