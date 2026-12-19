@@ -7,13 +7,17 @@ each complete. Everything it answers is read strictly: a place that cannot be re
 field that does not exist, is told back once with its place and a sentence, never with the
 person's text. Nothing here logs or echoes the message, the draft or the answer.
 
-What differs per kind of content (a resume today, a site later) is one `Description`: the
-kind of content, the prompt and the name used in sentences.
+What differs per kind of content (a resume, a site) is one `Description`: the kind of
+content, the prompt, the name used in sentences, how the facts are written and, for a kind that
+needs it, a step that settles the answer against the draft, its own check of the candidate and
+what to say about what cannot be tinted. The resume's own are the defaults; a site's are in
+`site_refiner`.
 """
 
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -37,6 +41,7 @@ MAX_CHECK_LENGTH = 80
 
 MSG_UNREADABLE = "The AI's answer could not be read. Nothing was changed. Try again, or say it in another way."
 MSG_INVALID = "The AI's answer did not fit a resume. Nothing was changed. Try again, or say it in another way."
+MSG_INVALID_SITE = "The AI's answer did not fit the site. Nothing was changed. Try again, or say it in another way."
 
 TAGS = ("source", "posting", "facts", "before_last_change", "draft", "conversation", "message")
 
@@ -79,17 +84,6 @@ Answer with one JSON object and nothing else:
 {"changes": {"<section>": <the section>, ...}, "note": "..."}"""
 
 
-@dataclass(frozen=True)
-class Description:
-    """What differs between the kinds of content that are changed in a conversation."""
-
-    kind: str  # the key of content_rules.SPECS
-    system_prompt: str
-    noun: str  # as it stands in a sentence
-
-
-RESUME = Description("resume", SYSTEM_PROMPT, "resume")
-
 # How a sentence names one entry of a section.
 _ENTRY_NAMES = {
     "basics": "basics",
@@ -100,6 +94,7 @@ _ENTRY_NAMES = {
     "projects": "a project",
     "publications": "a publication",
     "awards": "an award",
+    "volunteer": "a volunteer entry",
     "languages": "a language",
 }
 _NAME_FIELD = {
@@ -109,7 +104,11 @@ _NAME_FIELD = {
     "projects": "name",
     "publications": "title",
     "awards": "title",
+    "volunteer": "organization",
+    "languages": "language",
 }
+# The field that says what a position, a degree or a role is, beside the place that names it.
+_TITLE_FIELD = {"experience": "title", "education": "degree", "volunteer": "role"}
 _LABELS = {
     "experience": "Experience",
     "education": "Education",
@@ -118,8 +117,10 @@ _LABELS = {
     "publications": "Publications",
     "awards": "Awards",
     "skills": "Skills",
+    "volunteer": "Volunteer work",
+    "languages": "Languages",
 }
-_DATE_FIELDS = frozenset({"start_date", "end_date", "date"})
+_DATE_FIELDS = frozenset({"start_date", "end_date", "date", "date_obtained", "expiration"})
 _BASICS_CHECKED = ("name", "email", "phone", "linkedin", "website")
 
 
@@ -142,6 +143,8 @@ class Change:
     note: str
     check: list[str]
     renamed: list[dict] = field(default_factory=list)  # [{"from", "to"}]: a title or name only reworded
+    unmarked: list[str] = field(default_factory=list)  # changed, seen on the page, but with no mark to tint
+    not_shown: list[str] = field(default_factory=list)  # asked for, and the page does not show it: left out
 
 
 # --- reading what the page sends -----------------------------------------------------------
@@ -231,6 +234,31 @@ def _facts(facts: dict) -> str:
     )
 
 
+@dataclass(frozen=True)
+class Description:
+    """What differs between the kinds of content that are changed in a conversation."""
+
+    kind: str  # the key of content_rules.SPECS
+    system_prompt: str
+    noun: str  # as it stands in a sentence
+    invalid: str = MSG_INVALID  # the sentence for an answer that did not fit, twice
+    facts: Callable[[dict], str] = _facts  # how the facts block is written
+    # (section, field the model may use) -> the field this kind calls it
+    aliases: dict = field(default_factory=lambda: {("experience", "highlights"): "bullets"})
+    extra_sections: tuple = ()  # names an answer may use besides the sections: `settle` takes them out
+    # (section, field) of every address: a new one nobody said is named, apart from the other basics
+    addresses: tuple = ()
+    # settle(case, old, changes) -> (changes, not_shown): the raw answer against the draft, before it is read
+    settle: Callable | None = None
+    # check(case, old, candidate, new_sections) -> the candidate trimmed; raises Wrong or RefineFailed
+    check: Callable | None = None
+    # unmarked(case, old, tidy, sections) -> texts for what changed and has no mark on the page
+    unmarked: Callable | None = None
+
+
+RESUME = Description("resume", SYSTEM_PROMPT, "resume")
+
+
 def build_messages(description: Description, case: Case) -> list[dict]:
     kind = description.kind
     blocks = [_block("source", _json(model_view(case.source)))]
@@ -243,7 +271,7 @@ def build_messages(description: Description, case: Case) -> list[dict]:
                 f"Description: {posting.get('description') or ''}\nRequirements: {_json(posting.get('requirements') or {})}",
             )
         )
-    blocks.append(_block("facts", _facts(case.facts)))
+    blocks.append(_block("facts", description.facts(case.facts)))
     if case.before:
         blocks.append(_block("before_last_change", _json(_model_draft(kind, case.before))))
     blocks.append(_block("draft", _json(_model_draft(kind, case.draft))))
@@ -285,6 +313,7 @@ _NAMING = {
     "projects": (("name",), "the name is"),
     "publications": (("title",), "the title is"),
     "awards": (("title",), "the title is"),
+    "volunteer": (("organization", "role"), "the organization and the role are"),
     "languages": (("language",), "the language is"),
     "skills": (("items",), "the items are"),
 }
@@ -366,11 +395,12 @@ def _prepare(description: Description, name: str, change: object, draft_section:
         for key, value in entry.items():
             if key == employers.GROUP_FIELD:
                 continue
-            if key == "highlights" and name == "experience" and "bullets" not in entry:
-                key = "bullets"  # the profile's word
+            alias = description.aliases.get((name, key))
+            if alias is not None and alias not in entry:
+                key = alias  # the other kind's word for it
             if key not in fields:
                 if content_rules._says_something(value):
-                    note = "bullets is" if key == "highlights" else f"the fields are {', '.join(f for f in fields if f != employers.GROUP_FIELD)}"
+                    note = f"{alias} is" if alias is not None else f"the fields are {', '.join(f for f in fields if f != employers.GROUP_FIELD)}"
                     faults.append(f"{place}, {_short(key)}: this is not a field of {_ENTRY_NAMES[name]}; {note}")
                 continue
             lost(place, key, value)
@@ -414,7 +444,7 @@ def _names(sections: list[dict], name: str, field_name: str) -> set[str]:
 
 def _titles(sections: list[dict], name: str) -> set[str]:
     found = set()
-    field_name = "title" if name == "experience" else "degree"
+    field_name = _TITLE_FIELD[name]
     for content in sections:
         for entry in content.get(name) or []:
             if isinstance(entry, dict):
@@ -449,15 +479,15 @@ def _year_style(text: str, token: str, start: int) -> bool:
     return before.endswith(("'", "\u2019")) or bool(re.search(r"\d{4}\s?[-\u2013/]$", before))
 
 
-def _texts_of(value: object) -> list[str]:
-    """The texts of a section that are not dates."""
+def _texts_of(value: object, apart: frozenset = frozenset()) -> list[str]:
+    """The texts of a section that are not dates (nor `apart`: addresses are looked at as such)."""
     if isinstance(value, str):
         return [value]
     found: list[str] = []
     for entry in value if isinstance(value, list) else []:
         if isinstance(entry, dict):
             for key, item in entry.items():
-                if key not in _DATE_FIELDS and key != employers.GROUP_FIELD:
+                if key not in _DATE_FIELDS and key != employers.GROUP_FIELD and key not in apart:
                     found.extend(_leaves(item))
     return found
 
@@ -521,7 +551,19 @@ def _shares_a_field(new: dict, old: dict, name_field: str) -> bool:
     return False
 
 
-def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[list[str], list[dict]]:
+def _address_key(text: str) -> str:
+    """An address as it is compared: no scheme, no `www.`, no closing slash, no case."""
+    text = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", text.strip().casefold())
+    return re.sub(r"^www\.", "", text).rstrip("/.")
+
+
+def _addresses_in(text: str) -> set[str]:
+    return {_address_key(t) for t in re.findall(r"[^\s,;()<>\"'\[\]]+", text)} - {""}
+
+
+def _what_nobody_said(
+    case: Case, old: dict, new: dict, changed: dict, description: Description = RESUME
+) -> tuple[list[str], list[dict]]:
     """What the answer added that is in no known text: for the owner to look at, never a fault.
 
     Known: the draft, the sections before the last change, the source, and every word the owner
@@ -546,18 +588,20 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
         return bool(name) and f" {name} " in owner
 
     renamed: list[dict] = []
-    for section in ("experience", "education"):
+    for section in ("experience", "education", "volunteer"):
         if not changed.get(section):
             continue
         place_field = _NAME_FIELD[section]
-        title_field = "title" if section == "experience" else "degree"
+        title_field = _TITLE_FIELD[section]
         places = _names(others, section, place_field)
         titles = _titles(others, section)
         degrees = _degree_words(others) if section == "education" else []
         old_entries = [e for e in old.get(section) or [] if isinstance(e, dict)]
         served: set[int] = set()
         for index, entry in enumerate(changed[section]):
-            at, of = _plain(entry.get(place_field) or ""), _plain(entry.get(title_field) or "")
+            # A degree and the field of study are said together, a field nobody said is named too.
+            title_text = " ".join(t for t in (entry.get(title_field), entry.get("field") if section == "education" else None) if t)
+            at, of = _plain(entry.get(place_field) or ""), _plain(title_text)
             if not at and not of:
                 continue
             # Place and title are each looked at. The posting's company is named whatever the
@@ -577,8 +621,8 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
                 if old_one is not None and _plain(old_one.get("title") or ""):
                     renamed.append({"from": old_one.get("title") or "", "to": entry.get("title") or ""})
                     continue
-            add(f"{_LABELS[section]}: " + ", ".join(t for t in (entry.get(title_field), entry.get(place_field)) if t))
-    for section in ("certifications", "projects", "publications", "awards"):
+            add(f"{_LABELS[section]}: " + ", ".join(t for t in (title_text, entry.get(place_field)) if t))
+    for section in ("certifications", "projects", "publications", "awards", "languages"):
         if not changed.get(section):
             continue
         field_name = _NAME_FIELD[section]
@@ -589,7 +633,7 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
             name = _plain(entry.get(field_name) or "")
             if name and not _alike(name, known) and not said(name):
                 of_posting = f" {name} " in posting_text
-                twin = None if of_posting else next((g for g in gone if _shares_a_field(entry, g, field_name)), None)
+                twin = None if of_posting or section == "languages" else next((g for g in gone if _shares_a_field(entry, g, field_name)), None)
                 if twin is not None:
                     gone.remove(twin)
                     renamed.append({"from": twin.get(field_name) or "", "to": entry.get(field_name) or ""})
@@ -607,11 +651,18 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
                 if grown or f" {name} " in posting_text:
                     add(f"{_LABELS['skills']}: {item}")
     known_digits, known_halves = _known_digits(known_text)
+    address_fields = {s_: frozenset(f for s2, f in description.addresses if s2 == s_) for s_, _ in description.addresses}
     for section, value in changed.items():
-        if section == "basics" or value is None:
+        if value is None:
             continue
-        old_texts = set(_texts_of(old.get(section)))
-        for text in _texts_of(value):
+        if section == "basics":
+            # Only the summary is a text with numbers in it; the rest of basics is looked at below.
+            summary, was = (value or {}).get("summary"), (old.get("basics") or {}).get("summary")
+            texts, old_texts = ([summary] if isinstance(summary, str) else []), {was}
+        else:
+            apart = address_fields.get(section, frozenset())
+            texts, old_texts = _texts_of(value, apart), set(_texts_of(old.get(section), apart))
+        for text in texts:
             if text in old_texts:
                 continue
             for found_number in _NUMBER.finditer(text):
@@ -626,9 +677,20 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
     basics_old = old.get("basics") or {}
     compact = _alnum(known_text)
     for key in _BASICS_CHECKED:
+        if ("basics", key) in description.addresses:
+            continue  # named as an address below
         value = basics_new.get(key)
         if isinstance(value, str) and value != basics_old.get(key) and _alnum(value) not in compact:
             add(f"{key.capitalize()}: {value}")
+    if description.addresses:
+        known_addresses = _addresses_in(known_text)
+        for section, key in description.addresses:
+            value = changed.get(section)
+            entries = [value] if isinstance(value, dict) else [e for e in value or [] if isinstance(e, dict)]
+            for entry in entries:
+                address = entry.get(key)
+                if isinstance(address, str) and _address_key(address) not in known_addresses:
+                    add(f"Address: {address}")
     shown: list[dict] = []
     for pair in renamed:
         one = {"from": " ".join(pair["from"].split())[:MAX_CHECK_LENGTH], "to": " ".join(pair["to"].split())[:MAX_CHECK_LENGTH]}
@@ -637,13 +699,36 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[
     return found[:MAX_CHECKS], shown[:MAX_RENAMED]
 
 
+def _checked_as_resume(kind: str, old: dict, candidate: dict, new_sections: dict) -> dict:
+    """The candidate trimmed and checked as `content_rules.check` does; Wrong for a fault of the answer's."""
+    faults: list[str] = []
+    try:
+        return content_rules.check(kind, candidate)
+    except content_rules.ContentRefused as refused:
+        if any(not p["loc"] for p in refused.problems):
+            raise RefineFailed(f"{content_rules.MSG_TOO_BIG} Nothing was changed.", "too_big") from None
+        for problem in refused.problems:
+            if problem["loc"] == ["basics", "name"]:
+                # Only a name the answer took away: a draft that had none is not its fault.
+                if "basics" in new_sections and (old.get("basics") or {}).get("name"):
+                    faults.append("basics, name: the name cannot be removed")
+            elif problem["loc"] and problem["loc"][0] in new_sections:
+                faults.append(f"{'.'.join(str(p) for p in problem['loc'])}: {problem['msg']}")
+        if faults:
+            raise Wrong("shape", _told(faults))
+        return content_rules.tidied(kind, candidate)
+
+
 def check_answer(text: str, case: Case, description: Description = RESUME) -> Change:
     """The model's answer as a change, or Wrong (told back once), or RefineFailed (no second try)."""
     kind = description.kind
     spec = content_rules.SPECS[kind]
-    changes, note = parse_answer(text, spec, description.noun, MAX_NOTE)
+    changes, note = parse_answer(text, [*spec, *description.extra_sections], description.noun, MAX_NOTE)
     old = content_rules.tidied(kind, case.draft)
     faults: list[str] = []
+    not_shown: list[str] = []
+    if description.settle is not None:
+        changes, not_shown = description.settle(case, old, changes)
 
     new_sections: dict = {}  # name -> normalised section, or None when nothing is left
     for name, change in changes.items():
@@ -667,21 +752,10 @@ def check_answer(text: str, case: Case, description: Description = RESUME) -> Ch
             candidate.pop(name, None)
         else:
             candidate[name] = value
-    try:
-        tidy = content_rules.check(kind, candidate)
-    except content_rules.ContentRefused as refused:
-        if any(not p["loc"] for p in refused.problems):
-            raise RefineFailed(f"{content_rules.MSG_TOO_BIG} Nothing was changed.", "too_big") from None
-        for problem in refused.problems:
-            if problem["loc"] == ["basics", "name"]:
-                # Only a name the answer took away: a draft that had none is not its fault.
-                if "basics" in new_sections and (old.get("basics") or {}).get("name"):
-                    faults.append("basics, name: the name cannot be removed")
-            elif problem["loc"] and problem["loc"][0] in new_sections:
-                faults.append(f"{'.'.join(str(p) for p in problem['loc'])}: {problem['msg']}")
-        if faults:
-            raise Wrong("shape", _told(faults))
-        tidy = content_rules.tidied(kind, candidate)
+    if description.check is not None:
+        tidy = description.check(case, old, candidate, new_sections)
+    else:
+        tidy = _checked_as_resume(kind, old, candidate, new_sections)
 
     sections: dict = {}
     for name in new_sections:
@@ -689,20 +763,24 @@ def check_answer(text: str, case: Case, description: Description = RESUME) -> Ch
             sections[name] = tidy.get(name)
 
     posting_company = _plain((case.posting or {}).get("company") or "")
-    if posting_company and sections.get("experience"):
-        known = _names([old, case.before or {}, case.source], "experience", "company")
+    if posting_company:
         owner = f" {_plain(' '.join([*(t['you'] for t in case.turns), case.message]))} "
-        if posting_company not in known and f" {posting_company} " not in owner:
-            for i, entry in enumerate(sections["experience"], 1):
-                if _plain(entry.get("company") or "") == posting_company:
-                    faults.append(f"experience {i}: the owner never worked at the company of the posting")
+        for section, said_it in (("experience", "worked at"), ("volunteer", "volunteered at")):
+            if not sections.get(section):
+                continue
+            known = _names([old, case.before or {}, case.source], section, _NAME_FIELD[section])
+            if posting_company not in known and f" {posting_company} " not in owner:
+                for i, entry in enumerate(sections[section], 1):
+                    if _plain(entry.get(_NAME_FIELD[section]) or "") == posting_company:
+                        faults.append(f"{section} {i}: the owner never {said_it} the {'company' if section == 'experience' else 'organization'} of the posting")
     if faults:
         raise Wrong("shape", _told(faults))
 
     if not note:
         note = f"Changed: {', '.join(sections)}." if sections else "Nothing was changed."
-    check, renamed = _what_nobody_said(case, old, tidy, sections)
-    return Change(sections=sections, note=note, check=check, renamed=renamed)
+    check, renamed = _what_nobody_said(case, old, tidy, sections, description)
+    unmarked = description.unmarked(case, old, tidy, sections) if description.unmarked is not None else []
+    return Change(sections=sections, note=note, check=check, renamed=renamed, unmarked=unmarked, not_shown=not_shown)
 
 
 def _groups_back(entries: list, draft: object, before: object) -> list:
@@ -735,10 +813,10 @@ def _told(faults: list[str]) -> str:
     return f"These changes were refused (places count from 1): {shown}."
 
 
-def _failed(wrong: Wrong) -> RefineFailed:
+def _failed(wrong: Wrong, description: Description = RESUME) -> RefineFailed:
     if wrong.kind == "json":
         return RefineFailed(MSG_UNREADABLE, "unreadable")
-    return RefineFailed(MSG_INVALID, "invalid")
+    return RefineFailed(description.invalid, "invalid")
 
 
 async def propose(
@@ -750,7 +828,8 @@ async def propose(
     """
     messages = build_messages(description, case)
     return await ask_twice(
-        db, user_id, model, messages, lambda answer: check_answer(answer, case, description), _failed,
+        db, user_id, model, messages, lambda answer: check_answer(answer, case, description),
+        lambda wrong: _failed(wrong, description),
         timeout=REFINE_TIMEOUT_SECONDS, max_tokens=MAX_TOKENS, end_read=True,
     )
 

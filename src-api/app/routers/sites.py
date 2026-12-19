@@ -14,7 +14,10 @@ from app.models.job_posting import JobPosting
 from app.models.profile import Profile
 from app.models.site import Site
 from app.models.user import User
+from app.routers import refining
+from app.routers.ai_stream import refine_stream
 from app.routers.document_choice import chosen, require_model
+from app.schemas.refine import OutputRefineRequest
 from app.schemas.sites import (
     AgainRequest,
     PortfolioGenerateRequest,
@@ -29,7 +32,17 @@ from app.schemas.sites import (
     SiteViewResponse,
     TargetedGenerateRequest,
 )
-from app.services import content_rules, output_content, site_printed, site_service, site_view
+from app.services import (
+    content_rules,
+    output_content,
+    output_refiner,
+    profile_service,
+    site_printed,
+    site_refiner,
+    site_service,
+    site_view,
+)
+from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.public_files import remove_site_files
 from app.services.resume_service import has_public_resume
@@ -46,6 +59,7 @@ POSTING_GONE = (
     "The site stays as it is."
 )
 BEING_MADE_ALREADY = "This site is being made already."
+SSE_KEEPALIVE_SECONDS = refining.SSE_KEEPALIVE_SECONDS
 
 
 def _to_response(site, stale: bool = False, posting: tuple[str, str] | None = None) -> SiteResponse:
@@ -553,3 +567,79 @@ async def delete_site(
     await asyncio.to_thread(remove_site_files, output_path)
 
     return None
+
+
+@router.post("/{site_id}/refine")
+async def refine_site(
+    site_id: uuid.UUID,
+    request: OutputRefineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """A change to the site's text asked for in a conversation, answered as a stream that ends with
+    one `change` or one `error`. Stores nothing and changes no row. Nothing of the message, the
+    text or the answer is logged: only the person's id and the kind of failure.
+
+    What the model may use besides the text is told by `site_service.chat_source`: the source of
+    the chosen documents, the profile only when the site has no choice of documents, else nothing
+    but the site's own text. The profile is never read for a site made from chosen documents."""
+    user_id = uuid.UUID(current_user["id"])
+    site = await _openable_site(db, site_id, user_id)
+    try:
+        model = await resolve_model(db, user_id, provider=request.provider)
+    except NoModelConfigured as e:
+        logger.warning("Site refine refused for user %s: no model", user_id)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    message = refining.read_message(request)
+    draft = refining.read_draft("site", request)
+
+    # Everything the call needs is read now, as plain data; the transaction ends before the call.
+    # The choice and what it speaks of are read in one query: a making that starts in between must
+    # not be able to give the profile to a row that has documents.
+    row = (
+        await db.execute(
+            select(
+                Site.documents, Site.source_read_at, Site.source, Site.content, Site.status, Site.build_from
+            ).where(Site.id == site.id, Site.user_id == user_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    if row.status in ("queued", "generating") and row.build_from == "profile":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=site_service.BEING_MADE)
+    chat_source = site_service.chat_source(row)
+    if chat_source == "documents":
+        source = row.source if isinstance(row.source, dict) else {}
+    elif chat_source == "text":
+        source = content_rules.normalise("site", row.content)
+    else:
+        source = await profile_service.read_data(db, user_id) or {}
+    posting = await refining.read_posting(db, site.job_posting_id, user_id)
+    case = output_refiner.Case(
+        draft=draft,
+        message=message,
+        source=source if isinstance(source, dict) else {},
+        posting=posting,
+        facts={
+            "today": output_refiner.today(),
+            "kind": site.type,
+            "theme": site.theme,
+            "source": chat_source,
+            "posting_gone": site.type == "targeted" and posting is None,
+        },
+        before=output_refiner.read_before("site", request.before),
+        turns=output_refiner.read_turns(request.turns),
+    )
+    await db.commit()
+
+    return refine_stream(
+        logger=logger,
+        log_name="Site refine",
+        user_id=user_id,
+        statuses=["Reading your site...", "Asking the AI for a change..."],
+        start=lambda: output_refiner.propose(db, user_id, model, site_refiner.SITE, case),
+        result=refining.change_event,
+        keepalive=SSE_KEEPALIVE_SECONDS,
+        unexpected=refining.CHANGE_FAILED,
+    )

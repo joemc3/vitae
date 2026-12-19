@@ -131,7 +131,12 @@ function parseTurn(v: unknown): Turn | null {
   if (!isStrings(check) || !isStrings(removed)) return null;
   if (!Array.isArray(renamed) || !renamed.every((r) => isObject(r) && typeof r.from === 'string' && typeof r.to === 'string')) return null;
   if (typeof changed !== 'boolean' || typeof undone !== 'boolean' || typeof saved !== 'boolean') return null;
-  return { id, you, answer, check, removed, renamed: renamed.map((r) => ({ from: r.from as string, to: r.to as string })), changed, undone, saved };
+  // Lists an older page did not know: missing, or not a list of texts, is empty.
+  const unmarked = isStrings(v.unmarked) ? v.unmarked : [];
+  const notShown = isStrings(v.notShown) ? v.notShown : [];
+  return {
+    id, you, answer, check, removed, renamed: renamed.map((r) => ({ from: r.from as string, to: r.to as string })), unmarked, notShown, changed, undone, saved,
+  };
 }
 
 function parseChat(raw: string | null): Chat | null {
@@ -145,7 +150,9 @@ function parseChat(raw: string | null): Chat | null {
     const before = isObject(v.before) ? v.before : null;
     // A message that was on its way when the tab was left goes back into the box.
     const asking = typeof v.asking === 'string' && v.asking.trim() ? v.asking : null;
-    return { turns: kept, box: asking ? putBack(box, asking) : box, before, asking: null };
+    const chat: Chat = { turns: kept, box: asking ? putBack(box, asking) : box, before, asking: null };
+    if (typeof v.revision === 'number' && Number.isInteger(v.revision) && v.revision >= 0) chat.revision = v.revision;
+    return chat;
   } catch {
     return null;
   }
@@ -184,7 +191,7 @@ export function storeChats(personId: string, chats: Chats) {
   try {
     const wanted = new Map<string, string>();
     for (const [key, c] of Object.entries(chats)) {
-      if (hasSomething(c)) wanted.set(storedChatName(personId, key), JSON.stringify({ turns: c.turns, box: c.box, before: c.before, asking: c.asking }));
+      if (hasSomething(c)) wanted.set(storedChatName(personId, key), JSON.stringify({ turns: c.turns, box: c.box, before: c.before, asking: c.asking, revision: c.revision }));
     }
     const mine = `${CHAT_PREFIX}${personId}.`;
     for (const name of Object.keys(s)) if (name.startsWith(mine) && !wanted.has(name)) s.removeItem(name);

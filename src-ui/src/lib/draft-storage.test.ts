@@ -96,7 +96,7 @@ describe('draft storage', () => {
 });
 
 describe('conversation storage', () => {
-  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], changed: true, undone: false, saved: false });
+  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, saved: false });
   const chat = (n = 1, box = '') => ({ turns: Array.from({ length: n }, (_, i) => turn(`t${i}`)), box, before: { summary: 'x' }, asking: null });
 
   it('keeps a conversation under a prefix of its own, apart from the drafts', () => {
@@ -119,6 +119,32 @@ describe('conversation storage', () => {
     const back = loadChats('p1')['resume:r1'];
     expect(back.box).toBe('Shorten it\nnext');
     expect(back.asking).toBeNull();
+  });
+
+  it('keeps the two lists and the revision, and reads an older turn or a wrong type as empty and no number', () => {
+    const full = { ...turn('a'), unmarked: ['LinkedIn: https://a.example.com'], notShown: ['Awards'] };
+    const older: Record<string, unknown> = { ...turn('b') };
+    delete older.unmarked;
+    delete older.notShown;
+    const wrong = { ...turn('c'), unmarked: 'x', notShown: [1] };
+    sessionStorage.setItem('vitae.chat.p1.site.s1', JSON.stringify({ turns: [full, older, wrong], box: '', before: null, revision: 4 }));
+    const back = loadChats('p1')['site:s1'];
+    expect(back.turns[0].unmarked).toEqual(['LinkedIn: https://a.example.com']);
+    expect(back.turns[0].notShown).toEqual(['Awards']);
+    expect(back.turns[1].unmarked).toEqual([]);
+    expect(back.turns[2].unmarked).toEqual([]);
+    expect(back.turns[2].notShown).toEqual([]);
+    expect(back.revision).toBe(4);
+    sessionStorage.setItem('vitae.chat.p1.site.s2', JSON.stringify({ turns: [full], box: '', before: null, revision: 'x' }));
+    sessionStorage.setItem('vitae.chat.p1.site.s3', JSON.stringify({ turns: [full], box: '', before: null, revision: 1.5 }));
+    sessionStorage.setItem('vitae.chat.p1.site.s4', JSON.stringify({ turns: [full], box: '', before: null }));
+    const more = loadChats('p1');
+    expect(more['site:s2'].revision).toBeUndefined();
+    expect(more['site:s3'].revision).toBeUndefined();
+    expect(more['site:s4'].revision).toBeUndefined();
+    // And it is written back with the revision.
+    storeChats('p1', { 'site:s1': back });
+    expect(JSON.parse(sessionStorage.getItem('vitae.chat.p1.site.s1')!).revision).toBe(4);
   });
 
   it('keeps what was renamed, reads an older turn without it, and drops one that is not right', () => {

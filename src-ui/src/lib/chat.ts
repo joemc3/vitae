@@ -24,6 +24,10 @@ export interface Turn {
   removed: string[];
   /** What the change gave another name (the server tells; an older server or a kept conversation has none). */
   renamed: Renamed[];
+  /** Changes that can be seen on the page but have no colour there (a site: LinkedIn, a location, an address). */
+  unmarked: string[];
+  /** What the answer wanted to change and the page does not show: it was left out. */
+  notShown: string[];
   /** The answer changed the draft. */
   changed: boolean;
   /** Taken back: by undo, or because the draft was thrown away. */
@@ -40,6 +44,8 @@ export interface Chat {
   before: Record<string, unknown> | null;
   /** The message of a request that runs: kept, so that a reload does not lose it. */
   asking: string | null;
+  /** The revision of the stored text the turns speak of. Missing in a conversation kept by an older page. */
+  revision?: number;
 }
 
 export const MAX_TURNS = 30;
@@ -61,9 +67,32 @@ export function putBack(box: string, message: string): string {
 }
 
 /** An answered message: kept, the oldest going when there are more than 30. */
-export function addTurn(chat: Chat, turn: Turn, before: Record<string, unknown> | null): Chat {
+export function addTurn(chat: Chat, turn: Turn, before: Record<string, unknown> | null, revision?: number): Chat {
   const turns = [...chat.turns, turn].slice(-MAX_TURNS);
-  return { ...chat, turns, before: turn.changed ? before : chat.before, asking: null };
+  const next: Chat = { ...chat, turns, before: turn.changed ? before : chat.before, asking: null };
+  if (revision !== undefined) next.revision = revision;
+  return next;
+}
+
+/**
+ * Our own save (or a stored text found to be ours) is stored at `revision`: the turns speak of it.
+ * Said before the page reads the new text, so that it is never taken for somebody else's.
+ */
+export function rememberRevision(chat: Chat, revision: number): Chat {
+  return chat.turns.length === 0 || chat.revision === revision ? chat : { ...chat, revision };
+}
+
+/**
+ * The page has the stored text at `revision` and no draft. A conversation that spoke of an earlier
+ * text no longer has its changes in the page: they are told undone and the old sections forgotten
+ * (the caller forgets the undo steps). One kept by an older page has no number: nothing is told,
+ * the number is taken. Returns the same chat when nothing differs.
+ */
+export function tellRevision(chat: Chat, revision: number): Chat {
+  if (chat.turns.length === 0 || chat.revision === revision) return chat;
+  if (chat.revision === undefined) return { ...chat, revision };
+  if (revision < chat.revision) return chat;
+  return afterReplaced(chat, revision);
 }
 
 /** What the server is told of the conversation: the last ten turns. */
@@ -126,8 +155,14 @@ export function afterThrownAway(turns: Turn[]): Turn[] {
   return turns.map((t) => (t.changed && t.undone === t.saved ? { ...t, undone: !t.saved } : t));
 }
 
-/** Something else was stored and the draft begun anew (another tab, an earlier version put back): no change here is in the page now. */
-export function afterReplaced(chat: Chat): Chat {
+/**
+ * Something else was stored and the draft begun anew (another tab, an earlier version put back, a new
+ * making): no change here is in the page now. `revision` is the stored text that stands now, when known.
+ */
+export function afterReplaced(chat: Chat, revision?: number): Chat {
   const turns = chat.turns.some((t) => t.changed && !t.undone) ? chat.turns.map((t) => (t.changed && !t.undone ? { ...t, undone: true } : t)) : chat.turns;
-  return turns === chat.turns && chat.before === null ? chat : { ...chat, turns, before: null };
+  const same = turns === chat.turns && chat.before === null;
+  const numbered = revision !== undefined && chat.turns.length > 0 && chat.revision !== revision;
+  if (same && !numbered) return chat;
+  return { ...chat, turns, before: null, ...(numbered ? { revision } : {}) };
 }

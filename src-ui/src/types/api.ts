@@ -299,6 +299,11 @@ export interface SiteResponse {
   left_out?: LeftOutEntry[] | null;
   /** "reading" while the chosen documents are being read. */
   step?: 'reading' | null;
+  /**
+   * What the conversation beside the page may use besides the text: what was read from the chosen
+   * documents, the profile, or only the site's last saved text. Missing from an older API.
+   */
+  chat_source?: 'documents' | 'profile' | 'text';
   generated_at: string | null;
   created_at: string;
   updated_at: string;
@@ -383,4 +388,13 @@ export interface TestConnectionResponse {
   provider: string;
   status: string;
   message: string | null;
+}
+
+/** A change asked for beside a site: the page as it is now, and the conversation so far. */
+export interface RefineSiteRequest {
+  provider: string;
+  message: string;
+  content: SiteContent;
+  turns: { you: string; answer: string; undone: boolean }[];
+  before: Record<string, unknown> | null;
 }

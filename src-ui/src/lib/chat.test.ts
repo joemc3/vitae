@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   addTurn, afterThrownAway, beforeForRequest, canUndoTurn, emptyChat, markSaved, putBack, reconcile, saveReason, turnsForRequest,
-  inEffectIds, type Step, type Turn,
+  inEffectIds, afterReplaced, rememberRevision, tellRevision, type Chat, type Step, type Turn,
 } from './chat';
 
 const turn = (id: string, extra: Partial<Turn> = {}): Turn => ({
-  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], renamed: [], changed: true, undone: false, saved: false, ...extra,
+  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], renamed: [], unmarked: [], notShown: [], changed: true, undone: false, saved: false, ...extra,
 });
 
 describe('the box', () => {
@@ -99,5 +99,55 @@ describe('what became of a change', () => {
   it('is there again, when the draft is thrown away, if it was saved', () => {
     const turns = [turn('a'), turn('b', { saved: true, undone: true }), turn('c', { changed: false }), turn('d', { saved: true })];
     expect(afterThrownAway(turns).map((t) => t.undone)).toEqual([true, false, false, false]);
+  });
+});
+
+describe('the revision the turns speak of', () => {
+  const chatAt = (revision?: number, turns = [turn('a')]): Chat => ({ turns, box: '', before: { summary: 'one' }, asking: null, ...(revision === undefined ? {} : { revision }) });
+
+  it('is taken when a turn is added', () => {
+    expect(addTurn(emptyChat, turn('a'), null, 3).revision).toBe(3);
+    expect(addTurn(chatAt(2), turn('b'), null).revision).toBe(2);
+  });
+
+  it('is remembered after our own save, only where there are turns, and not twice', () => {
+    expect(rememberRevision(emptyChat, 4)).toBe(emptyChat);
+    const c = chatAt(1);
+    expect(rememberRevision(c, 1)).toBe(c);
+    expect(rememberRevision(c, 2).revision).toBe(2);
+    expect(rememberRevision(c, 2).turns).toBe(c.turns);
+  });
+
+  it('tells nothing for the same or an older revision, and nothing for an empty conversation', () => {
+    const c = chatAt(3);
+    expect(tellRevision(c, 3)).toBe(c);
+    expect(tellRevision(c, 2)).toBe(c);
+    expect(tellRevision(emptyChat, 9)).toBe(emptyChat);
+  });
+
+  it('takes the number of a conversation that has none, and tells nothing', () => {
+    const c = chatAt();
+    const next = tellRevision(c, 5);
+    expect(next.revision).toBe(5);
+    expect(next.turns).toBe(c.turns);
+    expect(next.before).toEqual({ summary: 'one' });
+  });
+
+  it('tells the changed turns undone, forgets the old sections and takes the number when the stored text is newer', () => {
+    const c = chatAt(1, [turn('a'), turn('b', { changed: false }), turn('c', { undone: true })]);
+    const next = tellRevision(c, 2);
+    expect(next.turns.map((t) => t.undone)).toEqual([true, false, true]);
+    expect(next.before).toBeNull();
+    expect(next.revision).toBe(2);
+    // A second look at it changes nothing.
+    expect(tellRevision(next, 2)).toBe(next);
+  });
+
+  it('afterReplaced brings the revision along when it is given, and is as before when it is not', () => {
+    expect(afterReplaced(chatAt(1), 7).revision).toBe(7);
+    expect(afterReplaced(chatAt(1)).revision).toBe(1);
+    expect(afterReplaced(emptyChat, 7)).toBe(emptyChat);
+    const done = { ...chatAt(7), before: null, turns: [turn('a', { undone: true })] };
+    expect(afterReplaced(done, 7)).toBe(done);
   });
 });
