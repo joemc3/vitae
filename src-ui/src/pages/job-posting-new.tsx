@@ -105,8 +105,10 @@ export default function JobPostingNewPage() {
   const populateForm = (draft: Partial<JobPostingCreate>, from: string) => {
     const req = draft.requirements;
     // Typed for this posting (by hand before it was read, or read a second time): it stays.
-    const kept = source === null || source === from ? edited.filter((f) => !blank(form[f])) : [];
-    if (source !== null && source !== from) setAside();
+    // A description typed by hand is a posting of its own, not a gap of this one.
+    const same = source === from || (source === null && !edited.includes('description'));
+    const kept = same ? edited.filter((f) => !blank(form[f])) : [];
+    if (!same) setAside();
     const value = (f: Field) => (kept.includes(f) ? form[f] : text(draft[f]));
     setSource(from);
     setEdited(kept);
@@ -115,7 +117,7 @@ export default function JobPostingNewPage() {
         title: value('title'),
         company: value('company'),
         description: value('description'),
-        source_url: text(draft.source_url) || null,
+        source_url: (source === from && form.source_url) || text(draft.source_url) || null,
         raw_text: text(draft.raw_text) || null,
         requirements: req && typeof req === 'object' && !Array.isArray(req) ? req : null,
       },
@@ -170,7 +172,7 @@ export default function JobPostingNewPage() {
       title: '',
       company: '',
       description: from === 'text' || (from === 'manual' && rawText.trim()) ? rawText : '',
-      source_url: from === 'url' ? asAddress(url) : from === 'text' ? failedUrl : null,
+      source_url: from === 'url' ? asAddress(url) : failedUrl,
       raw_text: from !== 'url' && rawText.trim() ? rawText : null,
       requirements: null,
     };
@@ -203,6 +205,7 @@ export default function JobPostingNewPage() {
         title: form.title.trim(),
         company: form.company.trim(),
         description: form.description.trim(),
+        source_url: form.source_url?.trim() || null,
       });
       navigate('/app/job-postings');
     } catch (err) {
@@ -353,6 +356,15 @@ export default function JobPostingNewPage() {
                       : 'This is the whole text you gave. Cut it down to the posting if you like.'}
                   </p>
                 )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="source_url">Web address (optional)</Label>
+                <Input
+                  id="source_url"
+                  value={form.source_url ?? ''}
+                  onChange={(e) => setForm({ ...form, source_url: e.target.value || null })}
+                />
               </div>
 
               {saveError && (

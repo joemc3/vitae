@@ -125,6 +125,9 @@ class TestAnswersInAnotherShape:
             json.dumps([{"note": "x"}, REAL]),
             "```json\n{\"note\": 1}\n```\n```json\n" + json.dumps(REAL) + "\n```",
             'In the form {"title": "string"} this is: ' + json.dumps(REAL),
+            json.dumps({**REAL, "title": "Cook"}) + " Corrected: " + json.dumps(REAL),
+            '{"title": "string — the job title", "company": "string — the company name"} ' + json.dumps(REAL),
+            json.dumps({"job": REAL, "requirements": {"skills": ["Rye"]}}),
         ],
     )
     def test_the_posting_is_found(self, answer):
@@ -283,9 +286,9 @@ class TestFetchPage:
             (httpx.ConnectTimeout("slow"), "timeout"),
             (httpx.ReadTimeout("slow"), "timeout"),
             (httpx.TooManyRedirects("loop"), "redirects"),
-            (httpx.InvalidURL("bad"), "not_address"),
+            (httpx.InvalidURL("bad"), "unreachable"),
             (httpx.UnsupportedProtocol("a redirect to ftp"), "unreachable"),
-            (UnicodeError("label"), "not_address"),
+            (UnicodeError("label"), "unreachable"),
         ],
     )
     async def test_errors(self, error, kind):

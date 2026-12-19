@@ -221,6 +221,26 @@ describe('reading a second time', () => {
     expect(field('Company')).toHaveValue('Typed Bistro');
   });
 
+  it('sets a posting typed whole by hand aside when another is read', async () => {
+    vi.mocked(api.parseJobPosting).mockResolvedValue(draft({ requirements: { required_skills: ['B skill'] } }));
+    vi.mocked(api.createJobPosting).mockResolvedValue({} as never);
+    renderPage();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Manual Entry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter details manually' }));
+    type('Job Title', 'Host');
+    type('Company', 'Typed Bistro');
+    type('Description', 'Greet guests.');
+    await pasteAndExtract();
+    expect(field('Job Title')).toHaveValue('Line Cook');
+    fireEvent.click(screen.getByRole('button', { name: 'Put it back' }));
+    expect(field('Job Title')).toHaveValue('Host');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Job Posting' }));
+    await settle();
+    expect(vi.mocked(api.createJobPosting).mock.calls[0][0]).toMatchObject({
+      title: 'Host', description: 'Greet guests.', requirements: null, raw_text: null,
+    });
+  });
+
   it('shows another posting as it is and can put the earlier one back', async () => {
     vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft({ company: '' }));
     renderPage();
@@ -266,7 +286,9 @@ describe('reading a second time', () => {
     fireEvent.change(screen.getByPlaceholderText(/jobs\.example/), { target: { value: 'jobs.example.com/1' } });
     await extractAgain();
     await pasteAndExtract();
-    expect(screen.getByText(/whole text you gave|Review and edit/)).toBeInTheDocument();
+    expect(field('Web address (optional)')).toHaveValue('https://jobs.example.com/1');
+    vi.mocked(api.parseJobPosting).mockResolvedValueOnce(draft());
+    await extractAgain();
     fireEvent.click(screen.getByRole('button', { name: 'Save Job Posting' }));
     await settle();
     expect(vi.mocked(api.createJobPosting).mock.calls[0][0].source_url).toBe('https://jobs.example.com/1');

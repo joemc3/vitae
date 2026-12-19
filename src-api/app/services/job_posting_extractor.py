@@ -140,9 +140,12 @@ def _postings_in(value, depth: int = 3) -> list[dict]:
     """The objects that have at least one of our fields: the value itself, or inside a wrapper or a list."""
     if isinstance(value, dict):
         named = _named(value)
-        if any(name in named for name in _FIELDS):
+        if any(name in named for name in _FIELDS[:3]):
             return [named]
-        value = list(value.values())
+        inside = _postings_in(list(value.values()), depth)
+        if "requirements" not in named:
+            return inside
+        return [{"requirements": named["requirements"], **found} for found in inside] or [named]
     if isinstance(value, list) and depth > 0:
         return [found for item in value[:MAX_PARSE_TRIES] for found in _postings_in(item, depth - 1)]
     return []
@@ -163,6 +166,11 @@ def _objects_in(text: str):
             start += 1
 
 
+def _says(posting: dict) -> int:
+    """How many of title, company and description it has."""
+    return sum(map(bool, (_text(posting.get("title")), _text(posting.get("company")), _description(posting.get("description")))))
+
+
 def parse_extraction_response(response_text: str) -> dict:
     """The posting in a model's answer: the object that says most, as an example may stand before the
     real one. Raises ExtractionFailed("unreadable"); nothing of the answer is in it."""
@@ -170,14 +178,16 @@ def parse_extraction_response(response_text: str) -> dict:
     whole, ok = _load(text)
     is_object = ok and (isinstance(whole, dict) or (isinstance(whole, list) and any(isinstance(v, dict) for v in whole)))
     if ok:
-        found = _postings_in(whole)
+        values = [whole]
     else:
         blocks = [_load(block.strip()) for block in _FENCE.findall(text)]
         is_object = any(ok and isinstance(value, dict) for value, ok in blocks)
-        found = [f for value, ok in blocks if ok for f in _postings_in(value)]
-        found += [f for value in _objects_in(text) for f in _postings_in(value)]
+        values = [value for value, ok in blocks if ok] + list(_objects_in(text))
+    # Of several postings in one value the first. Of several values that say as much the last: an
+    # echo of the prompt, or a first try, stands before the answer.
+    found = [max(postings, key=_says) for value in values if (postings := _postings_in(value))]
     if found:
-        return max(found, key=lambda f: (bool(_text(f.get("title"))) + bool(_text(f.get("company"))) + bool(_description(f.get("description")))))
+        return max(reversed(found), key=_says)
     if is_object:  # readable, and it says nothing: a draft with every field empty
         return {}
     raise ExtractionFailed("unreadable")
@@ -186,7 +196,7 @@ def parse_extraction_response(response_text: str) -> dict:
 _PLACEHOLDER = re.compile(
     r"""(?ix)^(
         (unknown | unspecified | undisclosed) (\s+ (company | employer | organi[sz]ation | (job\s+)? title))?
-        | n\s*/\s*a | na | none | null | nil | string | tbd | tba
+        | n\s*/\s*a | na | none | null | nil | string (\s* [—-] .*)? | tbd | tba
         | not \s+ (specified | provided | mentioned | stated | available | found | given | listed | applicable)
           (\s+ (in | by | on) \s+ .{1,40})?
     )$"""
@@ -279,7 +289,8 @@ def _address(url: str) -> tuple[str, str]:
         split = urlsplit(url)
         split.port  # noqa: B018  (raises for a port that is not a number)
         host = split.hostname
-    except ValueError:
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
         raise ExtractionFailed("not_address") from None
     if (
         len(url) > MAX_URL
@@ -310,9 +321,7 @@ async def fetch_page(url: str) -> tuple[str, str, str]:
         raise ExtractionFailed("redirects") from None
     except httpx.TimeoutException as e:
         raise ExtractionFailed("timeout", error_class=type(e).__name__) from None
-    except (httpx.InvalidURL, UnicodeError) as e:
-        raise ExtractionFailed("not_address", error_class=type(e).__name__) from None
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:  # the last two: where a redirect points
         raise ExtractionFailed("unreachable", error_class=type(e).__name__) from None
 
     code = response.status_code
