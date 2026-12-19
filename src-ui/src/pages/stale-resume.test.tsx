@@ -170,7 +170,7 @@ describe('Sites page', () => {
     expect(screen.getByRole('link', { name: /Visit/ })).toBeInTheDocument();
     expect(screen.queryByText(/Failed to load/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate Portfolio' }));
-    expect(screen.getByRole('button', { name: 'Generate' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeEnabled();
   });
 
   async function generateRefused(status: number, detail: string) {
