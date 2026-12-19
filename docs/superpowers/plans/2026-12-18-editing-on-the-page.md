@@ -26,19 +26,19 @@ An **ANSWER** mark shows where a decision that is still open lands, and what cha
 3. Moving over a text shows a thin outline; clicking puts the cursor in it. Enter in a bullet starts the next bullet. Escape undoes the current text.
 4. A bullet, a skill, an entry or a whole section shows small buttons when it has the focus: add below, move up, move down, remove. A section that is empty has an **Add** button at its place. Every change can be undone and redone.
 5. A date is edited as it was typed (`2015-03`), and is shown formatted again when the cursor leaves it.
-6. A bar at the foot says "Not saved yet" with **Save** and **Discard**. For a site the button says **Save and publish**. Leaving the page, a reload and an expired sign-in keep the draft in this tab.
+6. A bar at the foot says "Not saved yet" with **Save** and **Discard**. For a site, and for the resume the portfolio offers for download (`on_portfolio`), the button says **Save and publish**: the public file changes at once. Leaving the page, a reload and an expired sign-in keep the draft in this tab.
 7. After Save a resume says "Updating the PDF…", then the new page count. If it is longer than was asked for, the page says so ("3 pages; you asked for 2") and shortens nothing by itself.
 8. A site says "Publishing…" until the new build is there. Until then visitors see the old page.
 9. **Earlier versions** lists what the content was before each save, newest first, at most 20, each with a look and **Put back**.
 10. Changing the profile later does not touch the text: the resume says "Made before your last profile change" as today. **Regenerate** on a portfolio, and **Make again** on a targeted site, replace the person's own changes; when there are any, the dialog says so first, and the old content is kept as an earlier version.
 
-What cannot be edited on the page: what the theme writes itself (section titles, "Obtained:", the copyright line), the photo, the line naming the job posting, and fields the theme does not print (for example awards on a targeted site). The page does not show them, so there is nothing to click.
+What cannot be edited on the page: what the theme writes itself (section titles, "Obtained:", the copyright line), the photo, the line naming the job posting, and fields the theme does not print (for example awards on a targeted site). The page does not show them, so there is nothing to click. A position's `location` and a project's `url` are printed but are not fields `section_rules` knows: they get no mark, or an edit would be lost without a word.
 
-**ANSWER 1 (Joe: "on the page").** Written for clicking in the page itself. If he means a form beside the page, stages E1 and E3 stay as they are without the marks; E2 and E4 become one stage that puts a form (the pattern of `components/profile/entry-form.tsx`) next to the same view.
+**ANSWER 1 (Joe: "on the page").** Written for clicking in the page itself. If he means a form beside the page, stages E1 and E4 stay as they are without the marks; the browser parts of E2, E3 and E5 become a form (the pattern of `components/profile/entry-form.tsx`) next to the same view.
 
-**ANSWER 2 (Joe: the portfolio).** Written for "an edit on the portfolio changes the portfolio only". If he wants it to change the profile: E4's Save for `type == "portfolio"` sends the changed sections to `PUT /api/profile/sections/:section` and then regenerates; nothing is stored in `sites.content` for portfolios. The rest is unchanged.
+**ANSWER 2 (Joe: the portfolio).** Written for "an edit on the portfolio changes the portfolio only". If he wants it to change the profile: E5's Save for `type == "portfolio"` sends the changed sections to `PUT /api/profile/sections/:section` and then regenerates; nothing is stored in `sites.content` for portfolios. The rest is unchanged.
 
-**ANSWER 3 (hub: a shared address).** Written for "an edited targeted site keeps its address; visitors see the new text after Save and publish". If the old rule is kept, Save on a targeted site makes a new site row with a new slug and leaves the first; E4 only.
+**ANSWER 3 (Joe: a link already sent).** Written for "an edited targeted site keeps its address; visitors see the new text after Save and publish". If the old rule is kept, Save on a targeted site makes a new site row with a new slug and leaves the first; E5 only.
 
 ## The rules all three plans follow
 
@@ -52,13 +52,14 @@ What cannot be edited on the page: what the theme writes itself (section titles,
 
 ## Data
 
-Migration **014** (stage E1, both tables, so that E3 needs none). Every new column is nullable or has a default; no row is rewritten.
+Migration **014** (stage E1, both tables, so that no later stage of this plan needs one). Every new column is nullable or has a default; no row is rewritten.
 
 | Table | Column | Meaning |
 |---|---|---|
 | `resumes` | `revision` int, default 0 | +1 with every stored change of the content |
 | `resumes` | `pdf_revision` int, default 0 | the revision the PDF on disk shows |
 | `resumes` | `content_saved_at` timestamptz, null | the last save by the person; null: none |
+| `resumes` | `render_asked_at` timestamptz, null | when a new PDF was last asked for |
 | `resumes` | `render_error` text, null | why the last new PDF failed, a sentence |
 | `sites` | `content` jsonb, null | what the site was built from: the shape of a profile, after tailoring, with `employer_group`, without `basics.photo` |
 | `sites` | `revision` int, default 0; `content_saved_at` timestamptz, null | as above |
@@ -71,9 +72,9 @@ The resume's own content stays in `resumes.tailored_content`. From E1 on the wor
 
 ### Resumes and sites already made
 
-- **Resume with `tailored_content`:** can be opened and edited. `basics` and the grouping are taken from the profile as it is now and stored with the first save.
+- **Resume with `tailored_content`:** can be opened and edited. What a model wrote was never checked (`parse_resume_content` is a bare `json.loads`), so it goes through `normalise` (stage E1) when it is read. `basics` and the grouping are taken from the profile as it is now and stored with the first save.
 - **Resume without it** (failed): Open is not offered.
-- **Site without `content`** (everything made before E3): Open shows one sentence and one button, since the text cannot be had back from the database. Portfolio: "Regenerate it once to be able to edit it." Targeted: "Make it again to be able to edit it. Its text will be written anew." Its public page stays as it is until then.
+- **Site without `content`** (everything made before E1 is deployed): Open shows one sentence and one button, since the text cannot be had back from the database. Portfolio: "Regenerate it once to be able to edit it." Targeted: "Make it again to be able to edit it. Its text will be written anew." Its public page stays as it is until then.
 - Nothing is regenerated by the migration or by the deploy.
 
 ## Model calls and cost
@@ -88,14 +89,18 @@ None for viewing, editing, saving, Put back or rendering. **Make again** on a ta
 | `POST /api/resumes/:id/view` `{content}` | `{html}`: the draft as HTML with marks. Stores nothing. 422 with `{loc,msg}` for a content of the wrong shape |
 | `PUT /api/resumes/:id/content` `{revision, content, reason}` | Save; `reason` is `edit` or `chat`. 200 the new state, 409, 422 |
 | `GET /api/resumes/:id/versions`, `GET …/versions/:vid`, `POST …/versions/:vid/put-back` `{revision}` | as the profile's versions |
-| the same five under `/api/sites/:id/` | E3 (read, view) and E4 (write) |
+| `POST /api/resumes/:id/render` | make the PDF again from the stored content (after a failure) |
+| the first five under `/api/sites/:id/` | E4 (read, view) and E5 (write) |
 | `POST /api/sites/:id/again` | targeted only; queued with `build_from='profile'`, same address. 409 while it is being made, and when the posting is gone |
 
 Every route looks the row up by `id` **and** `user_id`. A draft is at most 300 kB.
 
 ## How a draft becomes HTML
 
-- The server answers with one HTML document, no scripts in it. The page puts it in `<iframe sandbox="allow-same-origin" srcdoc=…>`: without `allow-scripts` nothing in a draft can run, and the admin app can still reach the nodes to make them editable.
+- The server answers with one HTML document, no scripts in it, everything escaped. The admin app puts it in `<iframe sandbox="allow-same-origin allow-scripts" srcdoc=…>` and works on its nodes from outside.
+- **`allow-scripts` has to be there:** without it WebKit does not deliver events to listeners attached from the parent page (bugs.webkit.org 218086), so nothing could be edited in Safari. What keeps a draft from running anything is the first element of the document's head: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src blob: data:">`. Tried on 2026-12-18 in headless Chromium: typing arrives, a `<script>` and an `onerror` in the document do not run.
+- Clicks on links are stopped (`preventDefault`): a `mailto:` or `resume.pdf` would otherwise act inside the frame.
+- `@page` margins do not exist in a browser: the resume's view gets the same margins as padding.
 - Editable text: `<span data-edit="experience.0.bullets.2">`. Things that can be moved or removed: `data-item="experience.0"`. Places to add: `data-add="awards"`. Paths always use the **content's** own names and indexes, not the theme's.
 - `contenteditable="plaintext-only"`; what comes back is `textContent`. Pasted formatting is never taken.
 - Typing changes the draft at once and redraws nothing. Adding, moving, removing, undo, and leaving a formatted text (a date, a degree line) ask for a new view and put focus and scroll back.
@@ -103,66 +108,82 @@ Every route looks the row up by `id` **and** `user_id`. A draft is at most 300 k
 
 ---
 
-## Stage E1: a resume has its own page and content (migration 014)
+## Stage E1: a resume has its own page; contents are stored (migration 014)
 
-Leaves `main` with: Open on a resume shows it in the app, read-only. Files: `models/resume.py`, `models/site.py`, new `models/output_version.py`, migration 014, new `services/content_rules.py`, new `services/output_content.py`, `services/resume_generator.py`, `templates/resume/*.j2`, `worker.py`, `routers/resumes.py`, `schemas/resume.py`; UI: `App.tsx`, `pages/resumes.tsx`, new `pages/resume.tsx`, `services/api.ts`, `types/resume.ts`.
+Leaves `main` with: Open on a resume shows it in the app, read-only; every resume and site made from now on keeps its content. Files: `models/resume.py`, `models/site.py`, new `models/output_version.py`, migration 014, new `services/content_rules.py`, `services/resume_generator.py`, `templates/resume/*.j2`, `worker.py`, `routers/resumes.py`, `schemas/resume.py`; UI: `App.tsx`, `pages/resumes.tsx`, new `pages/resume.tsx`, new `components/page-editor/frame.tsx`, `services/api.ts`, `types/resume.ts`.
 
 - [ ] Migration 014 and the models, with an up/down/up test beside `test_migration_profile_versions.py`, rows present.
-- [ ] `content_rules.py`: pydantic models of the resume's shape (the JSON in `GENERAL_SYSTEM_PROMPT` plus `basics` and `employer_group`). `clean(content)` trims, drops entries with nothing in them, keeps unknown keys out, refuses NUL and half characters (reuse `section_rules.clean_text`), refuses over 300 kB. Dates are text: a resume prints them as written. Problems are `{loc, msg}`.
-- [ ] The worker stores `basics` and the groups in `tailored_content` when it makes a resume (`employers.with_groups_from` first), strips both before the trim prompt and puts them back after it, sets `revision` +1 and `pdf_revision` to the same.
-- [ ] `output_content.py`: `resume_content(db, resume)` gives the stored content, completed from the profile for an older row. `save(...)`, `list_versions`, `put_back` for both tables: lock the row `FOR UPDATE`, rules 4 and 5, one transaction. Lock order where both are needed: profile, then resume (as in `write_profile`).
+- [ ] `content_rules.py`, two functions. `normalise(content)` never fails: numbers become text, a text where a list belongs becomes a list of one, what has no usable shape is dropped, unknown keys are kept out. It is used where a model's answer is stored and where older content is read, for resumes and for sites. `check(content)` is for what a person saves: trims, drops entries with nothing in them, refuses NUL and half characters (as `section_rules.clean_text`), more than 300 kB; problems are `{loc, msg}`. Dates are text: a resume prints them as written.
+- [ ] The worker stores a resume's content normalised, with `basics` and each position's group (`employers.with_groups_from` first); it strips both before the trim prompt and puts them back after it; `revision` +1 and `pdf_revision` to the same.
+- [ ] The worker stores a site's `content` (after tailoring and `with_groups_from`, normalised, without `basics.photo`), `revision` +1, `content_saved_at` null, in the transaction that says `ready`. Nothing reads it yet. The build gets the normalised content too, so that stored and shown are the same.
+- [ ] `resume_content(resume, profile)` gives the stored content, completed from the profile for an older row.
 - [ ] `render_resume_html(..., marks=False)`: a Jinja macro writes each value; with `marks` it wraps it as described. `skills.items` and `projects.technologies`, joined with ", " today, get one mark per item with the same commas between. Dates get one mark each. Recorded files unchanged.
-- [ ] New worker job `render_resume_job(resume_id)`: no AI. One lock per resume (as `_site_locks`). Reads content and revision, renders, writes the PDF to a temporary file beside the old one and `os.replace`s it, sets `actual_pages`, `pdf_revision` and `render_error = null` in one UPDATE that does nothing when `pdf_revision` is already higher; then `_settle_resume`'s publishing for a general one. A failure writes `render_error` only. Own limit 120 s.
-- [ ] **`status` stays `ready` the whole time.** Do not reuse `queued`: `newest_general_resume` asks for `ready`, so a portfolio built in that moment would lose its resume link; and `fail_overdue` counts a resume from `created_at`, so an older one would be ended as failed at once. "Updating" is `pdf_revision < revision` with no `render_error`; after 10 minutes from `content_saved_at` the API answers with "The new PDF was not made. Save again." instead.
-- [ ] Routes `content` and `view`. The page: view in the frame, title line, Download, page count.
-- [ ] Tests: a draft with `<script>`, `</style>` and quotes in every field comes back escaped; view of every theme with marks, and the same content without marks equal to the recorded file; another person's id 404; an old row without `basics`. One real PDF is rendered (there is no such test today).
+- [ ] Routes `content` and `view`; `frame.tsx` showing the view; the page with title line, Download, page count.
+- [ ] **Prove the frame now, not in E2:** a throwaway page that types into a marked text, in Chromium and in WebKit (Playwright's container). Playwright's WebKit is newer than people's Safari, so also keep `allow-scripts` in a test.
+- [ ] Tests: `<script>`, `onerror` and `</style>` in every field come back escaped, and do not run in the frame; the view of every theme with marks, and the same content without marks equal to the recorded file; another person's id 404; an old row without `basics`; stored content with `"date": 2019` and a text for a list opens; a site's `content` after a real build. One real PDF is rendered (there is no such test today).
 - [ ] Walk on the dev stack, then `make check`, review, pull request.
 
-## Stage E2: editing a resume on its page
+## Stage E2: typing in a resume, saving, the new PDF
 
-Leaves `main` with: click, change, Save, new PDF, earlier versions. Needs E1. Files: new `src-ui/src/components/page-editor/` (`draft.ts`, `frame.tsx`, `toolbar.tsx`, `save-bar.tsx`), new `lib/draft-storage.ts`, `pages/resume.tsx`, `contexts/auth-context.tsx`, `routers/resumes.py`.
+Leaves `main` with: click a text, change it, Save, new PDF. Needs E1. Files: new `services/output_content.py`, `worker.py` (a new job only), `services/job_queue.py`, `routers/resumes.py`; new `components/page-editor/` (`draft.ts`, `save-bar.tsx`, more in `frame.tsx`), new `lib/draft-storage.ts`, `pages/resume.tsx`, `contexts/auth-context.tsx`.
 
-- [ ] `draft.ts`, pure: the draft, the revision it began from, undo and redo steps; `setText(path)`, `add`, `move`, `remove`; a step may be one text or a whole set of sections (the chat needs the second). Knows nothing about resumes: the shape comes in as a description (which lists hold text, which hold entries, what a new entry looks like).
-- [ ] `frame.tsx`: puts the view in, makes `[data-edit]` editable, turns input into `setText`, focuses by path, restores scroll. Props `{html, draft, locked, onChange, onNeedView}`.
-- [ ] `draft-storage.ts`: `sessionStorage` under `vitae.draft.<personId>.<resume|site>.<id>`. The same rules as `profile-forms-storage.ts`: another person's are removed, never shown; Log out clears this tab's, after the existing question about unsaved changes. A stored draft that does not fit the shape is dropped.
-- [ ] `beforeunload` while there is an unsaved draft (skip when `isLeaving()`).
-- [ ] `PUT content`, then queue `render_resume_job`. Follow it with the list's polling (3 s) while `pdf_revision < revision`.
+- [ ] `output_content.save(...)` for both tables: lock the row `FOR UPDATE`, rules 4 and 5, the version and the change in one transaction. Lock order where both are needed: profile, then resume (as in `write_profile`).
+- [ ] New worker job `render_resume_job(resume_id)`: no AI. One lock per resume (as `_site_locks`). Reads content and revision, renders, writes the PDF to a temporary file beside the old one and `os.replace`s it, sets `actual_pages`, `pdf_revision` and `render_error = null` in one UPDATE that does nothing when `pdf_revision` is already higher. Ends like `generate_resume_job` with `_settle_resume` (its `pdf_path` set): that publishes a general one, and removes the file when the resume was deleted meanwhile. A failure writes `render_error` only. Own limit 120 s.
+- [ ] **`status` stays `ready` the whole time.** Do not reuse `queued`: `newest_general_resume` asks for `ready`, so a portfolio built in that moment would lose its resume link; and `fail_overdue` counts a resume from `created_at`, so an older one would be ended as failed at once.
+- [ ] **Do not queue it with `enqueue_job` as it is:** when Redis is away that helper sets the row to `failed`. Give it a way to write only `render_error` ("The new PDF could not be started…") and leave the status.
+- [ ] No dead end: Save and `POST …/render` clear `render_error` and set `render_asked_at`. A Save with content equal to what is stored writes nothing, but queues a render when `pdf_revision < revision`. "Updating" is `pdf_revision < revision` without `render_error`; 10 minutes after `render_asked_at` the API answers "The new PDF was not made" instead. With that sentence there is a button **Make the PDF again**.
+- [ ] `draft.ts`, pure: the draft, the revision it began from, undo and redo steps; `setText(path)` and `setSections(sections)` (the chat needs the second). Knows nothing about resumes: the shape comes in as a description.
+- [ ] `frame.tsx`: makes `[data-edit]` editable, turns input into `setText`, focuses by path, restores scroll. Props `{html, draft, locked, onChange, onNeedView}`.
+- [ ] `draft-storage.ts`: `sessionStorage` under `vitae.draft.<personId>.<resume|site>.<id>`. The same rules as `profile-forms-storage.ts`: another person's are removed, never shown; Log out clears this tab's, after the existing question about unsaved changes. A stored draft that does not fit the shape is dropped. `beforeunload` while there is an unsaved draft (skip when `isLeaving()`).
 - [ ] 409: "This resume was changed somewhere else since you opened it. Your changes are still here, not saved." Two buttons: **Load the stored one** (the draft goes) and **Save mine instead** (sends the new revision; the stored one is kept as a version).
-- [ ] Earlier versions with a look (the `view` route with that version's content) and Put back. Not `ProfileDiffView`: a resume's sections have other fields.
 - [ ] Too long: a sentence when `actual_pages > page_target`.
-- [ ] Tests: `draft.ts` in vitest; the frame in jsdom (input, paste with formatting, locked); API: 409, the same save twice, version kept once, 21st version drops the oldest, save while the PDF is being made (two jobs, the PDF ends at the newest revision), a general resume's public copy is replaced, render failure keeps the old PDF and its link.
-- [ ] Walk: Chromium headless, and WebKit in Playwright's container for `plaintext-only` and the sandboxed frame. `make check`, review, pull request.
+- [ ] Tests: `draft.ts`; the frame in jsdom (input, paste with formatting, locked); API: 409, the same save twice, version kept once, Redis away, render failure keeps the old PDF and its link and the button gets a new one, save while the PDF is being made (the PDF ends at the newest revision), deleted while rendered leaves no file, a general resume's public copy is replaced.
+- [ ] Walk in Chromium and WebKit. `make check`, review, pull request.
 
-## Stage E3: a site has its own page and content
+## Stage E3: adding, moving, removing; earlier versions of a resume
 
-Leaves `main` with: Open on a site shows it in the app, read-only; Make again. Needs E1; no migration. Files: `worker.py`, `services/site_service.py`, `services/profile_transform.py`, `services/site_generator.py`, `routers/sites.py`, `src-api/Dockerfile`, `src-generator/` (new `edit-view/`, `app/lib/mark.ts`, primitives and themes), UI `pages/sites.tsx`, new `pages/site.tsx`.
+Leaves `main` with: the whole editor for resumes. Needs E2. Files: `components/page-editor/` (`toolbar.tsx`, `draft.ts`, new `versions.tsx`), `templates/resume/base.html.j2` (places to add), `services/output_content.py`, `routers/resumes.py`, `pages/resume.tsx`.
 
-- [ ] The worker stores `content` (after tailoring and `with_groups_from`), `revision` +1 and `generated_at = read_at` when it finishes a build from the profile. `basics.photo` is left out. When `content` was there and `content_saved_at` is set, the old one goes into `output_versions` with reason `again`, and `content_saved_at` becomes null.
-- [ ] `build_from == 'content'`: no profile data, no model; the photo, `has_resume`, the posting's title and company are read as today. `generated_at` is **not** moved: it is the date of the profile in the site, and the portfolio's "out of date" mark is worked out from it. A deleted posting does not stop such a build; a site then shows no posting line. Generate, Regenerate and Make again set `build_from='profile'`; Retry leaves it as it is, so a failed publish of an edit is retried as that.
-- [ ] **The view renderer.** The themes are server components without hooks or scripts, so `renderToStaticMarkup` gives the page without `next build`. Tried on joeco on 2026-12-18 with the repository's own Vite: bundle 0.5 s, two pages 13 ms, Tailwind's CSS 1 s. `edit-view/build.mjs` makes, during the image build, `edit-view/dist/render.mjs` (all ten theme pages behind the switch of `app/page.tsx`) and `site.css` (Tailwind plus the themes' `theme.css`). The API runs `node render.mjs` with the draft on stdin, 10 s limit, and gets the HTML.
+- [ ] `add`, `move`, `remove` in `draft.ts`; the toolbar; `data-item` and `data-add`; after each a new view with focus and scroll back. By keyboard too.
+- [ ] **Grouping after an edit.** `with_groups_from` writes a group on every matched position, and a position with one is grouped by it alone. So "add below" inside a company copies the group; changing a company's name drops the group of that position, or of all positions under the heading when the heading was changed.
+- [ ] An end date that is typed clears `current` (a site's content), and clearing the end date does not set it.
+- [ ] Versions: list, look (the `view` route with that version's content), put back with its revision. Not `ProfileDiffView`: a resume's sections have other fields. The 21st drops the oldest.
+- [ ] Tests for each; walk; `make check`, review, pull request.
+
+## Stage E4: a site has its own page
+
+Leaves `main` with: Open on a site shows it in the app, read-only; Make again. Needs E1, and D1 merged first (both change `worker.py`); no migration. Files: `src-generator/` (new `edit-view/`, `app/lib/mark.ts`, primitives and themes), `src-api/Dockerfile`, `config.py`, `services/profile_transform.py`, new `services/site_view.py`, `routers/sites.py`; UI `App.tsx`, `pages/sites.tsx`, new `pages/site.tsx`.
+
+- [ ] **The view renderer.** The themes are server components without hooks or scripts, so `renderToStaticMarkup` gives the page without `next build`. Tried on 2026-12-18 with the repository's own Vite: bundle 0.5 s, two pages 13 ms, Tailwind's CSS 1 s. `edit-view/build.mjs` makes `edit-view/dist/render.mjs` (all ten theme pages behind the switch of `app/page.tsx`) and `site.css` (Tailwind plus the themes' `theme.css`). The API runs `node render.mjs` with the draft on stdin, 10 s limit, and gets the HTML.
+- [ ] Who builds it: the Dockerfile in the image; `npm run build:view` on a machine, called by `make check` before the API's tests. `dist/` stays out of git; a setting names its path. `vite` becomes a direct dependency (it is there only through `vitest` today). Keep `edit-view/` out of the type-check of `next build` (`exclude` in `tsconfig.json`): an error there must not stop live sites from being built; `make check` type-checks it by itself.
 - [ ] Fonts: `next/font/google` does not run outside Next. The view's document takes the same families from Google's stylesheet and sets `--font-heading` and `--font-body`. A test compares the families with `themes/*/fonts.ts`.
 - [ ] `mark.ts`: `mark(path, text)` returns the text alone unless the renderer has switched marks on for its process; never in `next build`. No React context: the pages are server components. Put it in the primitives (about 13) and in the heroes, headers and footers of the themes (about 10 places). Recorded markup unchanged.
-- [ ] Paths: `profile_transform` gets `paths=True` for the view, and then gives every position of `workExperienceGroups` its index in the content (the indexes are known in `employers.group_indexes` and dropped today), and each field its name in the content (`responsibilities` is `highlights`, `fieldOfStudy` is `field`). Index the stored list, before entries that are not objects are filtered out.
-- [ ] The photo in the view: the sign-in does not reach an `<img>` in a frame. The page replaces its address with the `blob:` URL of `hooks/use-profile-photo.ts`.
-- [ ] `POST /api/sites/:id/again`, with the button and its question. The Sites list's Open, and the sentence for sites without content.
-- [ ] Tests: all ten pages in the view with marks, and without marks equal to the recorded markup; a real build from `content` beside `test_generated_site_files.py`, and no `data-edit` in any file it wrote; Retry after a failed publish; `make check-image` (the Dockerfile changes: the renderer must be in the image and run with no network).
+- [ ] Paths: `profile_transform` gets `paths=True` for the view, and then gives every position of `workExperienceGroups` its index in the content (known in `employers.group_indexes`, dropped today), and each field its name in the content (`responsibilities` is `highlights`, `fieldOfStudy` is `field`). Index the stored list, before entries that are not objects are filtered out.
+- [ ] A table in one place, made from the marks the renderer writes: which sections each theme prints on which kind of page. A test keeps it true. C2 needs it for its prompt.
+- [ ] The photo in the view: the sign-in does not reach an `<img>` in a frame. The admin app replaces its address with the `blob:` URL of `hooks/use-profile-photo.ts`.
+- [ ] `POST /api/sites/:id/again` (targeted), with its button and question; the sentence for sites without content. Before a new build replaces content with `content_saved_at` set, the old content goes into `output_versions` with reason `again`: in the same transaction as the new content.
+- [ ] Tests: all ten pages in the view with marks, and without marks equal to the recorded markup; a real build writes no `data-edit` in any file; `make check-image` (the renderer is in the image and runs with no network).
 - [ ] `make check`, `make check-image`, walk, review, pull request.
 
-## Stage E4: editing a site on its page
+## Stage E5: editing a site on its page
 
-Leaves `main` with: the same editor for sites, Save and publish, earlier versions. Needs E2 and E3. Files: `pages/site.tsx`, `routers/sites.py`, `page-editor/` (a description of the site's shape), `lib/draft-storage.ts` unchanged.
+Leaves `main` with: the same editor for sites, Save and publish, earlier versions. Needs E3 and E4. Files: `worker.py`, `routers/sites.py`, `services/site_service.py`, `pages/site.tsx`, `page-editor/` (a description of the site's shape).
 
-- [ ] The site's content has the profile's ten sections, so Save checks with `section_rules.prepare`/`compose` against the stored content, section by section, as `accept_proposal` does. Its sentences are shown beside the text (`loc` becomes a path).
-- [ ] Save sets `build_from='content'`, `status='queued'` and the content in one transaction, then `enqueue_job`. 409 while the site is queued or being built: the draft waits and the bar says so.
+- [ ] `build_from == 'content'` in the worker: no profile data, no model; the photo, `has_resume`, the posting's title and company are read as today. Such a build leaves `generated_at` alone (it is the date of the profile in the site, and the portfolio's "out of date" mark is worked out from it), leaves `tailored` alone (`_finish_site` would write null and the "not tailored" note would go), and does not store `content` again. A deleted posting does not stop it; the site then shows no posting line.
+- [ ] Generate, Regenerate and Make again set `build_from='profile'`; Retry leaves it, so a failed publish of an edit is retried as that.
+- [ ] The site's content has the profile's ten sections, so Save checks with `section_rules.prepare`/`compose` against the stored, normalised content, section by section, as `accept_proposal` does. Its sentences are shown beside the text (`loc` becomes a path). A stored section that itself does not fit the rules must not block a save: only what the person changed is checked.
+- [ ] Save sets `build_from='content'`, `status='queued'` and the content in one transaction, then `enqueue_job` (here its `failed` is right: Retry publishes). 409 while the site is queued or being built: the draft waits and the bar says so.
 - [ ] Formatted texts: a date range has two marks, a degree line two (`degree`, `field`), an award's line two. On focus the text becomes what is stored; on leaving, a new view.
 - [ ] Regenerate and Make again ask first when `content_saved_at` is set.
 - [ ] The hint for the portfolio: "Changes here are on this site only. Your profile stays as it is." (ANSWER 2.)
-- [ ] Tests: save, build, visit: the text is on the public page and the address is the same; a profile change after it marks the portfolio out of date and leaves the text; two tabs; a section the rules refuse.
-- [ ] Walk with all five themes, Chromium and WebKit. `make check`, review, pull request. Update `CLAUDE.md` (endpoints, tables, "What is public") in each stage.
+- [ ] Tests: save, build, visit: the text is on the public page and the address is the same; a profile change after it marks the portfolio out of date and leaves the text; two tabs; a section the rules refuse; Retry after a failed publish; a not tailored site stays marked so.
+- [ ] Walk with all five themes, Chromium and WebKit. `make check`, review, pull request.
+
+Each stage brings `CLAUDE.md` up to date (endpoints, tables, "What is public"). E5 adds a line to the spec of 2026-03-31 where it calls targeted sites immutable.
 
 ## Testing without anybody's key
 
-None of the four stages makes a new AI call. Where a resume has to exist first, use the stand-ins of `tests/integration/test_public_files.py` in tests and the local model in the walk: see "Seeing a real model's answer" in the [building order](2026-12-18-build-order.md).
+None of the five stages makes a new AI call. Where a resume has to exist first, use the stand-ins of `tests/integration/test_public_files.py` in tests and the local model in the walk: see "Seeing a real model's answer" in the [building order](2026-12-18-build-order.md).
 
 ## Left out on purpose
 

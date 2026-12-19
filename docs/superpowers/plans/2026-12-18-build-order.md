@@ -1,51 +1,53 @@
 # Order of Building: Documents, Chat, Editing
 
-One page for three plans: [editing on the page](2026-12-18-editing-on-the-page.md) (E1–E4), [choosing documents](2026-12-18-choosing-documents.md) (D1, D2), [refining by chat](2026-12-18-refining-by-chat.md) (C1, C2). Eight stages, each one sitting and one pull request, each leaving `main` working. Every merge of code deploys.
+One page for three plans: [editing on the page](2026-12-18-editing-on-the-page.md) (E1–E5), [choosing documents](2026-12-18-choosing-documents.md) (D1, D2), [refining by chat](2026-12-18-refining-by-chat.md) (C1, C2). Nine stages, each one sitting and one pull request, each leaving `main` working. Every merge of code deploys.
 
 ## The order
 
 | Round | Stage | What a person has afterwards | Has to be merged first | Migration at deploy |
 |---|---|---|---|---|
-| 1 | **E1** a resume's own page and content | Open on a resume shows it in the app | – | **014** (one new table; new columns on `resumes` and `sites`) |
-| 2 | **E2** editing a resume | click, change, save, new PDF, earlier versions | E1 | – |
+| 1 | **E1** a resume's own page; contents stored | Open on a resume shows it in the app | – | **014** (one new table; new columns on `resumes` and `sites`) |
+| 2 | **E2** typing in a resume | click, change, save, new PDF | E1 | – |
 | 2 | **D1** documents for a resume | "Only these documents" in both resume dialogs | E1 | **015** (new columns on `resumes` and `sites`) |
-| 3 | **C1** chat beside a resume | the conversation, with Undo | E2, D1 | – |
-| 3 | **E3** a site's own page and content | Open on a site; Make again | E1, D1 | – (but a new part in the image: `make check-image`) |
-| 4 | **E4** editing a site | click, change, save and publish | E2, E3 | – |
-| 4 | **D2** documents for a site | the same choice for portfolio and targeted sites | D1, E3 | – |
-| 5 | **C2** chat beside a site | the conversation beside a site | C1, E4 | – |
+| 3 | **E3** the whole editor | add, move, remove, earlier versions | E2 | – |
+| 3 | **E4** a site's own page | Open on a site; Make again | E1, D1 | – (but a new part in the image: `make check-image`) |
+| 4 | **C1** chat beside a resume | the conversation, with Undo | D1, E3 | – |
+| 4 | **E5** editing a site | click, change, save and publish | E3, E4 | – |
+| 5 | **D2** documents for a site | the same choice for portfolio and targeted sites | D1, E5 | – |
+| 5 | **C2** chat beside a site | the conversation beside a site | C1, E5 | – |
 
 Resumes come first because they already have stored content and render in a second or two; the editor and the chat are proven there before the sites, whose view needs the new renderer.
 
-**One after another** the order is E1, E2, D1, C1, E3, E4, D2, C2: after the fourth stage everything works for resumes.
+**One after another** the order is E1, E2, D1, E3, C1, E4, E5, D2, C2: after the fifth stage everything works for resumes.
 
 ## Side by side
 
-The two stages of rounds 2, 3 and 4 can run in separate sessions, each in a checkout of its own. Where they touch the same file:
+The two stages of rounds 2 to 5 can run in separate sessions, each in a checkout of its own. Where they touch the same file:
 
-- **E2 and D1:** `routers/resumes.py`, `pages/resume.tsx`, `types/resume.ts`, `services/api.ts`: additions in different places. `worker.py` is D1's; E2 leaves `_generate_resume` alone.
-- **C1 and E3:** `App.tsx` and `services/api.ts` only. `pages/resume.tsx` is C1's, `pages/site.tsx` E3's.
-- **E4 and D2:** `routers/sites.py`, `pages/site.tsx`, `pages/sites.tsx`. The closest pair: whoever merges second takes `main` in first and runs the walk again.
+- **E2 and D1:** `worker.py` (E2 adds a job, D1 changes `_generate_resume`), `routers/resumes.py`, `pages/resume.tsx`, `types/resume.ts`, `services/api.ts`: different places.
+- **E3 and E4:** `App.tsx` and `services/api.ts` only.
+- **C1 and E5:** `components/page-editor/` (C1 adds the panel, E5 the description of a site), `services/api.ts`.
+- **D2 and C2:** `routers/sites.py`, `pages/site.tsx`: different places.
 
-The second to merge always brings `main` into its branch and runs `make check` again. Two stages never both carry a migration.
+The second to merge always brings `main` into its branch, runs `make check` again and repeats its walk. Two stages never both carry a migration.
 
 Two dev stacks on one machine need different ports (`DEV_*_PORT` in `.env`) and different project names (the directory's name); the integration tests choose free ports themselves.
 
 ## What a merge does to the live server
 
 - **014 (E1) and 015 (D1)** run by themselves as the new API starts. They add one table and nullable or defaulted columns; no existing row is rewritten and nothing is made again. The image before them still runs with them applied. Way back: `alembic downgrade 013` (or `014`) in the new image first, then the older image; what is lost is said in each plan.
-- After **E1** older resumes can be opened at once. After **E3** a site has to be made once more before it can be edited; the app says so, and its public page stays until then.
-- **E3** changes the Dockerfile; the deploy runs the image check before it pushes.
+- After **E1** older resumes can be opened at once, and sites keep their content. A site made before E1 was deployed has to be made once more before it can be opened or edited; the app says so, and its public page stays until then.
+- **E4** changes the Dockerfile; the deploy runs the image check before it pushes.
 
 ## Open decisions each stage needs
 
 | Decision | Needed before |
 |---|---|
-| In the page itself, or a form beside it (editing plan, ANSWER 1) | E1 (the marks), E2 |
+| In the page itself, or a form beside it (editing plan, ANSWER 1) | E1 (the marks) |
 | What choosing documents means (documents plan, ANSWER 1) | D1 |
 | Chat: at once with Undo, or a yes each time; how long it is kept (chat plan, ANSWERS 1 and 2) | C1 |
-| Edits on the portfolio: the site only, or the profile (editing plan, ANSWER 2) | E3 |
-| A shared address keeps its place when edited (editing plan, ANSWER 3) | E4 |
+| Edits on the portfolio: the site only, or the profile (editing plan, ANSWER 2) | E5 |
+| A link already sent keeps its address when the site is edited (editing plan, ANSWER 3) | E5 |
 | A choice of documents for the portfolio too (documents plan, ANSWER 2) | D2 |
 
 ## Seeing a real model's answer without a key
@@ -53,7 +55,7 @@ Two dev stacks on one machine need different ports (`DEV_*_PORT` in `.env`) and 
 Three ways, in the order to use them:
 
 1. **Tests:** `src-api/tests/fake_messages_api.py`, a local server that speaks Anthropic's Messages API. LiteLLM's real reading of answers, errors and refusals is exercised; the answers are written by the test.
-2. **Walks on joeco: a real, small model.** Tried on 2026-12-18: Ollama in a container, `qwen2.5:3b` (1.9 GB), about 13 tokens a second written and 40 read, on the processor alone. The app knows Ollama as a provider; the dev stack passes `OLLAMA_URL` on.
+2. **Walks: a real, small model, where the machine has no key.** Tried on 2026-12-18: Ollama in a container, `qwen2.5:3b` (1.9 GB), about 13 tokens a second written and 40 read, on the processor alone. The app knows Ollama as a provider; the dev stack passes `OLLAMA_URL` on.
 
    ```bash
    # after `make up`; OLLAMA_URL=http://vitae-ollama:11434 in .env

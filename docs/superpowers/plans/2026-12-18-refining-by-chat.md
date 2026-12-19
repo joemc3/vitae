@@ -58,7 +58,7 @@ An **ANSWER** mark shows where an open decision lands. The plan is written for t
 `services/refiner_core.py` is taken out of `profile_refiner.py`: building the tagged message, taking the answer apart, the one retry, the failures. The profile box goes on using it, with its own prompt and its tests unchanged. Two descriptions plug in:
 
 - **resume**: the sections of `content_rules.py`, checked by `content_rules.clean`. `basics` can be changed like any section. The prompt gives `page_target` and the PDF's current page count, so that "fit it on one page" is a request it can work on.
-- **site**: the profile's ten sections, checked by `section_rules`, as in `check_answer`.
+- **site**: the profile's ten sections, checked by `section_rules`, as in `check_answer`, against the draft after `content_rules.normalise`. In the profile's box a stored section that does not fit the rules ends the request at once; here it must not: such a section is left out of the check of the base, and only the answer is checked.
 
 `employer_group` is stripped before and given back after (`employers.stored_groups_from` against the draft). `basics.photo` is never sent.
 
@@ -69,7 +69,9 @@ Prices as in the [documents plan](2026-12-18-choosing-documents.md). One call pe
 | One message | in | out | Sonnet 5.5 | Opus 5.5 |
 |---|---|---|---|---|
 | Usual: draft 2,500, source 6,000, posting 1,500, turns and rules 2,000 | 12,000 | 2,000 | $0.04 | $0.09 |
-| Worst, both calls: draft 20,000, source 30,000, posting 10,000, turns and rules 14,000, each answer at the limit | 180,000 | 64,000 | $1.00 | $2.00 |
+| A large case, both calls: draft 20,000, source 30,000, posting 10,000, turns and rules 14,000, each answer at the limit | 180,000 | 64,000 | $1.00 | $2.00 |
+
+The output is limited, the input is not by this app alone: a draft at the limit of 300 kB adds about 75,000 tokens, and neither a profile nor a posting has a limit. Each further 100,000 tokens of input cost $0.20 with Sonnet 5.5 and $0.40 with Opus 5.5 per call.
 
 Ten messages on one resume are usually well under a dollar. Nothing is called unless the person sends a message. The fixed part comes first in the prompt (rules, source, posting), then draft, turns and message, so that a provider's prompt cache could be switched on later; this plan does not need it.
 
@@ -90,15 +92,15 @@ Leaves `main` with: the conversation beside a resume. Needs E2 (draft, editor, S
 
 ## Stage C2: a site
 
-Leaves `main` with: the same beside a site. Needs C1 and E4; no migration. Files: `services/output_refiner.py`, `routers/sites.py`, `pages/site.tsx`.
+Leaves `main` with: the same beside a site. Needs C1 and E5; no migration. Files: `services/output_refiner.py`, `routers/sites.py`, `pages/site.tsx`.
 
-- [ ] The site's description and prompt: what the theme does not print is named in the prompt, so that the model does not "add" awards to a targeted site and nothing is seen. The list per theme and kind comes from one place, the table the view renderer's test uses.
+- [ ] The site's description and prompt: what the theme does not print is named in the prompt, so that the model does not "add" awards to a targeted site and nothing is seen. The list per theme and kind is the table made in E4.
 - [ ] A posting that was deleted: the chat works without it and the first answer says so.
 - [ ] Tests and walk as in C1, with a portfolio and a targeted site; after Save and publish the public page shows the change. `make check`, review, pull request. Update `CLAUDE.md`.
 
 ## Seeing a real model's answer without a key
 
-Tests read LiteLLM's real answers from `tests/fake_messages_api.py`. Real answers come from the local model on joeco (the [building order](2026-12-18-build-order.md) says how). A small model shows that the conversation holds together; whether Claude's changes are *good* is judged where a key is, see there.
+Tests read LiteLLM's real answers from `tests/fake_messages_api.py`. Real answers come from a local model (the [building order](2026-12-18-build-order.md) says how). A small model shows that the conversation holds together; whether Claude's changes are *good* is judged where a key is, see there.
 
 ## Left out on purpose
 

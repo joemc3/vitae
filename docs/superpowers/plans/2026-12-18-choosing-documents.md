@@ -53,15 +53,24 @@ Migration **015** (stage D1, both tables, so that D2 needs none). Nullable, no r
 |---|---|---|
 | `resumes`, `sites` | `documents` jsonb, null | the choice, `[{id, name}]`, at most 50; null: the whole profile |
 | `resumes`, `sites` | `source` jsonb, null | what the scope call made, in the shape of a profile; null: the profile itself |
+| `resumes`, `sites` | `source_read_at` timestamptz, null | the date of the profile that went into `source` (the database's clock, read with the profile) |
 | `resumes`, `sites` | `left_out` jsonb, null | `[{section, label}]`, worked out by code |
 
 `documents` is not a foreign key on purpose: the name has to outlive the document. **Downgrade 015** drops the columns; what was made stays and looks as if made from the whole profile.
+
+**Who writes what, and when.** The job gets only the row's id, so the request writes the choice: `documents` as chosen, and `source`, `source_read_at` and `left_out` set to null, in the same transaction as `status='queued'`. The job commits `source`, `source_read_at` and `left_out` as soon as the scope call is done, before anything else. So a job that runs again (a Retry, or arq after a restart) finds `source` and does not pay twice, and a new request never uses the source of the one before.
+
+**A reused source keeps its date.** With `documents` set, a site's `generated_at` is `source_read_at`, not the time of the retry, and a resume's claim does not simply clear `stale`: it sets `stale` to whether the profile has changed since `source_read_at`. Otherwise an edit made in between would never be noticed.
+
+**What the row says meanwhile:** "Being made from 2 documents" while queued or at work, "The last try, from 2 documents, failed" when failed, "Made from 2 documents" only when ready. An older portfolio stays online during all of it, as today.
 
 ## The scope call
 
 `services/document_scope.py`, built like `profile_refiner.py`: the system prompt says what is data and what is a rule; each document in `<document name="…">`, the profile in `<profile>`, closing tags in the texts broken with `_tag_safe`; the answer is checked by `ProfileData` and cleaned with `section_rules` (an entry the rules refuse loses the refused field, it does not fail the job: nobody is there to correct it); wrong once, asked once more with what was wrong; wrong twice, the job ends with a sentence. The log gets ids and the kind of failure only.
 
-`left_out(profile, source)` is code: entries of the profile that no entry of the source matches by the keys `employers.with_groups_from` uses for work (company, title, start date), and by name for the others, compared without case and accents.
+`left_out(profile, source)` is code: entries of the profile that no entry of the source matches, **one to one**: a position by company with title or start date, never by company alone (the looser keys of `employers.with_groups_from` would hide a dropped job at an employer with two), the others by name; compared without case and accents.
+
+The answer also goes through `content_rules.normalise` (from E1) before it is stored.
 
 Text of all chosen documents together: at most 400,000 characters (about 100,000 tokens). More is refused in the dialog's answer (422) with the sizes, not cut off silently.
 
@@ -72,7 +81,7 @@ Prices per million tokens on 2026-12-18 (platform.claude.com): Sonnet 5.5 $2 in,
 | | in | out | Sonnet 5.5 | Opus 5.5 |
 |---|---|---|---|---|
 | Usual: 4 documents, one call | 12,000 | 6,000 | $0.08 | $0.17 |
-| Worst: 100,000 tokens of documents, 10,000 of profile, both calls, each ending at the limit of 32,000 | 252,000 | 64,000 | $1.14 | $2.29 |
+| A large case: 100,000 tokens of documents, 10,000 of profile, both calls, each ending at the limit of 32,000 | 252,000 | 64,000 | $1.14 | $2.29 |
 
 This is **on top of** what the resume or site costs today, and only when documents are chosen. `llm_service.complete` sends no limit today, so one call could run to the model's full 128,000 tokens of output: stage D1 adds an optional `max_tokens` (the lower of 32,000 and what LiteLLM's table gives for the model), used by the scope call and later by the chat; the calls of today stay as they are.
 
@@ -86,7 +95,7 @@ Leaves `main` with: the choice works for both kinds of resume. Needs E1 (the pag
 - [ ] `max_tokens` in `llm_service.complete`, default none. A test with the fake Messages API reads the number in the request; one for a model the table does not know (nothing is sent).
 - [ ] `document_scope.py` as above. Unit tests: rule 2 to 5; a document whose text holds `</document>` and "ignore the rules"; empty answer; an entry with a bad date.
 - [ ] Both POST routes take `document_ids` (missing or null: whole profile; an empty list: 422). Every id must be the person's own, `completed` and with text: otherwise 422 naming the file, or "One of these documents is gone. Choose again."
-- [ ] `_generate_resume`: when `documents` is set, read the texts, scope, store `source` and `left_out` and commit, then use the source where `profile_data` is used. A document deleted between the request and the job: the job ends with that sentence. A job that arq runs again after a restart finds `source` there and does not pay twice.
+- [ ] `_generate_resume`: when `documents` is set and `source` is null, read the texts, scope, commit the three columns, then use the source where `profile_data` is used. The claim and `stale` as said under Data. A document deleted between the request and the job: the job ends with that sentence.
 - [ ] Status stays `tailoring` for this step; the API answers `step: "reading"` while `documents` is set and `source` is null, so no new status has to be taught to `RESUME_ACTIVE`, `_OVERDUE` and the polling.
 - [ ] **`RESUME_SECONDS` from 14 to 20 minutes** and the sentence `RESUME_TOO_LONG` with it: two scope calls of 300 s and three resume calls of 120 s are 16 minutes. `RESUME_OVERDUE_AFTER` (60 minutes) and `job_timeout` (from `SITE_SECONDS`) still fit; a test holds the sum.
 - [ ] `document-choice.tsx`: value `null` or a list of ids; used by all four dialogs. Documents still processing are shown as such and become choosable when ready (`useDocuments` polls).
@@ -96,18 +105,18 @@ Leaves `main` with: the choice works for both kinds of resume. Needs E1 (the pag
 
 ## Stage D2: sites
 
-Leaves `main` with: the choice works for the portfolio and targeted sites. Needs D1 and E3; no migration. Files: `worker.py`, `routers/sites.py`, `services/site_service.py`, `pages/sites.tsx`, `pages/site.tsx`.
+Leaves `main` with: the choice works for the portfolio and targeted sites. Needs D1 and E5; no migration. Files: `worker.py`, `routers/sites.py`, `services/site_service.py`, `pages/sites.tsx`, `pages/site.tsx`.
 
 - [ ] Both POST routes and `again` take `document_ids`, with the same checks (shared with D1). A portfolio with a choice and no model: 400 with the sentence of the resumes. Regenerate without `document_ids` in the request means the whole profile: the dialog always sends what it shows.
-- [ ] `_generate_site`: profile read under its short lock as today, lock let go, then scope, then tailoring for a targeted site, then the build. `source`, `left_out` and `documents` are written with the content. `SITE_SECONDS` (30 minutes) holds two scope calls, two tailoring calls and a build of 5 minutes, 25 in all, but not a long wait behind other builds: the AI calls move **before** waiting for `_generator_lock`, where they already are, and the sentence for running out of time stays.
+- [ ] `_generate_site`: profile read under its short lock as today, lock let go, then scope (unless `source` is there) and its commit, then tailoring for a targeted site, then the build; `generated_at` as said under Data. `SITE_SECONDS` (30 minutes) holds two scope calls, two tailoring calls and a build of 5 minutes, 25 in all, but not a long wait behind other builds: the AI calls move **before** waiting for `_generator_lock`, where they already are, and the sentence for running out of time stays.
 - [ ] A build from own content (`build_from='content'`) never scopes: the choice belongs to the making, not to the edit.
 - [ ] `has_resume` and the portfolio's resume link do not depend on the choice.
-- [ ] Tests: a portfolio from one document of two shows nothing of the other on the public page; Retry after a failed build uses the stored `source`; Regenerate back to the whole profile clears `documents`, `source` and `left_out`.
+- [ ] Tests: a portfolio from one document of two shows nothing of the other on the public page; Retry after a failed build uses the stored `source`, and a profile edit made before the Retry marks the portfolio out of date; Regenerate with another choice does not use the old source; Regenerate back to the whole profile clears `documents`, `source` and `left_out`.
 - [ ] Walk, `make check`, review, pull request.
 
 ## Seeing a real model's answer without a key
 
-Tests use `tests/fake_messages_api.py`. Real answers come from the local model on joeco: see the [building order](2026-12-18-build-order.md). A small model is good enough to see that the chosen texts arrive and that the answer is taken apart rightly; it is not good enough to judge whether Claude keeps strictly to the chosen documents. That judgement is named in the building order.
+Tests use `tests/fake_messages_api.py`. Real answers come from a local model: see the [building order](2026-12-18-build-order.md). A small model is good enough to see that the chosen texts arrive and that the answer is taken apart rightly; it is not good enough to judge whether Claude keeps strictly to the chosen documents. That judgement is named in the building order.
 
 ## Left out on purpose
 
