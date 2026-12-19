@@ -293,12 +293,14 @@ function ResumeView({ id }: { id: string }) {
               asking={editor.asking}
               canUndo={editor.canUndo}
               canRedo={editor.canRedo}
+              word="resume"
+              hasChat
               publish={c.public === true}
               conflict={editor.conflict}
               notice={editor.notice}
               problems={editor.problems}
               drawFailed={!!editor.viewError && !!editor.view}
-              pdf={{ updating, renderError, pages: c.pages, pageTarget: c.page_target, show: editor.saved || updating || !!renderError }}
+              status={{ kind: 'pdf', updating, renderError, pages: c.pages, pageTarget: c.page_target, show: editor.saved || updating || !!renderError }}
               onUndo={editor.onUndo}
               onRedo={editor.onRedo}
               onDiscard={editor.discard}

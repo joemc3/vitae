@@ -10,6 +10,13 @@ export interface FieldShape {
   label: string;
   /** For `lines`: name of one line in words: "bullet". */
   item?: string;
+  /**
+   * The page has no place for it: it is kept (in what is saved, compared, read from the storage)
+   * but never offered under Add, never gone to, never the first text of a new entry.
+   */
+  hidden?: boolean;
+  /** How the server completes what is typed (an address without its scheme): applied after trimming, so that two forms of one value are equal. */
+  normalise?: (text: string) => string;
 }
 
 export interface SectionShape {
@@ -19,6 +26,8 @@ export interface SectionShape {
   fields?: Record<string, FieldShape>;
   /** One entry in words: "Award". */
   item?: string;
+  /** The page shows nothing of this section: it is kept, but nothing is added to it or moved in it. */
+  hidden?: boolean;
   /** The field that stands first on the page, where that is not the first of `fields`: a new entry puts the cursor there. */
   first?: string;
   /** What a save keeps of a list of entries (already cleaned): an entry that says nothing of its own goes. */
@@ -117,15 +126,16 @@ function writable(shape: Shape, content: unknown, path: string): boolean {
   const section = shape.sections[parts[0]];
   if (!section) return false;
   const root = isObj(content) ? content : {};
+  if (section.hidden) return false;
   if (section.kind === 'text') return parts.length === 1;
-  if (section.kind === 'entry') return parts.length === 2 && section.fields?.[parts[1]]?.kind === 'text';
+  if (section.kind === 'entry') return parts.length === 2 && section.fields?.[parts[1]]?.kind === 'text' && !section.fields[parts[1]].hidden;
   // entries
   if (parts.length < 3 || !isIndex(parts[1])) return false;
   const list = root[parts[0]];
   const entry = Array.isArray(list) ? list[Number(parts[1])] : undefined;
   if (!isObj(entry)) return false;
   const field = section.fields?.[parts[2]];
-  if (!field) return false;
+  if (!field || field.hidden) return false;
   if (field.kind === 'text') return parts.length === 3;
   if (field.kind === 'lines') {
     if (parts.length !== 4 || !isIndex(parts[3])) return false;
@@ -225,13 +235,15 @@ export function redo(state: DraftState): DraftState {
 
 const cleanText = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
-function cleanField(kind: FieldKind, v: unknown): unknown {
+function cleanField(field: FieldShape, v: unknown): unknown {
+  const kind = field.kind;
   if (kind === 'lines') {
     const lines = Array.isArray(v) ? v.map(cleanText).filter((t): t is string => t !== undefined) : [];
     return lines.length ? lines : undefined;
   }
   if (kind === 'flag') return v === true ? true : undefined;
-  return cleanText(v);
+  const t = cleanText(v);
+  return t !== undefined && field.normalise ? field.normalise(t) : t;
 }
 
 function cleanEntry(fields: Record<string, FieldShape>, v: unknown): Obj | undefined {
@@ -239,7 +251,7 @@ function cleanEntry(fields: Record<string, FieldShape>, v: unknown): Obj | undef
   const out: Obj = {};
   let text = false;
   for (const [name, field] of Object.entries(fields)) {
-    const c = cleanField(field.kind, v[name]);
+    const c = cleanField(field, v[name]);
     if (c === undefined) continue;
     out[name] = c;
     if (field.kind === 'text' || field.kind === 'lines') text = true;
@@ -416,6 +428,7 @@ function applied(state: DraftState, now: unknown, focus: Focus | null): OpResult
 export function emptyEntry(shape: Shape, section: string): Obj {
   const out: Obj = {};
   for (const [name, f] of Object.entries(shape.sections[section]?.fields ?? {})) {
+    if (f.hidden) continue;
     if (f.kind === 'text') out[name] = '';
     else if (f.kind === 'lines') out[name] = [''];
   }
@@ -437,6 +450,7 @@ export function firstTextOf(shape: Shape, now: unknown, base: string): string | 
   const index = Number(parts[1]);
   for (const [name, f] of Object.entries(section.fields ?? {})) {
     const v = entry[name];
+    if (f.hidden) continue;
     if (section.hasPlace && section.kind === 'entries' && !section.hasPlace(now, index, name)) continue;
     if (f.kind === 'text' && typeof v === 'string') return `${base}.${name}`;
     if (f.kind === 'lines' && Array.isArray(v) && v.length > 0) return `${base}.${name}.0`;
@@ -610,6 +624,7 @@ export function addEntry(state: DraftState, path: string): OpResult {
   if (!w || w.kind === 'line') return NONE(state);
   const section = shape.sections[w.section];
   const root = rootOf(state.now);
+  if (section.hidden) return NONE(state);
   if (section.kind === 'text') {
     if (w.kind !== 'section') return NONE(state);
     const cur = root[w.section];
@@ -649,7 +664,9 @@ export function missingFields(shape: Shape, content: unknown, path: string): str
   const h = holder(shape, content, path);
   if (!h) return [];
   const out: string[] = [];
+  if (shape.sections[h.section].hidden) return out;
   for (const [name, f] of Object.entries(shape.sections[h.section].fields ?? {})) {
+    if (f.hidden) continue;
     const v = h.obj[name];
     if (f.kind === 'text' && (v === undefined || v === null)) out.push(name);
     else if (f.kind === 'lines' && !(Array.isArray(v) && v.length > 0)) out.push(name);
@@ -661,7 +678,7 @@ export function missingFields(shape: Shape, content: unknown, path: string): str
 export function addField(state: DraftState, path: string, field: string): OpResult {
   const h = holder(state.shape, state.now, path);
   const f = h ? state.shape.sections[h.section].fields?.[field] : undefined;
-  if (!h || !f || (f.kind !== 'text' && f.kind !== 'lines')) return NONE(state);
+  if (!h || !f || f.hidden || state.shape.sections[h.section].hidden || (f.kind !== 'text' && f.kind !== 'lines')) return NONE(state);
   const cur = h.obj[field];
   let value: unknown;
   let at: string;

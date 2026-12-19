@@ -60,15 +60,26 @@ MADE_BEFORE_TARGETED = (
     "This site was made before its text was kept. Make it again to open it here; its text will be written anew."
 )
 NEVER_MADE = "This site has not been made yet, so there is nothing to open."
+STILL_PUBLISHING_SAVE = "Your last changes are still being published. Save again when that is done."
+STILL_PUBLISHING_PUT_BACK = "Your last changes are still being published. Put it back when that is done."
+CHANGED_SAVE = "This site was changed since you opened it. Nothing was saved."
+CHANGED_PUT_BACK = "This site was changed since you opened it. Nothing was put back."
+
+
+def is_publishing(site: Site) -> bool:
+    """The saved text is being put on the public page: queued or running, and built from the text."""
+    return site.status in ("queued", "generating") and site.build_from == "content"
 
 
 def openable_refusal(site: Site) -> tuple[int, str] | None:
     """Why a site's text cannot be opened: the HTTP status and the sentence; None when it can.
 
     A site that failed and has text is openable: a build that failed leaves the old text, and
-    the old page stays public. One place for `content` and `view`, so that they answer alike.
+    the old page stays public. A site that is being published (its saved text is going on the
+    public page) can be opened: its text is stored. One place for `content` and `view`, so that
+    they answer alike.
     """
-    if site.status in ("queued", "generating"):
+    if site.status in ("queued", "generating") and not is_publishing(site):
         return 409, BEING_MADE
     if site.content is None:
         if site.generated_at is None:

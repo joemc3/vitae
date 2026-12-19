@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  beingMade,
+  publishing,
   useSite,
   useSiteContent,
-  useSiteView,
   useMakeSiteAgain,
   useRetrySite,
   useGeneratePortfolio,
@@ -11,7 +12,13 @@ import {
 import { useProfile } from '@/hooks/use-profile';
 import { useProfilePhoto } from '@/hooks/use-profile-photo';
 import { useNoModel } from '@/hooks/use-settings';
+import { useSiteEditor } from '@/hooks/use-site-editor';
+import { useDrafts } from '@/contexts/drafts-context';
+import { draftKey } from '@/lib/draft-storage';
 import { PageFrame } from '@/components/page-editor/frame';
+import { Toolbar } from '@/components/page-editor/toolbar';
+import { SaveBar, type SiteStatus } from '@/components/page-editor/save-bar';
+import { SiteVersions } from '@/components/page-editor/versions';
 import { formatDate } from '@/lib/format-date';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
 import { Button } from '@/components/ui/button';
@@ -78,15 +85,28 @@ export default function SitePage() {
 
 type Asked = 'again' | 'regenerate' | null;
 
+const UNSAVED_FIRST = 'You have changes that are not saved. Save or discard them first.';
+const KEPT = 'The old text is kept under Earlier versions.';
+const STILL_PUBLISHING = 'Your last changes are still being published. Save again when that is done.';
+
 function SiteView({ id }: { id: string }) {
   const site = useSite(id);
   const s = site.data;
-  const making = s?.status === 'queued' || s?.status === 'generating';
-  // The text of the build the row says it has: a new build is a new key.
-  const built = s ? `${s.generated_at ?? ''}|${s.updated_at}` : '';
-  const hasText = !!s?.has_content && !!s && !making;
-  const content = useSiteContent(id, built, hasText);
-  const view = useSiteView(id, built, content.data);
+  // Being made: the text is about to be replaced, no page. Publishing: the text is stored, the page stays.
+  const making = beingMade(s);
+  const publishingNow = publishing(s);
+  const hasText = !!s?.has_content && !making;
+  const content = useSiteContent(id, hasText, s?.revision);
+  // Never an old text as the new one: until the text of the row's revision is here there is no editor.
+  const stored = content.data && s && content.data.revision >= s.revision ? content.data : undefined;
+  const editor = useSiteEditor(id, stored);
+  const drafts = useDrafts();
+  const key = draftKey('site', id);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState<{ path: string; danger?: boolean } | null>(null);
+  // A version was put back on this visit (a save is `editor.saved`): "Published." is said after either.
+  const [putBack, setPutBack] = useState(false);
   const profile = useProfile();
   const photo = useProfilePhoto(profile.data?.id, profile.data?.photo_path ?? null);
   const noModel = useNoModel();
@@ -103,6 +123,14 @@ function SiteView({ id }: { id: string }) {
       <div className="space-y-4">
         <BackLink />
         <Problem error={site.error} onTryAgain={() => void site.refetch()} />
+        {statusOf(site.error) === 404 && drafts.get(key) && (
+          <div className="space-y-2">
+            <p className="text-sm">Your unsaved changes to it cannot be saved any more.</p>
+            <Button variant="outline" onClick={() => drafts.forget(key)}>
+              Discard them
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
@@ -119,12 +147,22 @@ function SiteView({ id }: { id: string }) {
 
   const targeted = s.type === 'targeted';
   const heading = targeted ? (s.job_posting_title ?? 'Targeted site') : 'Portfolio';
-  const edited = content.data?.edited;
+  const edited = s.edited;
+  const unsaved = editor.unsaved;
   const finished = s.status === 'ready' || s.status === 'failed';
   // Once made, its page stays public: while it is made again, and when that fails.
   const canVisit = s.status === 'ready' || !!s.generated_at;
-  const textProblem = (content.data ? null : content.error) ?? (view.data ? null : view.error);
+  const textProblem = (stored ? null : content.error) ?? (editor.view ? null : editor.viewError);
   const busy = again.isPending || regenerate.isPending;
+  // What follows a save or a put back of this visit: said in the bar, not on a page that was only opened.
+  const visited = editor.saved || putBack;
+  const siteStatus: SiteStatus = {
+    kind: 'site',
+    publishing: publishingNow,
+    published: !publishingNow && visited && s.status === 'ready',
+    failed: !publishingNow && visited && s.status === 'failed' ? s.error_message || 'This site could not be published.' : null,
+    show: publishingNow || (visited && (s.status === 'ready' || s.status === 'failed')),
+  };
 
   const start = (what: Exclude<Asked, null>) => {
     setProblem('');
@@ -141,7 +179,7 @@ function SiteView({ id }: { id: string }) {
     }
   };
   // Regenerating a portfolio is asked about only when it would replace what the person changed.
-  const regenerateNow = () => (edited === false || !s.has_content ? void run('regenerate') : start('regenerate'));
+  const regenerateNow = () => (!edited && !unsaved ? void run('regenerate') : start('regenerate'));
 
   const retryNow = async () => {
     setProblem('');
@@ -163,6 +201,13 @@ function SiteView({ id }: { id: string }) {
             {s.generated_at && <> · made {formatDate(s.generated_at)}</>}
             {targeted && s.job_posting_company && <> · {s.job_posting_company}</>}
           </p>
+          {s.has_content && !making && (
+            <p className="text-sm text-muted-foreground">
+              {targeted
+                ? 'Changes here are on this site only. Its address stays the same.'
+                : 'Changes here are on this site only. Your profile stays as it is.'}
+            </p>
+          )}
           {s.status === 'ready' && s.stale && !targeted && (
             <p className="text-sm text-muted-foreground">{STALE_PORTFOLIO}</p>
           )}
@@ -220,7 +265,13 @@ function SiteView({ id }: { id: string }) {
             Retry
           </Button>
           {s.has_content && (
-            <p className="text-sm text-muted-foreground">Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one.</p>
+            <p className="text-sm text-muted-foreground">
+              {s.edited && s.build_from === 'content'
+                ? 'Your changes are saved, but visitors do not see them yet. Press Retry to publish them.'
+                : s.edited
+                  ? 'This is the text as you last saved it. Visitors may still see an older page. You can press Retry, or change the text here and publish it.'
+                  : 'Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one. You can also change the text here and publish it.'}
+            </p>
           )}
         </div>
       )}
@@ -244,15 +295,101 @@ function SiteView({ id }: { id: string }) {
           // Only the text cannot be shown: the line above and Visit stay usable.
           <Problem
             error={textProblem}
-            onTryAgain={() => (content.data ? void view.refetch() : void content.refetch())}
+            onTryAgain={() => (stored ? editor.ask() : void content.refetch())}
           />
-        ) : view.data ? (
-          <div className="mx-auto w-full max-w-[1280px] border bg-white shadow-md">
-            <PageFrame html={view.data.html} title={heading} photo={photo.url} />
-          </div>
+        ) : stored && editor.view ? (
+          <>
+            <Toolbar
+              shape={editor.shape}
+              content={editor.content}
+              where={editor.where}
+              groups={editor.groups}
+              disabled={editor.locked || editor.holding || editor.saving}
+              ops={editor.ops}
+              onHighlight={setHighlight}
+              onEscape={editor.returnToText}
+              onFocusChange={editor.setInStrip}
+              rootRef={toolbar}
+              holding={editor.holding}
+              onHeld={editor.onHeld}
+            />
+            <div className="mx-auto w-full max-w-[1280px] border bg-white shadow-md">
+              <PageFrame
+                html={editor.view.html}
+                drawnFor={editor.view.content}
+                title={heading}
+                photo={photo.url}
+                draft={{ content: editor.content, shape: editor.shape }}
+                locked={editor.locked}
+                onText={editor.onText}
+                onEnter={editor.onEnter}
+                onLeave={editor.onLeave}
+                onUndo={editor.onUndo}
+                onRedo={editor.onRedo}
+                focusPath={editor.focusPath}
+                holding={editor.holding}
+                waiting={editor.bare}
+                onHeld={editor.onHeld}
+                onHeldPress={editor.onHeldPress}
+                finishWord={editor.finishWord}
+                above={toolbar}
+                below={bar}
+                onDrawn={editor.onDrawn}
+                onSplit={editor.onSplit}
+                onRemoveLine={editor.onRemoveLine}
+                onMove={editor.onMove}
+                onAdd={editor.onAdd}
+                getCaret={editor.getCaret}
+                highlight={highlight}
+                onToolbar={() => toolbar.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Not changed here: your photo, the titles of the sections, a job&apos;s location, and the addresses behind links (LinkedIn,
+              projects, publications). Change those in your profile, then {targeted ? 'make the site again' : 'regenerate'}.
+            </p>
+          </>
         ) : (
           <Skeleton className="mx-auto h-96 w-full max-w-[1280px]" />
         ))}
+
+      {hasText && stored && !textProblem && (
+        <SaveBar
+          rootRef={bar}
+          unsaved={editor.unsaved}
+          saving={editor.saving}
+          canUndo={editor.canUndo}
+          canRedo={editor.canRedo}
+          word="site"
+          hasChat={false}
+          publish
+          saveOff={publishingNow ? STILL_PUBLISHING : undefined}
+          conflict={editor.conflict}
+          notice={editor.notice}
+          problems={editor.problems}
+          drawFailed={!!editor.viewError && !!editor.view}
+          status={siteStatus}
+          onUndo={editor.onUndo}
+          onRedo={editor.onRedo}
+          onDiscard={editor.discard}
+          onSave={() => void editor.save()}
+          onSaveInstead={() => void editor.save(true)}
+          onLoadStored={() => void editor.loadStored()}
+          onTryDraw={() => editor.ask()}
+        />
+      )}
+
+      {hasText && stored && (
+        <SiteVersions
+          id={s.id}
+          stored={stored}
+          unsaved={editor.unsaved}
+          saving={editor.saving}
+          publishing={publishingNow}
+          photo={photo.url}
+          onPutBack={() => setPutBack(true)}
+        />
+      )}
 
       <Dialog open={asked !== null} onOpenChange={(open) => !open && !busy && setAsked(null)}>
         <DialogContent>
@@ -265,7 +402,13 @@ function SiteView({ id }: { id: string }) {
             </DialogDescription>
           </DialogHeader>
           {asked === 'again' && noModel && <p className="text-sm">{NO_MODEL_FOR_TARGETED}</p>}
-          {edited && <p className="text-sm">The changes you made on this page are replaced.</p>}
+          {unsaved ? (
+            <p className="text-sm">{UNSAVED_FIRST}</p>
+          ) : edited ? (
+            <p className="text-sm">The changes you made on this page are replaced. {KEPT}</p>
+          ) : asked === 'again' && s.tailored ? (
+            <p className="text-sm">{KEPT}</p>
+          ) : null}
           {problem && (
             <Alert variant="destructive">
               <AlertDescription>{problem}</AlertDescription>
@@ -275,7 +418,7 @@ function SiteView({ id }: { id: string }) {
             <Button variant="outline" disabled={busy} onClick={() => setAsked(null)}>
               Cancel
             </Button>
-            <Button disabled={busy} onClick={() => asked && void run(asked)}>
+            <Button disabled={busy || unsaved} onClick={() => asked && void run(asked)}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {asked === 'again' ? 'Make again' : 'Regenerate'}
             </Button>

@@ -247,7 +247,9 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
     )
 
 
-async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at) -> bool:
+async def _store_site_content(
+    session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at, revision: int
+) -> bool:
     """Store the text that has just become public, keeping the old one as a version when it cannot be had again.
 
     Called as soon as the pages are in the public folder, whatever the row says by then (asked
@@ -256,6 +258,10 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     text is kept when the person saved changes to it (`content_saved_at`) or when it was a
     model's (a tailored site: another build would give another answer). A portfolio nobody
     edited is only the profile, which has its own versions. False when the row is gone.
+
+    `revision` is the one the job began with. A row that has moved on and says it is built from its
+    text has a saved text waiting to be published (a save came while this job ran): this job's own
+    text must not replace it, so nothing is stored and the pages stay as built until that job runs.
     """
     site = (
         await session.execute(
@@ -265,6 +271,10 @@ async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailor
     if site is None:
         await session.rollback()
         return False
+    if site.revision != revision and site.build_from == "content":
+        logger.info(f"Site {site_id}: a saved text is waiting to be published; this build's own is not stored")
+        await session.rollback()
+        return True
     old = site.content
     made_by_a_model = site.type == "targeted" and bool(site.tailored)
     if old is not None and old != content and (site.content_saved_at is not None or made_by_a_model):
@@ -298,72 +308,92 @@ async def _generate_site(ctx, run: _SiteRun):
         run.output_path = site.output_path
 
         try:
-            # The site shows the profile as it is now. A change made while it is built is newer
-            # than the site, so this moment, not the end of the build, is its date. By the
-            # database's clock, which also dates the profile's changes. The read and the
-            # clock go together under a short share lock: an edit being saved holds the row
-            # until it commits, so this reads that edit, and its date is before ours. The
-            # lock is let go at once: never held over the AI call or the build.
-            result = await session.execute(
-                select(Profile)
-                .where(Profile.id == site.profile_id)
-                .with_for_update(read=True)
-                .execution_options(populate_existing=True)
-            )
-            profile = result.scalar_one()
-            read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
-            profile_data = copy.deepcopy(profile.data)
-            photo_path = profile.photo_path
-            await session.commit()
-
+            from_content = site.build_from == "content" and site.content is not None
+            began_at_revision = site.revision
             job_posting_dict = None
             tailored: bool | None = None
 
-            # For targeted sites, tailor the profile
-            if site.type == "targeted":
-                job_posting = None
-                if site.job_posting_id:
-                    result = await session.execute(
-                        select(JobPosting).where(JobPosting.id == site.job_posting_id)
-                    )
-                    job_posting = result.scalar_one_or_none()
-                if job_posting is None:
-                    # Building it from the whole profile would publish what was meant to be tailored.
-                    raise JobError(POSTING_DELETED)
-                job_posting_dict = {
-                    "title": job_posting.title,
-                    "company": job_posting.company,
-                    "description": job_posting.description,
-                    "requirements": job_posting.requirements,
-                }
+            if from_content:
+                # What the person saved is published as it is: no model, and the stored text is
+                # never touched. The profile is read for its photo only; a posting that is gone
+                # stops nothing, its line is left off.
+                photo_path = (
+                    await session.execute(select(Profile.photo_path).where(Profile.id == site.profile_id))
+                ).scalar_one()
+                content = content_rules.normalise("site", site.content)
+                await session.commit()
+                if site.type == "targeted" and site.job_posting_id:
+                    found = (
+                        await session.execute(
+                            select(JobPosting.title, JobPosting.company).where(JobPosting.id == site.job_posting_id)
+                        )
+                    ).first()
+                    if found is not None:
+                        job_posting_dict = {"title": found.title, "company": found.company}
+            else:
+                # The site shows the profile as it is now. A change made while it is built is newer
+                # than the site, so this moment, not the end of the build, is its date. By the
+                # database's clock, which also dates the profile's changes. The read and the
+                # clock go together under a short share lock: an edit being saved holds the row
+                # until it commits, so this reads that edit, and its date is before ours. The
+                # lock is let go at once: never held over the AI call or the build.
+                result = await session.execute(
+                    select(Profile)
+                    .where(Profile.id == site.profile_id)
+                    .with_for_update(read=True)
+                    .execution_options(populate_existing=True)
+                )
+                profile = result.scalar_one()
+                read_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+                profile_data = copy.deepcopy(profile.data)
+                photo_path = profile.photo_path
+                await session.commit()
 
-                # Tailor with the user's chosen model; with none set up, the
-                # site is built from the untailored profile.
-                try:
-                    model = await resolve_model(session, site.user_id)
-                except NoModelConfigured:
-                    model = None
-                tailored = model is not None
-                if model is not None:
-                    profile_data = await tailor_profile(
-                        profile_data=profile_data,
-                        job_posting=job_posting_dict,
-                        model=model,
-                        user_id=site.user_id,
-                        db=session,
-                    )
+                # For targeted sites, tailor the profile
+                if site.type == "targeted":
+                    job_posting = None
+                    if site.job_posting_id:
+                        result = await session.execute(
+                            select(JobPosting).where(JobPosting.id == site.job_posting_id)
+                        )
+                        job_posting = result.scalar_one_or_none()
+                    if job_posting is None:
+                        # Building it from the whole profile would publish what was meant to be tailored.
+                        raise JobError(POSTING_DELETED)
+                    job_posting_dict = {
+                        "title": job_posting.title,
+                        "company": job_posting.company,
+                        "description": job_posting.description,
+                        "requirements": job_posting.requirements,
+                    }
 
-            # What the site is built from, and what is stored with it: the same, so that what is
-            # shown is what the person can open later. A tailored answer with nothing usable in it
-            # fails the site; an untailored profile that is nearly empty still builds.
-            content = content_rules.normalise("site", profile_data)
-            # So does one with a whole section in a shape nobody can read: it would be missing on a
-            # public page without a word.
-            if tailored:
-                lost = content_rules.lost_sections("site", profile_data, content)
-                if lost or not content:
-                    logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
-                    raise JobError(SITE_ANSWER_UNUSABLE)
+                    # Tailor with the user's chosen model; with none set up, the
+                    # site is built from the untailored profile.
+                    try:
+                        model = await resolve_model(session, site.user_id)
+                    except NoModelConfigured:
+                        model = None
+                    tailored = model is not None
+                    if model is not None:
+                        profile_data = await tailor_profile(
+                            profile_data=profile_data,
+                            job_posting=job_posting_dict,
+                            model=model,
+                            user_id=site.user_id,
+                            db=session,
+                        )
+
+                # What the site is built from, and what is stored with it: the same, so that what is
+                # shown is what the person can open later. A tailored answer with nothing usable in it
+                # fails the site; an untailored profile that is nearly empty still builds.
+                content = content_rules.normalise("site", profile_data)
+                # So does one with a whole section in a shape nobody can read: it would be missing on a
+                # public page without a word.
+                if tailored:
+                    lost = content_rules.lost_sections("site", profile_data, content)
+                    if lost or not content:
+                        logger.error(f"Site {run.site_id}: the tailored answer is unusable: {', '.join(lost) or 'empty'}")
+                        raise JobError(SITE_ANSWER_UNUSABLE)
 
             # The link to the general resume, if one is published for the portfolio.
             has_resume = await has_public_resume(session, site.user_id)
@@ -402,7 +432,12 @@ async def _generate_site(ctx, run: _SiteRun):
             # The pages are public now: their text is stored at once, and the old one goes into a
             # version, in one transaction that holds the row. Never held over the AI call or the
             # build. What fails after this leaves the text that visitors see.
-            if not await _store_site_content(session, site.id, content, tailored, read_at):
+            if from_content:
+                # Nothing to store: the pages now show the text that is stored. Only a deleted row ends it.
+                if await session.get(Site, site.id, populate_existing=True) is None:
+                    logger.info(f"Site {run.site_id} was deleted while it was published; nothing to do")
+                    return
+            elif not await _store_site_content(session, site.id, content, tailored, read_at, began_at_revision):
                 logger.info(f"Site {run.site_id} was deleted while it was built; nothing stored")
                 return
 

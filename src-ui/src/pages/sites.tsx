@@ -9,6 +9,8 @@ import {
 import { useJobPostings } from '@/hooks/use-job-postings';
 import { useResumes } from '@/hooks/use-resumes';
 import { useNoModel } from '@/hooks/use-settings';
+import { useDrafts } from '@/contexts/drafts-context';
+import { draftKey } from '@/lib/draft-storage';
 import { ThemeGallery } from '@/components/ThemeGallery';
 import { PreviewModal } from '@/components/PreviewModal';
 import { Button } from '@/components/ui/button';
@@ -54,8 +56,18 @@ import { Link } from 'react-router-dom';
 import type { SiteResponse, SiteStatus } from '@/types/api';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
 
+// A site that is only published (its text is stored, `build_from` 'content') is not "being made".
 // No default: a status without a badge is a type error.
-function statusBadge(status: SiteStatus): ReactElement {
+function statusBadge(site: SiteResponse): ReactElement {
+  const status: SiteStatus = site.status;
+  if ((status === 'queued' || status === 'generating') && site.build_from === 'content') {
+    return (
+      <Badge variant="secondary">
+        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+        Publishing
+      </Badge>
+    );
+  }
   switch (status) {
     case 'ready':
       return <Badge>Ready</Badge>;
@@ -117,6 +129,10 @@ export default function SitesPage() {
   const genTargeted = useGenerateTargeted();
   const retryMut = useRetrySite();
   const deleteMut = useDeleteSite();
+  const drafts = useDrafts();
+  const portfolio = sites?.find((s) => s.type === 'portfolio');
+  // Regenerating replaces the text of the page; changes not saved there would be lost, saved ones are kept as a version.
+  const portfolioUnsaved = !!portfolio && drafts.isUnsaved(draftKey('site', portfolio.id));
 
   const [showPortfolioDialog, setShowPortfolioDialog] = useState(false);
   const [showTargetedDialog, setShowTargetedDialog] = useState(false);
@@ -161,7 +177,9 @@ export default function SitesPage() {
 
   const confirmDelete = () => {
     if (deleteTarget) {
-      deleteMut.mutate(deleteTarget.id);
+      const id = deleteTarget.id;
+      // Its draft goes with it, once the site is gone.
+      deleteMut.mutate(id, { onSuccess: () => drafts.forget(draftKey('site', id)) });
       setDeleteTarget(null);
     }
   };
@@ -180,7 +198,7 @@ export default function SitesPage() {
               }}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
-              {sites?.find((s) => s.type === 'portfolio') ? 'Regenerate Portfolio' : 'Generate Portfolio'}
+              {portfolio ? 'Regenerate Portfolio' : 'Generate Portfolio'}
             </Button>
             <Button
               onClick={() => {
@@ -276,7 +294,7 @@ export default function SitesPage() {
                     </TableCell>
                     <TableCell>{site.theme}</TableCell>
                     <TableCell>
-                      {statusBadge(site.status)}
+                      {statusBadge(site)}
                       {site.status === 'failed' && site.error_message && (
                         <p className="mt-1 max-w-xs break-words text-xs text-destructive">
                           {site.error_message}
@@ -357,7 +375,7 @@ export default function SitesPage() {
           <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>
-                {sites?.find((s) => s.type === 'portfolio') ? 'Regenerate Portfolio Site' : 'Generate Portfolio Site'}
+                {portfolio ? 'Regenerate Portfolio Site' : 'Generate Portfolio Site'}
               </DialogTitle>
               <DialogDescription>Choose a theme.</DialogDescription>
             </DialogHeader>
@@ -370,6 +388,20 @@ export default function SitesPage() {
                 </Link>
                 .
               </p>
+            )}
+            {portfolioUnsaved ? (
+              <p className="text-sm">
+                You have changes that are not saved. Save or discard them first.{' '}
+                <Link to={`/app/sites/${portfolio!.id}`} className="underline" onClick={() => setShowPortfolioDialog(false)}>
+                  Go to the portfolio&apos;s page
+                </Link>
+              </p>
+            ) : (
+              portfolio?.edited && (
+                <p className="text-sm">
+                  The changes you made on this page are replaced. The old text is kept under Earlier versions.
+                </p>
+              )
             )}
             <ThemeGallery selected={selectedTheme} onSelect={setSelectedTheme} variant="portfolio" />
             <DialogFooter>
@@ -384,7 +416,7 @@ export default function SitesPage() {
                   <Eye className="mr-2 h-4 w-4" /> Preview
                 </Button>
               )}
-              <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending}>
+              <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending || portfolioUnsaved}>
                 {genPortfolio.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Generate
               </Button>

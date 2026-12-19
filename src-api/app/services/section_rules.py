@@ -256,7 +256,9 @@ def _ends_before(end: str, start: str) -> bool:
     return e < s
 
 
-def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods: set, problems: list[dict]) -> None:
+def _check(
+    section: str, entry: dict, loc: tuple, known: dict[str, set], periods: set, problems: list[dict], order: bool = True
+) -> None:
     """`known`: for each field, the cleaned values the stored section already has; never refused."""
 
     def problem(*place, msg: str) -> None:
@@ -286,7 +288,7 @@ def _check(section: str, entry: dict, loc: tuple, known: dict[str, set], periods
         if new(field) and not _is_date(entry[field], work=work, end=field == "end_date", words=words):
             problem(field, msg=MSG_DATE)
 
-    if section in PERIOD_SECTIONS:
+    if order and section in PERIOD_SECTIONS:
         start, end = entry.get("start_date"), entry.get("end_date")
         if start and end and (start, end) not in periods and _ends_before(end, start):
             problem("end_date", msg=MSG_ORDER)
@@ -336,8 +338,11 @@ def same_section(section: str, a: object, b: object) -> bool:
 # --- The whole request ---------------------------------------------------------------------
 
 
-def prepare(section: str, raw_base: object, raw_value: object) -> Prepared:
-    """Shape, which entries changed, cleaning, checking. Raises SectionRefused with every problem."""
+def prepare(section: str, raw_base: object, raw_value: object, order: bool = True) -> Prepared:
+    """Shape, which entries changed, cleaning, checking. Raises SectionRefused with every problem.
+
+    `order` False leaves out "The end is before the start." (a page that prints no start date).
+    """
     base, base_problems = _validated(section, raw_base, ("base",))
     value, problems = _validated(section, raw_value)
     if base_problems or problems:
@@ -347,7 +352,7 @@ def prepare(section: str, raw_base: object, raw_value: object) -> Prepared:
         cleaned = clean_entry(section, value, base)
         unchanged = reduce_entry(section, value, group=True) == reduce_entry(section, base, group=True)
         if not unchanged:
-            _check(section, cleaned, (), _known_values(section, [base]), set(), problems)
+            _check(section, cleaned, (), _known_values(section, [base]), set(), problems, order)
             problems += _surrogates(cleaned, ())
         if problems:
             raise SectionRefused(problems)
@@ -372,7 +377,7 @@ def prepare(section: str, raw_base: object, raw_value: object) -> Prepared:
         cleaned.append(entry)
         unchanged.append(same)
         if not same:
-            _check(section, entry, (index,), known, periods, problems)
+            _check(section, entry, (index,), known, periods, problems, order)
             problems += _surrogates(entry, (index,))
         elif _has_lone_surrogate(value[index]):
             # Never stored, so it cannot match what is stored: saying so beats a 409 or a 500.
