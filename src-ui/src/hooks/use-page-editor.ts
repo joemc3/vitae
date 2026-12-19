@@ -199,7 +199,7 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
     // The view asked for now is the one for this key.
     viewKeyRef.current = viewKey;
     ask();
-  }, [server, ask]);
+  }, [server, ask, viewKey]);
 
   // Something that changes the picture without changing the text (the theme of the row, what the page prints): a new view.
   useEffect(() => {

@@ -128,6 +128,12 @@ function SiteView({ id }: { id: string }) {
   const regenerate = useGeneratePortfolio();
   const [asked, setAsked] = useState<Asked>(null);
   const [problem, setProblem] = useState('');
+  // What was said about a failed site is over once the site is being made or published.
+  const statusBefore = useRef(s?.status);
+  useEffect(() => {
+    if (statusBefore.current === 'failed' && s?.status !== 'failed') setProblem('');
+    statusBefore.current = s?.status;
+  }, [s?.status]);
 
   // Asking again in the background may fail while the page is already there: it stays, unless
   // the site is gone.
@@ -324,9 +330,11 @@ function SiteView({ id }: { id: string }) {
                   ? 'This is the text as you last saved it. Visitors may still see an older page. Press Retry to publish it.'
                   : s.edited
                     ? 'This is the text as you last saved it. Visitors may still see an older page. Publish this text, or press Retry to have it written anew from your profile.'
-                    : postingGone
-                      ? 'Visitors still see the last page that was made. This is its text. Press Retry to publish it again, or change the text here and publish it.'
-                      : 'Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one. You can also change the text here and publish it.'}
+                    : s.build_from === 'content'
+                      ? 'Visitors may still see an older page. Press Retry to publish this text, or change it here and publish it.'
+                      : postingGone
+                        ? 'Visitors still see the last page that was made. This is its text. Press Retry to publish it again, or change the text here and publish it.'
+                        : 'Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one. You can also change the text here and publish it.'}
             </p>
           )}
         </div>

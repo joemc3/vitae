@@ -48,7 +48,7 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   onPutBack?: () => void;
   /** A put back whose answer was lost turned out to be done: what is stored is that version. */
   onFoundDone?: () => void;
-  /** is stored now, asked for afresh. */
+  /** What is stored now, asked for afresh. */
   loadStored: () => Promise<S>;
   /** An answer or a fresh look at what is stored: the page takes it. */
   takeStored: (data: S) => Promise<void>;

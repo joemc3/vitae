@@ -805,18 +805,20 @@ describe('A saved text that never became public', () => {
     expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
   });
 
-  it('says it is not known when the answer is lost, and follows the row', async () => {
+  it('says it is not known when the answer is lost, until the row says that it is being published', async () => {
     stuck();
-    saveContent.mockImplementationOnce(async () => {
-      row = { ...row, status: 'queued', build_from: 'content', error_message: null };
-      throw new Error('Network Error');
-    });
-    open();
+    saveContent.mockRejectedValueOnce(new Error('Network Error'));
+    const { client } = open();
     await frameDoc();
+    const asked = getSite.mock.calls.length;
     await click('Publish this text');
     await settle();
-    expect(screen.getByText(/it is not known whether this is being published. Pressing it again is safe./)).toBeInTheDocument();
+    const unknown = /it is not known whether this is being published. Pressing it again is safe./;
+    expect(screen.getByText(unknown)).toBeInTheDocument();
+    expect(getSite.mock.calls.length).toBeGreaterThan(asked);
+    await rowIs(client, { status: 'queued', build_from: 'content', error_message: null });
     expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
+    expect(screen.queryByText(unknown)).toBeNull();
   });
 
   it('has it off while there are changes that are not saved', async () => {
@@ -853,6 +855,15 @@ describe('A saved text that never became public', () => {
     await click('Retry');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(retrySite).toHaveBeenCalledWith('s2');
+  });
+
+  it('not edited, and its last try was publishing the text: does not say that visitors see it', async () => {
+    stuck({ edited: false, build_from: 'content' });
+    open();
+    await settle();
+    expect(
+      screen.getByText('Visitors may still see an older page. Press Retry to publish this text, or change it here and publish it.')
+    ).toBeInTheDocument();
   });
 
   it('not edited and the posting gone says to press Retry', async () => {
