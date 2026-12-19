@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass
 
 from app.services import section_rules
-from app.services.employers import _PRESENT_WORDS, GROUP_FIELD, MAX_GROUP_LENGTH
+from app.services.employers import _PRESENT_WORDS, GROUP_FIELD, MAX_GROUP_LENGTH, normalise_company
 
 MAX_BYTES = 300_000
 # A page can only show so many; a request that is wrong everywhere is not answered in full.
@@ -418,10 +418,38 @@ def tidied(kind: str, content: dict) -> dict:
         elif section.kind == "dict":
             kept = _trimmed_entry(section.fields, raw)
         else:
-            kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None] or None
+            kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None]
+            if name == "experience":
+                kept = _without_empty_positions(kept)
+            kept = kept or None
         if kept is not None:
             out[name] = kept
     return out
+
+
+_NO_OWN_TEXT = frozenset({"company", GROUP_FIELD, "current"})
+
+
+def _without_empty_positions(entries: list[dict]) -> list[dict]:
+    """A position that says nothing of its own goes: "add at this company" left unfilled.
+
+    Only `company`, `employer_group` and `current` in it, and another entry of its group that
+    stays has the same company name, so no name that is printed is lost. When all of them are
+    like that, the first stays. One alone in its group, or with none, stays.
+    """
+
+    def said(entry: dict) -> tuple:
+        return entry.get(GROUP_FIELD), normalise_company(entry.get("company"))
+
+    empty = [bool(entry.get(GROUP_FIELD)) and set(entry) <= _NO_OWN_TEXT for entry in entries]
+    return [
+        entry
+        for i, entry in enumerate(entries)
+        if not empty[i]
+        or not any(
+            j != i and said(other) == said(entry) and (not empty[j] or j < i) for j, other in enumerate(entries)
+        )
+    ]
 
 
 def check(kind: str, content: object) -> dict:

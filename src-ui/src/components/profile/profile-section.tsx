@@ -18,11 +18,7 @@ import { listOf, sameEntry, type Entry, type SectionKey } from '@/components/pro
 import { dateRange, joinParts } from '@/components/profile/format';
 import { useProfileForms } from '@/contexts/profile-forms-context';
 import { useSynthesis } from '@/contexts/synthesis-context';
-
-// A value no other entry has. At most 64 characters, as the server allows.
-function newGroupId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
+import { newGroupId } from '@/lib/group-id';
 
 // "Acme" and " ACME  " are the same name; anything else is shown.
 function sameName(a?: unknown, b?: unknown): boolean {

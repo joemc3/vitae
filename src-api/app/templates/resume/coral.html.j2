@@ -2,14 +2,14 @@
 
 {% block header %}
 <div class="header coral-header">
-    <div class="name">{{ edit(basics.name or "Name", "basics", "name") }}</div>
-    {% if basics.title %}<div class="title">{{ edit(basics.title, "basics", "title") }}</div>{% endif %}
+    <div class="name">{% if has(basics.name) %}{{ edit(basics.name, "basics", "name") }}{% else %}{{ edit("Name", "basics", "name") }}{% endif %}</div>
+    {% if has(basics.title) %}<div class="title">{{ edit(basics.title, "basics", "title") }}</div>{% endif %}
     <div class="contact">
-        {% if basics.email %}<span>{{ edit(basics.email, "basics", "email") }}</span>{% endif %}
-        {% if basics.phone %}<span>{{ edit(basics.phone, "basics", "phone") }}</span>{% endif %}
-        {% if basics.location %}<span>{{ edit(basics.location, "basics", "location") }}</span>{% endif %}
-        {% if basics.linkedin %}<span>{{ edit(basics.linkedin, "basics", "linkedin") }}</span>{% endif %}
-        {% if basics.website %}<span>{{ edit(basics.website, "basics", "website") }}</span>{% endif %}
+        {% if has(basics.email) %}<span>{{ edit(basics.email, "basics", "email") }}</span>{% endif %}
+        {% if has(basics.phone) %}<span>{{ edit(basics.phone, "basics", "phone") }}</span>{% endif %}
+        {% if has(basics.location) %}<span>{{ edit(basics.location, "basics", "location") }}</span>{% endif %}
+        {% if has(basics.linkedin) %}<span>{{ edit(basics.linkedin, "basics", "linkedin") }}</span>{% endif %}
+        {% if has(basics.website) %}<span>{{ edit(basics.website, "basics", "website") }}</span>{% endif %}
     </div>
 </div>
 {% endblock %}

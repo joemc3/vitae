@@ -13,6 +13,7 @@ vi.mock('@/services/api', () => ({
   getResume: vi.fn(),
   getResumes: vi.fn(),
   getResumeContent: vi.fn(),
+  getResumeVersions: vi.fn(async () => []),
   viewResume: vi.fn(),
   saveResumeContent: vi.fn(),
   renderResume: vi.fn(),
@@ -218,7 +219,7 @@ describe('Typing and saving', () => {
     const doc = await frameDoc();
     typeInto(doc, 'summary', 'First');
     await click('Save');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
     typeInto(doc, 'summary', 'First and more');
     await act(async () => finish(clone(server)));
     await settle();
@@ -238,7 +239,7 @@ describe('Typing and saving', () => {
     const doc = await frameDoc();
     typeInto(doc, 'summary', 'x');
     await click('Save');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
     expect(saveContent).toHaveBeenCalledTimes(1);
   });
 
@@ -255,7 +256,7 @@ describe('Typing and saving', () => {
     open();
     const doc = await frameDoc();
     typeInto(doc, 'summary', 'Hello there');
-    expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Redo' })).toHaveAttribute('aria-disabled', 'true');
     await click('Undo');
     expect(draftNow()).toMatchObject({ summary: 'Hello' });
     expect(edit(doc, 'summary').textContent).toBe('Hello');
@@ -380,7 +381,7 @@ describe('Somebody else saved (409)', () => {
     expect(screen.getByRole('button', { name: 'Load the stored one' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save mine instead' })).toBeInTheDocument();
     expect(draftNow()).toMatchObject({ summary: 'Mine' });
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
     expect(drafts.get('resume:r1')?.conflict).toBe(true);
   });
 

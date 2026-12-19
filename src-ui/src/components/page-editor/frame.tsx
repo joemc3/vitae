@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getText, labelOf, type Shape } from './draft';
+import { flushSync } from 'react-dom';
+import { keepClear } from './keep-clear';
+import { getText, isLinePath, labelOf, type Shape } from './draft';
 
 // The server puts this meta first in every document's head. It is what keeps a script in a
 // draft from running, so a document without it is not shown.
@@ -15,6 +17,24 @@ export interface FrameDraft {
   shape: Shape;
 }
 
+/** Typing while the page shown is not the draft's: it goes to the draft, at the place the hook holds. */
+export type HeldEvent =
+  | { kind: 'insert'; text: string }
+  | { kind: 'back'; word: boolean; repeat: boolean }
+  | { kind: 'forward'; word: boolean }
+  | { kind: 'enter' }
+  | { kind: 'caret'; to: 'start' | 'end' | 'left' | 'right' };
+
+/** Keys that move the cursor inside a text, as the held typing knows them. Up and down do nothing meanwhile. */
+function caretKey(e: KeyboardEvent, key: string): 'start' | 'end' | 'left' | 'right' | 'none' | null {
+  if (key === 'home') return 'start';
+  if (key === 'end') return 'end';
+  if (key === 'arrowup' || key === 'arrowdown') return 'none';
+  if (key === 'arrowleft') return e.metaKey ? 'start' : 'left';
+  if (key === 'arrowright') return e.metaKey ? 'end' : 'right';
+  return null;
+}
+
 export interface PageFrameProps {
   html: string;
   title: string;
@@ -26,14 +46,40 @@ export interface PageFrameProps {
   locked?: boolean;
   /** Typing (also an undone text, an Escape): one text for one or more paths. */
   onText?: (paths: string[], text: string) => void;
-  /** The cursor came into a text. */
-  onEnter?: (path: string) => void;
+  /** The cursor came into a text; `paths` are all the places it writes to. */
+  onEnter?: (path: string, paths: string[]) => void;
   /** The cursor left a text; `changed` says whether it differs from when the cursor came in. */
-  onLeave?: (path: string, changed: boolean) => void;
+  onLeave?: (path: string, changed: boolean, paths: string[]) => void;
   onUndo?: () => void;
   onRedo?: () => void;
-  /** Puts the cursor in a text (a new `n` does it again). */
-  focusPath?: { path: string; n: number } | null;
+  /** Puts the cursor in a text, at a place in it (a new `n` does it again). */
+  focusPath?: { path: string; at?: number | 'end'; n: number } | null;
+  /** Enter in a line, with what is selected. */
+  onSplit?: (path: string, start: number, end: number) => void;
+  /** Backspace in an empty line. */
+  onRemoveLine?: (path: string) => void;
+  /** Alt+Up and Alt+Down in a text. */
+  onMove?: (path: string, dir: -1 | 1, caret?: number | 'end') => void;
+  /** Filled in by the frame: where the caret is in the text that has it. */
+  getCaret?: { current: (() => number | null) | null };
+  /** What stays on the screen over the page, above and below: the cursor is kept clear of both. */
+  above?: { current: HTMLElement | null };
+  below?: { current: HTMLElement | null };
+  /** Filled in by the frame: ends the word an input method is in the middle of, the cursor staying where it is. */
+  finishWord?: { current: (() => void) | null };
+  /** Alt+F10: to the strip above the page. */
+  onToolbar?: () => void;
+  /** A place with nothing in it was asked to be filled (`data-add`). */
+  onAdd?: (section: string) => void;
+  /** The page `html` is really in the document now (also when it was already). */
+  onDrawn?: (html: string) => void;
+  /** The page shown is not the draft's yet: what is typed goes to `onHeld`, nothing into the page. */
+  holding?: boolean;
+  onHeld?: (e: HeldEvent) => void;
+  /** A press on another text while holding; false when it is not certain where that text is now. */
+  onHeldPress?: (path: string, at: number | 'end') => boolean;
+  /** The item a button of the strip is about: its `data-item` or its line. */
+  highlight?: { path: string; danger?: boolean } | null;
 }
 
 const STYLE_ID = 'vitae-editor-style';
@@ -45,6 +91,12 @@ const EDITOR_CSS = `
 [data-edit][data-empty] { display: inline-block; min-width: 1ch; min-height: 1em; vertical-align: baseline; }
 [data-edit][data-empty]::before { content: attr(data-hint); color: #9ca3af; font-style: italic; }
 @media (prefers-reduced-motion: no-preference) { [data-edit] { transition: outline-color 0.12s ease; } }
+[data-hl] { outline: 2px solid #2563eb; outline-offset: 2px; }
+[data-hl="danger"] { outline-color: #dc2626; }
+[data-add] { margin: 6px 0; }
+[data-add-button] { font: 12px/1.4 system-ui, sans-serif; color: #6b7280; background: transparent; border: 1px dashed transparent; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+[data-add-button]:hover, [data-add-button]:focus { outline: none; border-color: #9ca3af; color: #374151; }
+[data-add-button][aria-disabled="true"] { cursor: default; opacity: 0.5; border-color: transparent; }
 `;
 
 // Line breaks and no-break spaces are ordinary spaces in a text.
@@ -124,7 +176,7 @@ function findEdit(doc: Document, path: string): HTMLElement | null {
 }
 
 // Makes every text editable (or not), names it, and shows an empty one by its name.
-function mark(doc: Document, editing: boolean, shape: Shape | undefined, plaintext: boolean) {
+function mark(doc: Document, editing: boolean, shape: Shape | undefined, plaintext: boolean, adding: 'off' | 'on' | 'disabled' = 'off') {
   const style = doc.getElementById(STYLE_ID);
   if (editing && !style) {
     const s = doc.createElement('style');
@@ -149,6 +201,27 @@ function mark(doc: Document, editing: boolean, shape: Shape | undefined, plainte
     } else {
       for (const name of ['contenteditable', 'role', 'aria-label', 'spellcheck', 'data-hint', 'data-empty']) el.removeAttribute(name);
     }
+  }
+
+  // The places of sections with nothing in them get a button; not in a page that is only shown.
+  for (const place of Array.from(doc.querySelectorAll('[data-add]'))) {
+    const section = place.getAttribute('data-add') ?? '';
+    const word = shape?.sections[section]?.label.toLowerCase();
+    let button = place.querySelector<HTMLButtonElement>('button[data-add-button]');
+    if (adding === 'off' || !word) {
+      button?.remove();
+      continue;
+    }
+    if (!button) {
+      button = doc.createElement('button');
+      button.type = 'button';
+      button.setAttribute('data-add-button', '');
+      place.appendChild(button);
+    }
+    const label = `+ Add ${word}`;
+    if (button.textContent !== label) button.textContent = label;
+    // Not `disabled`: a disabled button drops the focus, and the keys typed meanwhile would be lost.
+    button.setAttribute('aria-disabled', adding === 'disabled' ? 'true' : 'false');
   }
 }
 
@@ -222,6 +295,34 @@ function insertText(doc: Document, el: HTMLElement, text: string) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+// Where the cursor is in the frame's own window, or the text it is in when that cannot be had.
+function cursorBox(doc: Document, el: HTMLElement): { top: number; bottom: number } | null {
+  const s = doc.getSelection();
+  if (s?.focusNode && el.contains(s.focusNode)) {
+    const r = doc.createRange();
+    r.setStart(s.focusNode, s.focusOffset);
+    r.collapse(true);
+    const own = r.getClientRects?.()[0];
+    if (own && own.height > 0) return own;
+    // Some browsers give no box for a place between two letters: then the letter before it.
+    if (s.focusNode.nodeType === 3 && s.focusOffset > 0) {
+      r.setStart(s.focusNode, s.focusOffset - 1);
+      const letter = Array.from(r.getClientRects?.() ?? []).pop();
+      if (letter && letter.height > 0) return letter;
+    }
+  }
+  // In a text of many lines it is not known which one: better no scrolling than the wrong way.
+  const whole = el.getBoundingClientRect();
+  return whole.height < 80 ? whole : null;
+}
+
+// How far each scrolling ancestor of the frame is scrolled, to put it back after the page is replaced.
+function scrollsAround(frame: HTMLElement | null): [Element, number][] {
+  const out: [Element, number][] = [];
+  for (let el: Element | null = frame; el; el = el.parentElement) if (el.scrollTop > 0) out.push([el, el.scrollTop]);
+  return out;
+}
+
 /**
  * A document from the server, shown as it looks. `allow-scripts` is there although nothing in
  * the document may run: without it WebKit delivers no events to listeners attached from the
@@ -254,8 +355,29 @@ export function PageFrame(props: PageFrameProps) {
   const measure = useRef<() => void>(() => {});
   const wasLoaded = useRef(false);
 
-  const editing = () => !!latest.current.draft && !!latest.current.onText && !latest.current.locked;
+  // While holding, the page is not the draft's but the cursor's text stays editable, so that it keeps the focus.
+  const editing = () => !!latest.current.draft && !!latest.current.onText && (!latest.current.locked || !!latest.current.holding);
+  const adding = (): 'off' | 'on' | 'disabled' => {
+    const l = latest.current;
+    if (!l.draft || !l.onText || !l.onAdd) return 'off';
+    return l.locked || l.holding ? 'disabled' : 'on';
+  };
   const plaintext = useRef(true);
+  const handledEnter = useRef(false);
+  /** A composition that began while holding: its text is the target's, whatever has happened since. */
+  const composeHeld = useRef(false);
+  /** What had the focus when holding began: the focus goes back to it. */
+  const heldFocus = useRef<Element | null>(null);
+  /** When the cursor was last put or used: the page follows it then, and not when somebody scrolls away. */
+  const cursorUsed = useRef(0);
+  const showCursor = useRef(() => {
+    const d = doc.current;
+    const el = d && editOf(d.activeElement);
+    const box = d && el ? cursorBox(d, el) : null;
+    if (box && ref.current) keepClear(ref.current, box, latest.current.above?.current, latest.current.below?.current);
+  }).current;
+  /** Makes the record of the text the cursor is in anew from the present draft, and tells the hook. */
+  const begin = useRef<(el: HTMLElement) => void>(() => {});
 
   // A new document, or new texts: marks, then texts.
   const apply = useCallback((newHtml: string) => {
@@ -266,11 +388,12 @@ export function PageFrame(props: PageFrameProps) {
     const active = focusRec.current ? editOf(d.activeElement) : null;
     const activePath = active && pathOf(active) === focusRec.current?.path ? pathOf(active) : null;
     const caret = active ? caretOf(d, active) : null;
+    const scrolls = scrollsAround(ref.current);
 
     restoring.current = true;
     try {
       replaceDocument(d, newHtml);
-      mark(d, editing(), dr?.shape, plaintext.current);
+      mark(d, editing(), dr?.shape, plaintext.current, adding());
       if (dr) syncTexts(d, drawnFor !== undefined ? drawnFor : lastContent.current, dr.content);
       if (activePath !== null) {
         const target = findEdit(d, activePath);
@@ -303,6 +426,8 @@ export function PageFrame(props: PageFrameProps) {
     shown.current = newHtml;
     lastContent.current = dr?.content;
     measure.current();
+    for (const [el, top] of scrolls) if (el.scrollTop !== top) el.scrollTop = top;
+    latest.current.onDrawn?.(newHtml);
   }, []);
 
   const attach = useCallback(() => {
@@ -313,6 +438,13 @@ export function PageFrame(props: PageFrameProps) {
     if (!d || !root) return;
     doc.current = d;
     wasLoaded.current = true;
+    const caretRef = latest.current.getCaret;
+    if (caretRef) {
+      caretRef.current = () => {
+        const el = editOf(d.activeElement);
+        return el ? caretOf(d, el)?.start ?? null : null;
+      };
+    }
     plaintext.current = plaintextSupported(d);
 
     // Its box, not scrollHeight: that is never less than the frame's own height, so a page that
@@ -333,11 +465,46 @@ export function PageFrame(props: PageFrameProps) {
     };
     on('click', stop);
     on('auxclick', stop);
+    // A press on the button does not take the cursor out of a text; nothing is pressed while waiting.
+    on<MouseEvent>('mousedown', (e) => {
+      if (latest.current.holding && editing()) {
+        // The cursor goes to the text that is pressed, and so does what is typed next.
+        const el = editOf(e.target);
+        if (el && latest.current.onHeldPress?.(pathOf(el), 'end')) heldFocus.current = el;
+        else e.preventDefault();
+        return;
+      }
+      if ((e.target as Element | null)?.closest?.('button[data-add-button]') && editOf(d.activeElement)) e.preventDefault();
+    });
+    on<MouseEvent>('click', (e) => {
+      const pressed = latest.current.holding ? editOf(e.target) : null;
+      if (pressed && pressed === heldFocus.current) {
+        // Where in the text is known only now.
+        const caret = caretOf(d, pressed);
+        if (caret) latest.current.onHeldPress?.(pathOf(pressed), caret.start);
+        return;
+      }
+      const button = (e.target as Element | null)?.closest?.('button[data-add-button]') as HTMLButtonElement | null;
+      if (!button || button.getAttribute('aria-disabled') === 'true' || !editing()) return;
+      const section = button.parentElement?.getAttribute('data-add');
+      if (section) latest.current.onAdd?.(section);
+    });
 
     on<FocusEvent>('focusin', (e) => {
       const el = editOf(e.target);
       const dr = latest.current.draft;
+      if (latest.current.holding && !restoring.current) {
+        // A press or Tab on another text does nothing while the new page is awaited: the cursor stays where it is.
+        const back = heldFocus.current as HTMLElement | null;
+        if (back && back !== e.target && d.contains(back)) back.focus({ preventScroll: true });
+        return;
+      }
       if (!el || !dr || restoring.current || !editing()) return;
+      begin.current(el);
+    });
+    begin.current = (el) => {
+      const dr = latest.current.draft;
+      if (!dr) return;
       const path = pathOf(el);
       // The template writes "Present" or "Name" where the text is empty: the text becomes what is stored.
       const stored = getText(dr.content, path) ?? '';
@@ -345,7 +512,7 @@ export function PageFrame(props: PageFrameProps) {
       const originals: Record<string, string> = {};
       for (const p of [path, ...withOf(el)]) originals[p] = getText(dr.content, p) ?? '';
       focusRec.current = { path, original: stored, originals, shown: now !== stored ? now : undefined };
-      latest.current.onEnter?.(path);
+      latest.current.onEnter?.(path, [path, ...withOf(el)]);
       if (now !== stored) {
         // Not in this task: the click that gave the focus sets the cursor after the focus event, and
         // WebKit would put it in the neighbouring text if this one were gone by then.
@@ -357,7 +524,7 @@ export function PageFrame(props: PageFrameProps) {
           setCaret(d, el, 'end');
         }, 0);
       }
-    });
+    };
 
     on<FocusEvent>('focusout', (e) => {
       const el = editOf(e.target);
@@ -370,19 +537,62 @@ export function PageFrame(props: PageFrameProps) {
         el.textContent = rec.shown;
         setEmpty(el);
       }
-      latest.current.onLeave?.(rec.path, changed);
+      latest.current.onLeave?.(rec.path, changed, Object.keys(rec.originals));
     });
 
     on<Event>('input', (e) => {
       const el = editOf(e.target);
-      if (!el || !editing()) return;
+      if (!el || !editing() || latest.current.holding || composeHeld.current) return;
       setEmpty(el);
       latest.current.onText?.([pathOf(el), ...withOf(el)], plain(el.textContent));
+      cursorUsed.current = Date.now();
+      showCursor();
+    });
+    // Arrows and Tab: the browser shows the cursor at the very edge, under the bar.
+    on<KeyboardEvent>('keyup', (e) => {
+      if (!latest.current.holding && /^(Arrow|Home|End|Page|Tab)/.test(e.key)) showCursor();
     });
 
+    // Enter in a line: the line is split where the selection is.
+    const enter = (el: HTMLElement) => {
+      const path = pathOf(el);
+      if (latest.current.holding) {
+        latest.current.onHeld?.({ kind: 'enter' });
+        return;
+      }
+      if (!isLinePath(latest.current.draft?.shape ?? { sections: {}, redraw: () => false }, path)) return;
+      const length = plain(el.textContent).length;
+      const caret = caretOf(d, el) ?? { start: length, end: length };
+      latest.current.onSplit?.(path, caret.start, caret.end);
+    };
+
     on<InputEvent>('beforeinput', (e) => {
-      if (!editing() || !editOf(e.target)) return;
+      const target = editOf(e.target);
+      if (!editing() || !target) return;
       const type = e.inputType ?? '';
+      if (latest.current.holding && type !== 'historyUndo' && type !== 'historyRedo') {
+        // An input method's composition cannot be prevented: its text is taken when it ends.
+        if (type === 'insertCompositionText' || e.isComposing) return;
+        e.preventDefault();
+        const held = latest.current.onHeld;
+        if (!held) return;
+        if (type === 'insertParagraph' || type === 'insertLineBreak') {
+          if (!handledEnter.current) held({ kind: 'enter' });
+        } else if (type === 'deleteContentBackward' || type === 'deleteWordBackward' || type === 'deleteSoftLineBackward') {
+          held({ kind: 'back', word: type !== 'deleteContentBackward', repeat: false });
+        } else if (type === 'deleteContentForward' || type === 'deleteWordForward') {
+          held({ kind: 'forward', word: type === 'deleteWordForward' });
+        } else if (type.startsWith('insert')) {
+          const text = plain(e.data ?? e.dataTransfer?.getData('text/plain') ?? '').replace(/\s+/g, ' ');
+          if (text) held({ kind: 'insert', text });
+        }
+        return;
+      }
+      if ((type === 'insertParagraph' || type === 'insertLineBreak') && !latest.current.holding) {
+        e.preventDefault();
+        if (!handledEnter.current) enter(target);
+        return;
+      }
       if (type === 'historyUndo') {
         e.preventDefault();
         latest.current.onUndo?.();
@@ -391,8 +601,6 @@ export function PageFrame(props: PageFrameProps) {
         latest.current.onRedo?.();
       } else if (
         type.startsWith('format') ||
-        type === 'insertParagraph' ||
-        type === 'insertLineBreak' ||
         type === 'insertFromDrop' ||
         type === 'deleteByDrag' ||
         type === 'insertFromPaste' ||
@@ -403,19 +611,77 @@ export function PageFrame(props: PageFrameProps) {
     });
 
     on<KeyboardEvent>('keydown', (e) => {
-      if (!editing() || e.isComposing) return;
+      // The Enter that confirms a conversion arrives after the composition in WebKit, with keyCode 229.
+      if (!editing() || e.isComposing || e.keyCode === 229) return;
       const key = (e.key ?? '').toLowerCase();
+      if (key === 'tab' && latest.current.holding) {
+        e.preventDefault();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
         e.preventDefault();
         if (key === 'y' || e.shiftKey) latest.current.onRedo?.();
         else latest.current.onUndo?.();
         return;
       }
+      if (key === 'f10' && e.altKey) {
+        e.preventDefault();
+        latest.current.onToolbar?.();
+        return;
+      }
+      const moves = latest.current.holding && !e.altKey ? caretKey(e, key) : null;
+      if (moves) {
+        e.preventDefault();
+        if (moves !== 'none') latest.current.onHeld?.({ kind: 'caret', to: moves });
+        return;
+      }
       const el = editOf(e.target);
-      if (!el) return;
-      if (key === 'enter') {
-        e.preventDefault(); // the next stage makes the next bullet
-      } else if (key === 'escape') {
+      if (!el) {
+        // Waiting for a new view with the focus on no text (a button of the page): what is typed is not lost.
+        if (latest.current.holding && !e.ctrlKey && !e.metaKey) {
+          // A button is pressed before the wait begins: after that only a key still held down (a
+          // repeat) belongs to the press, and a new Space is a space.
+          const onButton = !!(e.target as Element | null)?.closest?.('button');
+          const held = latest.current.onHeld;
+          if (onButton && e.repeat && (e.key === ' ' || key === 'enter')) e.preventDefault();
+          else if (e.key.length === 1) {
+            e.preventDefault();
+            held?.({ kind: 'insert', text: e.key });
+          } else if (key === 'backspace') {
+            e.preventDefault();
+            held?.({ kind: 'back', word: e.altKey, repeat: e.repeat });
+          } else if (key === 'delete') {
+            e.preventDefault();
+            held?.({ kind: 'forward', word: e.altKey });
+          } else if (key === 'enter' && !e.repeat) {
+            e.preventDefault();
+            held?.({ kind: 'enter' });
+          }
+        }
+        return;
+      }
+      const holding = !!latest.current.holding;
+      if (e.altKey && (key === 'arrowup' || key === 'arrowdown') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (!holding) latest.current.onMove?.(pathOf(el), key === 'arrowup' ? -1 : 1, caretOf(d, el)?.start ?? 'end');
+      } else if (key === 'enter') {
+        e.preventDefault();
+        handledEnter.current = true;
+        setTimeout(() => (handledEnter.current = false), 0);
+        enter(el);
+      } else if (holding && (key === 'backspace' || key === 'delete')) {
+        e.preventDefault();
+        const word = e.ctrlKey || e.altKey;
+        if (key === 'backspace') latest.current.onHeld?.({ kind: 'back', word, repeat: e.repeat });
+        else latest.current.onHeld?.({ kind: 'forward', word });
+      } else if (
+        key === 'backspace' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        plain(el.textContent) === '' &&
+        isLinePath(latest.current.draft?.shape ?? { sections: {}, redraw: () => false }, pathOf(el))
+      ) {
+        e.preventDefault();
+        latest.current.onRemoveLine?.(pathOf(el));
+      } else if (key === 'escape' && !holding) {
         const rec = focusRec.current;
         if (rec && rec.path === pathOf(el)) {
           e.preventDefault();
@@ -436,7 +702,9 @@ export function PageFrame(props: PageFrameProps) {
       if (!el || !editing()) return;
       e.preventDefault();
       const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\s+/g, ' ');
-      if (text) insertText(d, el, text);
+      if (!text) return;
+      if (latest.current.holding) latest.current.onHeld?.({ kind: 'insert', text });
+      else insertText(d, el, text);
     });
 
     for (const type of ['dragstart', 'dragenter', 'dragover', 'drop']) {
@@ -447,15 +715,48 @@ export function PageFrame(props: PageFrameProps) {
 
     on<Event>('compositionstart', () => {
       composing.current = true;
+      composeHeld.current = !!latest.current.holding;
     });
-    on<Event>('compositionend', () => {
+    on<CompositionEvent>('compositionend', (e) => {
       composing.current = false;
+      const el = editOf(e.target);
+      const given = composeHeld.current;
+      composeHeld.current = false;
+      if (given && el && editing()) {
+        // What was composed goes to the draft at the cursor's place; the page shows what it showed.
+        if (e.data) latest.current.onHeld?.({ kind: 'insert', text: plain(e.data) });
+        el.textContent = getText(lastContent.current, pathOf(el)) ?? '';
+        setEmpty(el);
+      }
       if (pending.current !== null) {
         const next = pending.current;
         pending.current = null;
-        apply(next);
+        flushSync(() => apply(next));
       }
     });
+
+    // Leaving the text and coming back is what ends a word; nobody is told, since the cursor stays.
+    const finish = latest.current.finishWord;
+    if (finish) {
+      finish.current = () => {
+        const el = editOf(d.activeElement);
+        if (!composing.current || !el) return;
+        const next = pending.current;
+        pending.current = null;
+        const was = restoring.current;
+        restoring.current = true;
+        try {
+          el.blur();
+          const caret = caretOf(d, el);
+          el.focus({ preventScroll: true });
+          if (caret) setCaret(d, el, caret);
+        } finally {
+          restoring.current = was;
+        }
+        composing.current = false;
+        if (next !== null) flushSync(() => apply(next));
+      };
+    }
 
     // The height follows the document when its width or its fonts change it.
     let observer: ResizeObserver | undefined;
@@ -466,10 +767,12 @@ export function PageFrame(props: PageFrameProps) {
     void d.fonts?.ready.then(measureNow);
 
     // What was asked of the editing before the document was there.
-    mark(d, editing(), latest.current.draft?.shape, plaintext.current);
-    const { draft: dr, drawnFor } = latest.current;
-    if (dr && drawnFor !== undefined) syncTexts(d, drawnFor, dr.content);
-    lastContent.current = dr?.content;
+    mark(d, editing(), latest.current.draft?.shape, plaintext.current, adding());
+    const { draft: dr, drawnFor, holding } = latest.current;
+    if (!holding) {
+      if (dr && drawnFor !== undefined) syncTexts(d, drawnFor, dr.content);
+      lastContent.current = dr?.content;
+    }
     if (pending.current !== null && !composing.current) {
       const next = pending.current;
       pending.current = null;
@@ -479,9 +782,11 @@ export function PageFrame(props: PageFrameProps) {
     cleanup.current = () => {
       for (const [type, fn] of listeners) d.removeEventListener(type, fn as EventListener);
       observer?.disconnect();
+      if (latest.current.getCaret) latest.current.getCaret.current = null;
+      if (latest.current.finishWord) latest.current.finishWord.current = null;
       doc.current = null;
     };
-  }, [apply]);
+  }, [apply, showCursor]);
 
   // React may run an effect's cleanup and the effect again without a new load (StrictMode does, in
   // development). The load can come before that, and the page would be left without its listeners:
@@ -499,6 +804,7 @@ export function PageFrame(props: PageFrameProps) {
     if (html === shown.current) {
       pending.current = null;
       setRefused(false);
+      latest.current.onDrawn?.(html);
       return;
     }
     if (!hasPolicyFirst(html)) {
@@ -513,26 +819,62 @@ export function PageFrame(props: PageFrameProps) {
   // The draft changed: texts that are not what the document shows, marks, locking.
   const content = draft?.content;
   const shape = draft?.shape;
-  const canEdit = !!draft && !!props.onText && !locked;
+  const canEdit = !!draft && !!props.onText && (!locked || !!props.holding);
+  const adds: 'off' | 'on' | 'disabled' = !draft || !props.onText || !props.onAdd ? 'off' : locked || props.holding ? 'disabled' : 'on';
   useLayoutEffect(() => {
     const d = doc.current;
     if (!d || !d.body) return;
-    mark(d, canEdit, shape, plaintext.current);
+    mark(d, canEdit, shape, plaintext.current, adds);
+    // While the new view is awaited the page stays as it was: its indexes are not the draft's, and what
+    // a press is meant for is read from what the page shows.
+    if (props.holding) return;
     if (draft && lastContent.current !== content) syncTexts(d, lastContent.current, content);
     lastContent.current = content;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content, shape, canEdit]);
+  }, [content, shape, canEdit, adds, props.holding]);
 
+  // An operation began: the old record of the cursor's text is forgotten (the text may be another one by now).
+  useLayoutEffect(() => {
+    if (props.holding) {
+      focusRec.current = null;
+      const a = doc.current?.activeElement;
+      heldFocus.current = a && a !== doc.current?.body ? a : null;
+    } else heldFocus.current = null;
+  }, [props.holding]);
+
+  // The item a button of the strip is about gets an outline.
+  const hl = props.highlight;
+  useLayoutEffect(() => {
+    const d = doc.current;
+    if (!d || !d.body) return;
+    for (const el of Array.from(d.querySelectorAll('[data-hl]'))) el.removeAttribute('data-hl');
+    if (!hl) return;
+    const el =
+      Array.from(d.querySelectorAll<HTMLElement>('[data-item]')).find((e) => e.getAttribute('data-item') === hl.path) ??
+      findEdit(d, hl.path);
+    el?.setAttribute('data-hl', hl.danger ? 'danger' : '');
+  }, [hl, html]);
+
+  // In a layout effect, after the new page is in: the cursor is in place before the next key can arrive.
   const focusPath = props.focusPath;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const d = doc.current;
     if (!d || !focusPath) return;
     const el = findEdit(d, focusPath.path);
     if (!el) return;
-    el.focus();
-    setCaret(d, el, 'end');
-    el.scrollIntoView?.({ block: 'nearest' });
-  }, [focusPath]);
+    el.focus({ preventScroll: true });
+    const at = focusPath.at ?? 'end';
+    setCaret(d, el, at === 'end' ? 'end' : { start: at, end: at });
+    // No focus event comes when the cursor was in a text of that path already: the record is made anew.
+    if (!latest.current.holding && latest.current.draft && editing()) begin.current(el);
+    cursorUsed.current = Date.now();
+    showCursor();
+  }, [focusPath, showCursor]);
+
+  // The page has just grown to its new height: only now it can be scrolled as far as the cursor needs.
+  useLayoutEffect(() => {
+    if (Date.now() - cursorUsed.current < 1000) showCursor();
+  }, [height, showCursor]);
 
   if (first.current === null) {
     return (

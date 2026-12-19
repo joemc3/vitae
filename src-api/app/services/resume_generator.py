@@ -3,8 +3,8 @@ import re
 import uuid
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader
-from markupsafe import Markup
+from jinja2 import Environment, FileSystemLoader, Undefined
+from markupsafe import Markup, escape
 
 from app.services import content_rules, employers
 
@@ -221,13 +221,20 @@ def stored_content(tailored_content: object, revision: int, profile_data: object
     return _complete(content, profile_data)
 
 
-def _experience_groups(experience: object, profile_experience: object) -> list[dict]:
+def _blank_company(entry: object) -> bool:
+    """A position whose company is there and says nothing (a new position, or one emptied)."""
+    return isinstance(entry, dict) and isinstance(entry.get("company"), str) and not entry["company"].strip()
+
+
+def _experience_groups(experience: object, profile_experience: object, marks: bool = False) -> list[dict]:
     """The resume's positions grouped by employer, for the template.
 
     `profile_experience` is the profile the content was made from: the model's entries get
     its grouping back (employers.with_groups_from), since the model never saw it. Each
     position carries `index`, its place in the content's own list (before anything that is
-    not an entry is left out), for the marks of the editing view.
+    not an entry is left out), for the marks of the editing view. With `marks` it also says
+    which positions were emptied of their company name (`empty_company`), and, for a company
+    that has no name at all, which position carries the empty heading and which others share it.
     """
     if not isinstance(experience, list):
         return []
@@ -238,7 +245,13 @@ def _experience_groups(experience: object, profile_experience: object) -> list[d
             continue  # not an entry: always alone
         company = employers.heading(entries, indexes)
         positions = [
-            {**entries[i], "index": i, "show_company": employers.shows_own_company(entries[i], company)}
+            {
+                **entries[i],
+                "index": i,
+                "show_company": employers.shows_own_company(entries[i], company),
+                # Emptied under a heading that has a name: its own empty place (view only).
+                "empty_company": bool(marks and company and _blank_company(entries[i])),
+            }
             for i in indexes
         ]
         # The heading is the name on the first position shown that has one (employers.heading).
@@ -257,7 +270,25 @@ def _experience_groups(experience: object, profile_experience: object) -> list[d
             for p in positions
             if p["index"] != named and not p["show_company"] and isinstance(p.get("company"), str) and p["company"].strip()
         ]
-        groups.append({"company": company, "company_index": named, "positions": positions, "shares": shares})
+        # A heading with no name over positions some of which were emptied: the heading is an empty
+        # place for the first of them, and typing in it writes the others too (view only).
+        empty_heading, empty_shares = None, []
+        if marks and not company and len(positions) > 1:
+            blank = [p["index"] for p in positions if _blank_company(entries[p["index"]])]
+            if blank:
+                empty_heading = blank[0]
+                empty_shares = [f"experience.{i}.company" for i in blank[1:]]
+        groups.append(
+            {
+                "company": company,
+                "company_index": named,
+                "positions": positions,
+                "shares": shares,
+                "indexes": sorted(indexes),
+                "empty_heading": empty_heading,
+                "empty_shares": empty_shares,
+            }
+        )
     return groups
 
 
@@ -281,6 +312,60 @@ def _editor(marks: bool):
         return Markup('<span data-edit="%s">%s</span>') % (name, value)
 
     return edit
+
+
+def _view_tools(marks: bool, edit) -> dict:
+    """What the templates use besides `edit`, all of them silent without marks.
+
+    `has(value)`: without marks the plain truth value, so a template that asks it prints what it
+    always did; with marks also true for a text that is there and empty or blank, so that an
+    emptied field keeps its place. `item(*path)`, `company(indexes)` and `add(section)` write
+    the attributes and places the editing view works on; they give nothing without marks.
+    """
+
+    def has(value) -> bool:
+        if not marks:
+            return bool(value)
+        return isinstance(value, str) or (value is not None and not isinstance(value, Undefined) and bool(value))
+
+    def none_of(*values) -> bool:
+        """Marks only: nothing of these is there, so an entry would have no place for the cursor."""
+        return marks and not any(has(value) for value in values)
+
+    def item(*path) -> str:
+        if not marks:
+            return ""
+        return Markup(' data-item="%s"') % ".".join(str(part) for part in path)
+
+    def company(indexes) -> str:
+        if not marks:
+            return ""
+        return Markup(' data-company="%s"') % " ".join(str(i) for i in indexes)
+
+    def add(section: str) -> str:
+        if not marks:
+            return ""
+        return Markup('\n    <div data-add="%s"></div>') % section
+
+    def dates(entry: dict, section: str, index: int) -> str:
+        """The two dates of a position as the template prints them, without the surrounding span.
+
+        Marks aside this is `start – end`, with "Present" for a start and no end. With marks a
+        start and an end that are both there and empty are two empty places, not "Present" (the
+        PDF prints no dates for them either); one that is there and empty beside one that is
+        missing stays one empty place, with nothing invented beside it.
+        """
+        start, end = entry.get("start_date"), entry.get("end_date")
+        if marks and not start and not end:
+            there = [(name, value) for name, value in (("start_date", start), ("end_date", end)) if has(value)]
+            return Markup(" – ").join(edit(value, section, index, name) for name, value in there)
+        parts = [edit(start or "", section, index, "start_date")]
+        if start:
+            parts.append(" – ")
+        parts.append(edit(end or "Present", section, index, "end_date"))
+        return Markup("").join(escape(part) for part in parts)
+
+    return {"none_of": none_of, "has": has, "item": item, "company": company, "add": add, "dates": dates}
 
 
 def render_resume_html(
@@ -317,7 +402,7 @@ def render_resume_html(
     base_css_path = TEMPLATES_DIR / "base.css"
     base_css = base_css_path.read_text() if base_css_path.exists() else ""
 
-    groups = _experience_groups(resume_content.get("experience"), profile_experience)
+    groups = _experience_groups(resume_content.get("experience"), profile_experience, marks)
 
     # The styles of a company with several positions are added only when there is one.
     grouped_css = ""
@@ -327,6 +412,7 @@ def render_resume_html(
         if theme_grouped.exists():
             grouped_css += theme_grouped.read_text()
 
+    edit = _editor(marks)
     return template.render(
         basics=basics,
         content=resume_content,
@@ -334,7 +420,8 @@ def render_resume_html(
         base_css=base_css,
         theme_css=theme_css,
         grouped_css=grouped_css,
-        edit=_editor(marks),
+        edit=edit,
+        **_view_tools(marks, edit),
         view_head=view_head,
         view_css=view_css,
     )

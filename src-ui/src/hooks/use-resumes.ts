@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { GeneralResumeRequest, TargetedResumeRequest } from '@/types/resume';
+import { useMemo } from 'react';
+import type { GeneralResumeRequest, ResumeContent, TargetedResumeRequest } from '@/types/resume';
 import * as api from '@/services/api';
 
 export function useResumes() {
@@ -81,4 +82,26 @@ export function useDeleteResume() {
       queryClient.invalidateQueries({ queryKey: ['resumes'] });
     },
   });
+}
+
+// What the earlier versions card needs for one resume. Every key carries the resume's id.
+export function useResumeVersionTools(id: string) {
+  const queryClient = useQueryClient();
+  return useMemo(
+    () => ({
+      scope: ['resume-versions', id] as const,
+      loadList: () => api.getResumeVersions(id),
+      loadOne: (versionId: string) => api.getResumeVersion(id, versionId),
+      show: (content: unknown) => api.viewResume(id, content as ResumeContent),
+      putBack: (versionId: string, revision: number) => api.putBackResumeVersion(id, versionId, revision),
+      loadStored: () => api.getResumeContent(id),
+      // What is stored now (an answer, or a fresh look): the page's own query takes it, so the page shows it.
+      async takeStored(data: Awaited<ReturnType<typeof api.getResumeContent>>) {
+        await queryClient.cancelQueries({ queryKey: ['resume-content', id] });
+        queryClient.setQueryData(['resume-content', id], data);
+        void queryClient.invalidateQueries({ queryKey: ['resumes'] });
+      },
+    }),
+    [id, queryClient]
+  );
 }

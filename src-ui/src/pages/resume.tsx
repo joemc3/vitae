@@ -1,11 +1,14 @@
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useResume, useResumeContent } from '@/hooks/use-resumes';
 import { useResumeEditor } from '@/hooks/use-resume-editor';
 import { useDrafts } from '@/contexts/drafts-context';
 import { draftKey } from '@/lib/draft-storage';
+import { ResumeVersions } from '@/components/page-editor/versions';
 import { SaveBar } from '@/components/page-editor/save-bar';
 import { downloadResume } from '@/services/api';
 import { PageFrame } from '@/components/page-editor/frame';
+import { Toolbar } from '@/components/page-editor/toolbar';
 import { MadeFromLine, LeftOut } from '@/components/made-from';
 import { StaleResumeNote } from '@/components/stale-resume-note';
 import { formatDate } from '@/lib/format-date';
@@ -70,6 +73,9 @@ function ResumeView({ id }: { id: string }) {
   const r = resume.data;
   const content = useResumeContent(id, r?.status === 'ready');
   const editor = useResumeEditor(id, content.data);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState<{ path: string; danger?: boolean } | null>(null);
   const drafts = useDrafts();
   const key = draftKey('resume', id);
 
@@ -181,7 +187,20 @@ function ResumeView({ id }: { id: string }) {
           />
         ) : editor.view ? (
           <>
-            <p className="text-sm text-muted-foreground">Click a text to change it.</p>
+            <Toolbar
+              shape={editor.shape}
+              content={editor.content}
+              where={editor.where}
+              groups={editor.groups}
+              disabled={editor.locked || editor.holding || editor.saving}
+              ops={editor.ops}
+              onHighlight={setHighlight}
+              onEscape={editor.returnToText}
+              onFocusChange={editor.setInStrip}
+              rootRef={toolbar}
+              holding={editor.holding}
+              onHeld={editor.onHeld}
+            />
             <div className="mx-auto w-full max-w-[860px] border bg-white shadow-md">
               <PageFrame
                 html={editor.view.html}
@@ -195,6 +214,20 @@ function ResumeView({ id }: { id: string }) {
                 onUndo={editor.onUndo}
                 onRedo={editor.onRedo}
                 focusPath={editor.focusPath}
+                holding={editor.holding}
+                onHeld={editor.onHeld}
+                onHeldPress={editor.onHeldPress}
+                finishWord={editor.finishWord}
+                above={toolbar}
+                below={bar}
+                onDrawn={editor.onDrawn}
+                onSplit={editor.onSplit}
+                onRemoveLine={editor.onRemoveLine}
+                onMove={editor.onMove}
+                onAdd={editor.onAdd}
+                getCaret={editor.getCaret}
+                highlight={highlight}
+                onToolbar={() => toolbar.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()}
               />
             </div>
           </>
@@ -204,6 +237,7 @@ function ResumeView({ id }: { id: string }) {
 
       {r.status === 'ready' && c && (
         <SaveBar
+          rootRef={bar}
           unsaved={editor.unsaved}
           saving={editor.saving}
           canUndo={editor.canUndo}
@@ -223,6 +257,10 @@ function ResumeView({ id }: { id: string }) {
           onTryDraw={() => editor.ask()}
           onMakePdf={() => void editor.renderAgain()}
         />
+      )}
+
+      {r.status === 'ready' && c && (
+        <ResumeVersions id={r.id} stored={c} unsaved={editor.unsaved} saving={editor.saving} />
       )}
     </div>
   );

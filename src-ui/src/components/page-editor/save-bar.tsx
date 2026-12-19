@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { Loader2, Redo2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ export interface PdfStatus {
 }
 
 export interface SaveBarProps {
+  rootRef?: Ref<HTMLDivElement>;
   /** Typed text, or a save nobody answered. */
   unsaved: boolean;
   saving: boolean;
@@ -51,33 +52,51 @@ function pdfSentence(pdf: PdfStatus): string {
     : 'The PDF is up to date.';
 }
 
+// A button that cannot act now keeps the focus (aria-disabled), and a press does not take the cursor out of the page.
+const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+function soft(off: boolean) {
+  return {
+    'aria-disabled': off || undefined,
+    onPointerDown: keep,
+    onMouseDown: keep,
+    className: off ? 'opacity-50' : undefined,
+  } as const;
+}
+
 /** The sticky bar at the foot of a page that can be edited. */
 export function SaveBar(p: SaveBarProps) {
   const [asking, setAsking] = useState<'discard' | 'load' | null>(null);
   const visible =
-    p.unsaved || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
+    p.unsaved || p.canUndo || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
   if (!visible) return null;
 
   return (
     <div
+      ref={p.rootRef}
       className="sticky bottom-0 z-10 -mx-6 space-y-2 border-t bg-background/95 px-6 py-3 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] backdrop-blur"
       data-testid="save-bar"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-nowrap items-center gap-2">
         {p.unsaved && <span className="mr-auto text-sm font-medium">Not saved yet</span>}
         {!p.unsaved && <span className="mr-auto" />}
-        <Button variant="outline" size="sm" onClick={p.onUndo} disabled={!p.canUndo}>
-          <Undo2 className="mr-1 h-4 w-4" />
-          Undo
+        {/* Not `disabled`: a disabled button drops the focus (after Save by keyboard it fell to nowhere),
+            and a press with the pointer must not take the cursor out of the page. */}
+        <Button variant="outline" size="sm" aria-label="Undo" title="Undo" {...soft(!p.canUndo)}
+          onClick={() => p.canUndo && p.onUndo()}>
+          <Undo2 className="h-4 w-4 sm:mr-1" />
+          <span className="hidden sm:inline">Undo</span>
         </Button>
-        <Button variant="outline" size="sm" onClick={p.onRedo} disabled={!p.canRedo}>
-          <Redo2 className="mr-1 h-4 w-4" />
-          Redo
+        <Button variant="outline" size="sm" aria-label="Redo" title="Redo" {...soft(!p.canRedo)}
+          onClick={() => p.canRedo && p.onRedo()}>
+          <Redo2 className="h-4 w-4 sm:mr-1" />
+          <span className="hidden sm:inline">Redo</span>
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setAsking('discard')} disabled={!p.unsaved || p.saving}>
+        <Button variant="outline" size="sm" {...soft(!p.unsaved || p.saving)}
+          onClick={() => p.unsaved && !p.saving && setAsking('discard')}>
           Discard
         </Button>
-        <Button size="sm" onClick={p.onSave} disabled={!p.unsaved || p.saving || p.conflict}>
+        <Button size="sm" {...soft(!p.unsaved || p.saving || p.conflict)}
+          onClick={() => p.unsaved && !p.saving && !p.conflict && p.onSave()}>
           {p.saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {p.publish ? 'Save and publish' : 'Save'}
         </Button>

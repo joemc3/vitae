@@ -603,6 +603,6 @@ describe('PageFrame editing: the focus is not taken back', () => {
     render(<PageFrame html={HTML} title="General resume" draft={{ content: content(), shape }} onText={() => {}} onEnter={onEnter} />);
     const doc = loaded();
     act(() => edit(doc, 'summary').focus());
-    expect(onEnter).toHaveBeenCalledWith('summary');
+    expect(onEnter).toHaveBeenCalledWith('summary', ['summary']);
   });
 });

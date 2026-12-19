@@ -41,6 +41,8 @@ import type {
   ResumeResponse,
   ResumeContent,
   ResumeContentResponse,
+  ResumeVersion,
+  ResumeVersionDetail,
 } from '@/types/resume';
 import { leftAddress } from '@/lib/sign-in-address';
 
@@ -600,6 +602,26 @@ export async function saveResumeContent(
   body: { revision: number; content: ResumeContent; reason: 'edit' }
 ): Promise<ResumeContentResponse> {
   const res = await api.put<ResumeContentResponse>(`/api/resumes/${id}/content`, body);
+  return res.data;
+}
+
+export async function getResumeVersions(id: string): Promise<ResumeVersion[]> {
+  const res = await api.get<ResumeVersion[]>(`/api/resumes/${id}/versions`);
+  return res.data;
+}
+
+export async function getResumeVersion(id: string, versionId: string): Promise<ResumeVersionDetail> {
+  const res = await api.get<ResumeVersionDetail>(`/api/resumes/${id}/versions/${versionId}`);
+  return res.data;
+}
+
+/** Makes an earlier text the resume's; `revision` is the one the page knows. */
+export async function putBackResumeVersion(
+  id: string,
+  versionId: string,
+  revision: number
+): Promise<ResumeContentResponse> {
+  const res = await api.post<ResumeContentResponse>(`/api/resumes/${id}/versions/${versionId}/put-back`, { revision });
   return res.data;
 }
 
