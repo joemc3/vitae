@@ -279,6 +279,12 @@ export interface SiteResponse {
   // Targeted sites: false when no model was set up and the whole profile was used; null for
   // a portfolio and for sites made before this was recorded.
   tailored?: boolean | null;
+  /** The revision of the stored text (0 when it has none). */
+  revision: number;
+  /** The person saved changes (or put a version back) since the last build from the profile. */
+  edited: boolean;
+  /** What the next or running build uses: the profile (and a model), or the stored text. */
+  build_from: 'profile' | 'content';
   generated_at: string | null;
   created_at: string;
   updated_at: string;
@@ -292,6 +298,24 @@ export interface SiteContentResponse {
   revision: number;
   /** The person saved changes to the text since it was made. */
   edited: boolean;
+  /** What this page shows with a place to edit it: section, then the fields (the content's own names). */
+  printed: Record<string, string[]>;
+}
+
+/** The answer to a save or a put back: the text as stored, and the row, which is now being published. */
+export interface SiteSavedResponse extends SiteContentResponse {
+  site: SiteResponse;
+}
+
+/** An earlier text of a site; `reason` is what replaced it (`edit`, `chat`, `put_back`, `again`). */
+export interface SiteVersion {
+  id: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface SiteVersionDetail extends SiteVersion {
+  content: SiteContent;
 }
 
 // Preview

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import SitesPage from '@/pages/sites';
+import { DraftsProvider } from '@/contexts/drafts-context';
 import * as api from '@/services/api';
 import type { SiteResponse, SiteStatus } from '@/types/api';
 
@@ -35,6 +36,9 @@ function site(status: SiteStatus, over: Partial<SiteResponse> = {}): SiteRespons
     job_posting_id: null,
     generated_at: status === 'ready' ? '2026-12-15T12:00:00Z' : null,
     created_at: '2026-12-15T12:00:00Z',
+    revision: 1,
+    edited: false,
+    build_from: 'profile',
     updated_at: '2026-12-15T12:00:00Z',
     ...over,
   };
@@ -46,9 +50,11 @@ function renderPage() {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })}
     >
-      <MemoryRouter>
-        <SitesPage />
-      </MemoryRouter>
+      <DraftsProvider personId="p1">
+        <MemoryRouter>
+          <SitesPage />
+        </MemoryRouter>
+      </DraftsProvider>
     </QueryClientProvider>
   );
 }

@@ -24,7 +24,7 @@ from app.models.job_posting import JobPosting
 from app.models.output_version import OutputVersion
 from app.models.profile import Profile
 from app.models.site import Site
-from app.services import content_rules, site_service
+from app.services import content_rules, site_printed, site_service
 from app.services.resume_generator import VIEW_POLICY
 from app.worker import generate_site_job
 from tests.integration.site_stack import (  # noqa: F401  (fixtures)
@@ -130,6 +130,10 @@ async def test_content_and_view_of_a_built_site(
     assert answer.status_code == 200
     body = answer.json()
     assert body["revision"] == 1 and body["edited"] is False
+    shown = await row(session_factory, site_id)
+    assert body["printed"] == {k: list(v) for k, v in site_printed.printed(shown.theme, shown.type).items()}
+    one = (await client.get(f"/api/sites/{site_id}", headers=person.headers)).json()
+    assert (one["revision"], one["edited"], one["build_from"]) == (1, False, "profile")
     assert body["content"]["basics"]["name"] == "Marigold Thistlewood"
     assert body["content"] == content_rules.normalise("site", (await row(session_factory, site_id)).content)
 

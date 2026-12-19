@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,15 +60,26 @@ MADE_BEFORE_TARGETED = (
     "This site was made before its text was kept. Make it again to open it here; its text will be written anew."
 )
 NEVER_MADE = "This site has not been made yet, so there is nothing to open."
+STILL_PUBLISHING_SAVE = "Your last changes are still being published. Save again when that is done."
+STILL_PUBLISHING_PUT_BACK = "Your last changes are still being published. Put it back when that is done."
+CHANGED_SAVE = "This site was changed since you opened it. Nothing was saved."
+CHANGED_PUT_BACK = "This site was changed since you opened it. Nothing was put back."
+
+
+def is_publishing(site: Site) -> bool:
+    """The saved text is being put on the public page: queued or running, and built from the text."""
+    return site.status in ("queued", "generating") and site.build_from == "content"
 
 
 def openable_refusal(site: Site) -> tuple[int, str] | None:
     """Why a site's text cannot be opened: the HTTP status and the sentence; None when it can.
 
     A site that failed and has text is openable: a build that failed leaves the old text, and
-    the old page stays public. One place for `content` and `view`, so that they answer alike.
+    the old page stays public. A site that is being published (its saved text is going on the
+    public page) can be opened: its text is stored. One place for `content` and `view`, so that
+    they answer alike.
     """
-    if site.status in ("queued", "generating"):
+    if site.status in ("queued", "generating") and not is_publishing(site):
         return 409, BEING_MADE
     if site.content is None:
         if site.generated_at is None:
@@ -78,11 +89,18 @@ def openable_refusal(site: Site) -> tuple[int, str] | None:
 
 
 async def _requeue(db: AsyncSession, existing: Site, profile_id: uuid.UUID, theme: str) -> Site:
-    existing.theme = theme
-    existing.profile_id = profile_id
-    existing.status = "queued"
-    existing.error_message = None
-    existing.build_from = "profile"
+    """Queue the person's portfolio to be built from the profile again.
+
+    Every value is written, whatever the row said when it was read: a save that commits in
+    between sets `build_from`, and a value set on the loaded row is not sent when it looks the
+    same as before, so the site would be built from the text and never regenerated.
+    """
+    await db.execute(
+        update(Site)
+        .where(Site.id == existing.id)
+        .values(theme=theme, profile_id=profile_id, status="queued", error_message=None, build_from="profile")
+        .execution_options(synchronize_session=False)
+    )
     await db.commit()
     await db.refresh(existing)
     return existing

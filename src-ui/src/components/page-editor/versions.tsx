@@ -15,7 +15,10 @@ import { PageFrame } from '@/components/page-editor/frame';
 import { sameContent, type Shape } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
 import { useResumeVersionTools } from '@/hooks/use-resumes';
+import { useSiteVersionTools } from '@/hooks/use-sites';
+import { siteShape } from '@/components/page-editor/site-shape';
 import type { ResumeContentResponse } from '@/types/resume';
+import type { SiteContentResponse } from '@/types/api';
 
 export interface VersionItem {
   id: string;
@@ -43,6 +46,8 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   putBack: (versionId: string, revision: number) => Promise<S>;
   /** Called when the server has put a version back, before the page takes it: whatever was said about the old text is out of date. */
   onPutBack?: () => void;
+  /** A put back whose answer was lost turned out to be done: what is stored is that version. */
+  onFoundDone?: () => void;
   /** What is stored now, asked for afresh. */
   loadStored: () => Promise<S>;
   /** An answer or a fresh look at what is stored: the page takes it. */
@@ -52,8 +57,16 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   saving: boolean;
   /** Its file is public: putting a version back publishes it. */
   publish: boolean;
+  /** What publishing is called in the button and the sentence under it: a resume's PDF, or a site's page. */
+  publishing?: { button: string; note: string };
+  /** Another reason why a version cannot be put back now (the page is being published). */
+  hold?: string;
   title?: string;
+  /** The address of the person's photo: a site's page shows it (a `blob:` address). */
+  photo?: string | null;
 }
+
+const RESUME_PUBLISH = { button: 'Put back and publish', note: 'Visitors to your portfolio download this PDF.' };
 
 const REASON: Record<string, string> = {
   edit: 'Before changes you saved',
@@ -135,12 +148,17 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
   const same = !!look.data && sameContent(p.shape, look.data.content, p.stored.content);
   // A put back nobody answered, and the stored one now is that version: it was done.
   const alreadyDone = same && doubt;
+  useEffect(() => {
+    if (alreadyDone) p.onFoundDone?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alreadyDone]);
 
   const why = p.unsaved
     ? 'You have changes that are not saved. Save or discard them first.'
     : p.saving
       ? `Putting a version back is off while the ${word} is being saved.`
-      : '';
+      : p.hold ?? '';
+  const publishing = p.publishing ?? RESUME_PUBLISH;
 
   const close = () => {
     if (putting) return;
@@ -272,7 +290,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
           )}
           {look.data && (
             <div className="w-full overflow-hidden border bg-white shadow-sm">
-              <PageFrame html={look.data.html} drawnFor={look.data.content} title="Earlier version" />
+              <PageFrame html={look.data.html} drawnFor={look.data.content} title="Earlier version" photo={p.photo} />
             </div>
           )}
 
@@ -290,9 +308,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             </Alert>
           )}
           {why && <p className="text-sm text-muted-foreground">{why}</p>}
-          {p.publish && !alreadyDone && !why && (
-            <p className="text-sm text-muted-foreground">Visitors to your portfolio download this PDF.</p>
-          )}
+          {p.publish && !alreadyDone && !why && <p className="text-sm text-muted-foreground">{publishing.note}</p>}
           {!alreadyDone && !why && (
             <p className="text-sm text-muted-foreground">
               The {word} as it is now is kept first, so this can be undone.
@@ -307,7 +323,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             </Button>
             {!alreadyDone && (
               <Button onClick={putBack} disabled={putting || !look.data || same || !!why || goneNow}>
-                {p.publish ? 'Put back and publish' : 'Put back'}
+                {p.publish ? publishing.button : 'Put back'}
               </Button>
             )}
           </DialogFooter>
@@ -342,6 +358,43 @@ export function ResumeVersions(props: {
       unsaved={props.unsaved}
       saving={props.saving}
       publish={props.stored.public === true}
+    />
+  );
+}
+
+/** The earlier versions of one site: the same card; putting a version back publishes the page. */
+export function SiteVersions(props: {
+  id: string;
+  stored: SiteContentResponse;
+  unsaved: boolean;
+  saving: boolean;
+  /** The page is being published: nothing can be put back until that is done. */
+  publishing: boolean;
+  photo?: string | null;
+  onPutBack?: () => void;
+  onFoundDone?: () => void;
+}) {
+  const tools = useSiteVersionTools(props.id);
+  return (
+    <EarlierVersions
+      word="site"
+      shape={siteShape(props.stored.printed)}
+      scope={tools.scope}
+      stored={props.stored}
+      loadList={tools.loadList}
+      loadOne={tools.loadOne}
+      show={tools.show}
+      putBack={tools.putBack}
+      onPutBack={props.onPutBack}
+      onFoundDone={props.onFoundDone}
+      loadStored={tools.loadStored}
+      takeStored={tools.takeStored}
+      unsaved={props.unsaved}
+      saving={props.saving}
+      publish
+      photo={props.photo}
+      publishing={{ button: 'Put back and publish', note: 'Visitors see this version once it is published.' }}
+      hold={props.publishing ? 'Your last changes are still being published. Put a version back when that is done.' : undefined}
     />
   );
 }

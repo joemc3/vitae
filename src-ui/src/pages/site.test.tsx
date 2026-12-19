@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import SitePage from '@/pages/site';
 import SitesPage from '@/pages/sites';
+import { DraftsProvider } from '@/contexts/drafts-context';
+import { ChatsProvider } from '@/contexts/chats-context';
 import * as api from '@/services/api';
 import type { SiteResponse } from '@/types/api';
 
@@ -16,6 +18,10 @@ vi.mock('@/services/api', () => ({
   retrySite: vi.fn(),
   generatePortfolio: vi.fn(),
   getProfilePhoto: vi.fn(),
+  getSiteVersions: vi.fn(async () => []),
+  saveSiteContent: vi.fn(),
+  isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 vi.mock('@/hooks/use-job-postings', () => ({ useJobPostings: () => ({ data: [] }) }));
 vi.mock('@/hooks/use-resumes', () => ({ useResumes: () => ({ data: [] }) }));
@@ -41,14 +47,14 @@ const settle = async () => {
 };
 const CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">';
 const HTML = `<!doctype html><html><head>${CSP}</head><body><img data-photo src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></body></html>`;
-const CONTENT = { content: { experience: [] }, revision: 1, edited: false };
+const CONTENT = { content: { experience: [] }, revision: 1, edited: false, printed: { experience: ['title', 'company'] } };
 
 function site(over: Partial<SiteResponse> = {}): SiteResponse {
   return {
     id: 's1', slug: 'perrin', type: 'portfolio', theme: 'onyx', status: 'ready', error_message: null,
     output_path: 'perrin', public_url: 'https://sites.example.com/perrin', stale: false,
     job_posting_id: null, job_posting_title: null, job_posting_company: null, has_content: true,
-    tailored: null, generated_at: '2026-12-01T12:00:00Z', created_at: '2026-12-01T12:00:00Z',
+    tailored: null, revision: 1, edited: false, build_from: 'profile', generated_at: '2026-12-01T12:00:00Z', created_at: '2026-12-01T12:00:00Z',
     updated_at: '2026-12-01T12:00:00Z', ...over,
   };
 }
@@ -61,12 +67,16 @@ const targeted = (over: Partial<SiteResponse> = {}) =>
 function renderAt(path = '/app/sites/s1') {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/app/sites" element={<SitesPage />} />
-          <Route path="/app/sites/:id" element={<SitePage />} />
-        </Routes>
-      </MemoryRouter>
+      <DraftsProvider personId="p1">
+        <ChatsProvider personId="p1">
+          <MemoryRouter initialEntries={[path]}>
+            <Routes>
+              <Route path="/app/sites" element={<SitesPage />} />
+              <Route path="/app/sites/:id" element={<SitePage />} />
+            </Routes>
+          </MemoryRouter>
+        </ChatsProvider>
+      </DraftsProvider>
     </QueryClientProvider>
   );
 }
@@ -77,6 +87,7 @@ beforeEach(() => {
   profile.value = null;
   photoUrl.value = null;
   getContent.mockResolvedValue(CONTENT);
+  vi.mocked(api.getSiteVersions).mockResolvedValue([]);
   viewSite.mockResolvedValue({ html: HTML });
   getSites.mockResolvedValue([]);
 });
@@ -150,12 +161,11 @@ describe('Site page', () => {
   });
 
   it('asks first when an out-of-date portfolio was edited', async () => {
-    getSite.mockResolvedValue(site({ stale: true }));
-    getContent.mockResolvedValue({ ...CONTENT, edited: true });
+    getSite.mockResolvedValue(site({ stale: true, edited: true }));
     renderAt();
     await settle();
     fireEvent.click(screen.getByRole('button', { name: /Regenerate/ }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('The changes you made on this page are replaced.');
+    expect(screen.getByRole('dialog')).toHaveTextContent('The changes you made on this page are replaced. The old text is kept under Earlier versions.');
     expect(generatePortfolio).not.toHaveBeenCalled();
   });
 
@@ -189,7 +199,7 @@ describe('Site page', () => {
     renderAt();
     await settle();
     expect(screen.getByText('The build failed.')).toBeInTheDocument();
-    expect(screen.getByText('Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one.')).toBeInTheDocument();
+    expect(screen.getByText('Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one. You can also change the text here and publish it.')).toBeInTheDocument();
     expect(frame()).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Visit/ })).toBeInTheDocument();
     getSite.mockResolvedValue(site({ status: 'queued' }));
@@ -268,8 +278,7 @@ describe('Make again', () => {
 
   it('adds the sentence for no model, and for changes made on the page', async () => {
     noModel.value = true;
-    getSite.mockResolvedValue(targeted());
-    getContent.mockResolvedValue({ ...CONTENT, edited: true });
+    getSite.mockResolvedValue(targeted({ edited: true }));
     renderAt('/app/sites/s2');
     await settle();
     fireEvent.click(screen.getByRole('button', { name: 'Make again' }));

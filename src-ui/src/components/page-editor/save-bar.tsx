@@ -6,6 +6,7 @@ import {
 } from '@/components/ui/dialog';
 
 export interface PdfStatus {
+  kind: 'pdf';
   /** A new PDF is being made. */
   updating: boolean;
   /** Why the new PDF could not be made. */
@@ -16,6 +17,21 @@ export interface PdfStatus {
   show: boolean;
 }
 
+export interface SiteStatus {
+  kind: 'site';
+  /** The saved text is being published: visitors still see the old page. */
+  publishing: boolean;
+  /** It was, since this page was opened: said once it is done. */
+  published: boolean;
+  /** Why the last publish failed. */
+  failed: string | null;
+  /** Something to say about publishing. */
+  show: boolean;
+}
+
+/** What follows a save: a resume's PDF is made, a site's page is published. */
+export type SaveStatus = PdfStatus | SiteStatus;
+
 export interface SaveBarProps {
   rootRef?: Ref<HTMLDivElement>;
   /** Typed text, or a save nobody answered. */
@@ -25,14 +41,20 @@ export interface SaveBarProps {
   asking?: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  /** Visitors download the new PDF as soon as it is made. */
+  /** The page is a resume or a site: the word in the sentences. */
+  word: 'resume' | 'site';
+  /** A conversation stands beside the page: leaving or discarding does not touch it. */
+  hasChat: boolean;
+  /** Visitors download the new PDF as soon as it is made (a resume), or Save publishes the page (a site). */
   publish: boolean;
+  /** Why Save cannot be used now, though there is something to save. */
+  saveOff?: string;
   conflict: boolean;
   notice: string;
   problems: { path: string; text: string }[];
   /** The page could not be drawn again. */
   drawFailed: boolean;
-  pdf: PdfStatus;
+  status: SaveStatus;
   onUndo: () => void;
   onRedo: () => void;
   onDiscard: () => void;
@@ -40,7 +62,12 @@ export interface SaveBarProps {
   onSaveInstead: () => void;
   onLoadStored: () => void;
   onTryDraw: () => void;
-  onMakePdf: () => void;
+  onMakePdf?: () => void;
+}
+
+function siteSentence(site: SiteStatus): string {
+  if (site.failed) return site.failed;
+  return 'Published.';
 }
 
 function pdfSentence(pdf: PdfStatus): string {
@@ -69,7 +96,7 @@ function soft(off: boolean) {
 export function SaveBar(p: SaveBarProps) {
   const [asking, setAsking] = useState<'discard' | 'load' | null>(null);
   const visible =
-    p.unsaved || p.canUndo || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.pdf.show;
+    p.unsaved || p.canUndo || p.canRedo || p.saving || p.conflict || !!p.notice || p.problems.length > 0 || p.drawFailed || p.status.show;
   if (!visible) return null;
   const busy = p.saving || !!p.asking;
 
@@ -98,20 +125,22 @@ export function SaveBar(p: SaveBarProps) {
           onClick={() => p.unsaved && !busy && setAsking('discard')}>
           Discard
         </Button>
-        <Button size="sm" {...soft(!p.unsaved || busy || p.conflict)}
-          onClick={() => p.unsaved && !busy && !p.conflict && p.onSave()}>
+        <Button size="sm" {...soft(!p.unsaved || busy || p.conflict || !!p.saveOff)}
+          onClick={() => p.unsaved && !busy && !p.conflict && !p.saveOff && p.onSave()}>
           {p.saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {p.publish ? 'Save and publish' : 'Save'}
         </Button>
       </div>
 
-      {p.publish && p.unsaved && (
+      {p.publish && p.unsaved && p.status.kind === 'pdf' && (
         <p className="text-xs text-muted-foreground">Visitors to your portfolio download this PDF.</p>
       )}
 
+      {p.saveOff && p.unsaved && <p className="text-xs text-muted-foreground">{p.saveOff}</p>}
+
       {p.conflict && (
         <div className="space-y-2 rounded-md border border-destructive/40 p-3 text-sm">
-          <p>This resume was changed somewhere else since you opened it. Your changes are still here, not saved.</p>
+          <p>This {p.word} was changed somewhere else since you opened it. Your changes are still here, not saved.</p>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={() => setAsking('load')} disabled={busy}>
               Load the stored one
@@ -147,14 +176,27 @@ export function SaveBar(p: SaveBarProps) {
       )}
 
       <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        {p.pdf.show && (
+        {p.status.kind === 'pdf' && p.status.show && (
           <>
-            {p.pdf.updating && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{pdfSentence(p.pdf)}</span>
-            {p.pdf.renderError && !p.pdf.updating && (
+            {p.status.updating && <Loader2 className="h-4 w-4 animate-spin" />}
+            <span>{pdfSentence(p.status)}</span>
+            {p.status.renderError && !p.status.updating && p.onMakePdf && (
               <Button variant="outline" size="sm" onClick={p.onMakePdf}>
                 Make the PDF again
               </Button>
+            )}
+          </>
+        )}
+        {p.status.kind === 'site' && p.status.show && (
+          <>
+            {p.status.publishing && <Loader2 className="h-4 w-4 animate-spin" />}
+            {p.status.publishing ? (
+              <>
+                <span>Publishing…</span>
+                <span>Visitors see the old page until it is done.</span>
+              </>
+            ) : (
+              <span>{siteSentence(p.status)}</span>
             )}
           </>
         )}
@@ -166,8 +208,8 @@ export function SaveBar(p: SaveBarProps) {
             <DialogTitle>{asking === 'load' ? 'Load the stored one?' : 'Discard your changes?'}</DialogTitle>
             <DialogDescription>
               {asking === 'load'
-                ? 'Your changes here are thrown away, and the stored resume is shown instead. The conversation stays.'
-                : 'Your changes since the last save are thrown away. The conversation stays.'}
+                ? `Your changes here are thrown away, and the stored ${p.word} is shown instead.${p.hasChat ? ' The conversation stays.' : ''}`
+                : `Your changes since the last save are thrown away.${p.hasChat ? ' The conversation stays.' : ''}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

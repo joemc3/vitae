@@ -407,8 +407,18 @@ def tidied(kind: str, content: dict) -> dict:
     Blank texts and lines, empty entries and empty sections go. Used on both sides of the
     comparison a save makes with what is stored, so that blanks at the ends are no change.
     """
+    return tidied_with_origins(kind, content)[0]
+
+
+def tidied_with_origins(kind: str, content: dict) -> tuple[dict, dict[str, list[int]]]:
+    """`tidied`, and for each list section which entry of `content` each kept entry was.
+
+    A problem found in the tidied text names the entry's place there; the person's draft may
+    hold empty entries that tidying drops, and means its own indexes.
+    """
     spec = _spec(kind)
     out: dict = {}
+    origins: dict[str, list[int]] = {}
     for name, section in spec.items():
         raw = content.get(name)
         if raw is None:
@@ -418,13 +428,17 @@ def tidied(kind: str, content: dict) -> dict:
         elif section.kind == "dict":
             kept = _trimmed_entry(section.fields, raw)
         else:
-            kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None]
+            trimmed = [(i, _trimmed_entry(section.fields, entry)) for i, entry in enumerate(raw)]
+            trimmed = [(i, e) for i, e in trimmed if e is not None]
             if name == "experience":
-                kept = _without_empty_positions(kept)
-            kept = kept or None
+                stay = _kept_positions([e for _, e in trimmed])
+                trimmed = [trimmed[j] for j in stay]
+            kept = [e for _, e in trimmed] or None
+            if kept is not None:
+                origins[name] = [i for i, _ in trimmed]
         if kept is not None:
             out[name] = kept
-    return out
+    return out, origins
 
 
 _NO_OWN_TEXT = frozenset({"company", GROUP_FIELD, "current"})
@@ -437,13 +451,18 @@ def _without_empty_positions(entries: list[dict]) -> list[dict]:
     stays has the same company name, so no name that is printed is lost. When all of them are
     like that, the first stays. One alone in its group, or with none, stays.
     """
+    return [entries[i] for i in _kept_positions(entries)]
+
+
+def _kept_positions(entries: list[dict]) -> list[int]:
+    """The places in `entries` of the positions `_without_empty_positions` keeps."""
 
     def said(entry: dict) -> tuple:
         return entry.get(GROUP_FIELD), normalise_company(entry.get("company"))
 
     empty = [bool(entry.get(GROUP_FIELD)) and set(entry) <= _NO_OWN_TEXT for entry in entries]
     return [
-        entry
+        i
         for i, entry in enumerate(entries)
         if not empty[i]
         or not any(
@@ -461,4 +480,83 @@ def check(kind: str, content: object) -> dict:
     out = tidied(kind, shape(kind, content))
     if kind == "resume" and not out.get("basics", {}).get("name"):
         raise ContentRefused([{"loc": ["basics", "name"], "msg": MSG_NAME}])
+    return out
+
+
+def check_site(stored: dict, draft: dict, printed: dict | None = None) -> dict:
+    """What a person saves of a site: `draft` (in shape) trimmed and checked against the `stored` text.
+
+    A section that is what is stored (trimmed) is taken as it is. Another goes through
+    `section_rules.prepare`, which refuses what is new and wrong and never what the stored
+    section already has; its problems name the places of `draft`. The result is made of the
+    draft's own entries, not by `section_rules.compose`, which does not know a position's
+    `location` or a project's `url` and would drop them when an entry is added or removed in the
+    same save. Field by field: a text the stored section has in that field stays as typed, another
+    is cleaned (an address is completed with https://), a field `section_rules` does not know
+    stays as typed, and `employer_group` is the draft's. The same draft sent twice gives the
+    same text. `printed` (`site_printed.printed`) says what the page shows: "The end is before the
+    start." is not said where the page prints no start date, since nobody could see what is wrong.
+    Raises ContentRefused.
+    """
+    old = tidied("site", stored)
+    new, origins = tidied_with_origins("site", draft)
+    problems: list[dict] = []
+    out: dict = {}
+    for name, section in SITE.items():
+        mine = new.get(name)
+        if mine is None and not (name == "basics" and "basics" in old):
+            continue
+        if mine == old.get(name):
+            if mine is not None:
+                out[name] = mine
+            continue
+        if mine is None:
+            # Taking the whole of basics away: the name is the one thing a site cannot be without.
+            mine = {}
+        order = printed is None or "start_date" in printed.get(name, ())
+        prepared, found = _prepare_section(name, old.get(name), mine, order)
+        for problem in found:
+            loc = list(problem["loc"])
+            if section.kind == "list" and loc and isinstance(loc[0], int):
+                loc[0] = origins[name][loc[0]]
+            problems.append({"loc": [name, *loc], "msg": problem["msg"]})
+        if prepared is None:
+            continue
+        if section.kind == "dict":
+            built = _built_entry(name, mine, prepared.cleaned, _stored_values(name, [old.get(name) or {}]))
+            if built:
+                out[name] = built
+        else:
+            known = _stored_values(name, old.get(name) or [])
+            out[name] = [_built_entry(name, e, prepared.cleaned[i], known) for i, e in enumerate(mine)]
+    if problems:
+        raise ContentRefused(problems[:MAX_PROBLEMS])
+    return out
+
+
+def _prepare_section(name: str, base: object, value: object, order: bool):
+    """`section_rules.prepare`: the prepared section (None when refused) and the problems it found."""
+    try:
+        return section_rules.prepare(name, base, value, order), []
+    except section_rules.SectionRefused as refused:
+        found = refused.problems
+    if any(p["loc"] and p["loc"][0] == "base" for p in found):
+        # The stored section cannot be read as a section (it never is, after `normalise`): all of it counts as new.
+        return _prepare_section(name, None, value, order)
+    return None, found
+
+
+def _stored_values(name: str, stored: object) -> dict[str, set]:
+    entries = [stored] if isinstance(stored, dict) else list(stored)
+    return section_rules._known_values(name, entries)
+
+
+def _built_entry(name: str, typed: dict, cleaned: dict, known: dict[str, set]) -> dict:
+    """One entry as the draft has it, with the cleaned form only of a text the stored section does not have."""
+    out: dict = {}
+    for field, value in typed.items():
+        if field in section_rules.KNOWN[name] and field != GROUP_FIELD and isinstance(value, str):
+            if value not in known.get(field, ()):
+                value = cleaned.get(field, value)
+        out[field] = value
     return out

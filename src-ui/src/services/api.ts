@@ -27,6 +27,9 @@ import type {
   SiteResponse,
   SiteContent,
   SiteContentResponse,
+  SiteSavedResponse,
+  SiteVersion,
+  SiteVersionDetail,
   PreviewRequest,
   PreviewResponse,
   APIKeySaveRequest,
@@ -559,6 +562,30 @@ export async function getSiteContent(id: string): Promise<SiteContentResponse> {
 /** The content as one HTML document. Stores nothing. */
 export async function viewSite(id: string, content: SiteContent): Promise<{ html: string }> {
   const res = await api.post<{ html: string }>(`/api/sites/${id}/view`, { content });
+  return res.data;
+}
+
+/** Saves the text and publishes it. 409 has three sentences: being made, being published, changed since. */
+export async function saveSiteContent(
+  id: string,
+  body: { revision: number; content: SiteContent; reason: 'edit' | 'chat' }
+): Promise<SiteSavedResponse> {
+  const res = await api.put<SiteSavedResponse>(`/api/sites/${id}/content`, body);
+  return res.data;
+}
+
+export async function getSiteVersions(id: string): Promise<SiteVersion[]> {
+  const res = await api.get<SiteVersion[]>(`/api/sites/${id}/versions`);
+  return res.data;
+}
+
+export async function getSiteVersion(id: string, versionId: string): Promise<SiteVersionDetail> {
+  const res = await api.get<SiteVersionDetail>(`/api/sites/${id}/versions/${versionId}`);
+  return res.data;
+}
+
+export async function putBackSiteVersion(id: string, versionId: string, revision: number): Promise<SiteSavedResponse> {
+  const res = await api.post<SiteSavedResponse>(`/api/sites/${id}/versions/${versionId}/put-back`, { revision });
   return res.data;
 }
 

@@ -1,7 +1,10 @@
+import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
   PortfolioGenerateRequest,
+  SiteContent,
   SiteContentResponse,
+  SiteSavedResponse,
   SiteResponse,
   TargetedGenerateRequest,
 } from '@/types/api';
@@ -21,7 +24,7 @@ export function useSitesPolling() {
 
 // The server's answer goes into the list at once, so the page follows the site even when the
 // next list request fails or hangs. A list answer still on its way is older than this row.
-async function showSite(queryClient: QueryClient, site: SiteResponse) {
+export async function showSite(queryClient: QueryClient, site: SiteResponse) {
   await queryClient.cancelQueries({ queryKey: ['sites'] });
   // The site's own page follows too, with no request of its own.
   queryClient.setQueryData<SiteResponse>(['sites', site.id], site);
@@ -48,29 +51,66 @@ export function useSite(id: string) {
   });
 }
 
-// The text and the page drawn from it have keys of their own words, so that the list's
-// invalidation never asks for a deleted site's text, and they carry the times of the site's
-// last build: a site made again gets a new key, and the text from before is never shown as the
-// new one. `enabled` is for a site that is neither being made nor without text.
-export function useSiteContent(id: string, built: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ['site-content', id, built],
+// Being made: a build from the profile is under way and the text is about to be replaced. Publishing is
+// the same states with `build_from` 'content': the text is stored and the page stays open.
+export const beingMade = (s: SiteResponse | undefined): boolean =>
+  !!s && IN_PROGRESS.includes(s.status) && s.build_from !== 'content';
+export const publishing = (s: SiteResponse | undefined): boolean =>
+  !!s && IN_PROGRESS.includes(s.status) && s.build_from === 'content';
+
+export const siteContentKey = (id: string) => ['site-content', id] as const;
+
+// The text has one key per site (the row's `updated_at` changes with each step of a publish). It is asked
+// for again when the row says its text is newer than the one held and the site is not being made:
+// `rowRevision`. `enabled` is for a site that is neither being made nor without text.
+export function useSiteContent(id: string, enabled: boolean, rowRevision?: number) {
+  const query = useQuery({
+    queryKey: siteContentKey(id),
     queryFn: () => api.getSiteContent(id),
     enabled: !!id && enabled,
     retry: false,
+    refetchOnWindowFocus: 'always',
   });
+  const asked = useRef<number | null>(null);
+  const held = query.data?.revision;
+  useEffect(() => {
+    if (!enabled || rowRevision === undefined || held === undefined || rowRevision <= held) return;
+    // Once for each revision the row names: a text that stays behind is not asked for without end.
+    if (asked.current === rowRevision || query.isFetching) return;
+    asked.current = rowRevision;
+    void query.refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, rowRevision, held, query.isFetching]);
+  return query;
 }
 
-export function useSiteView(id: string, built: string, content: SiteContentResponse | undefined) {
-  return useQuery({
-    queryKey: ['site-view', id, built, content?.revision],
-    queryFn: () => api.viewSite(id, content!.content),
-    enabled: !!id && !!content,
-    retry: false,
-    // The page is a function of the text; asking again would only redraw the same.
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
+/** What is stored now (an answer of a save, or a fresh look): the page's own query takes it, and the row too. */
+export async function takeSiteText(queryClient: QueryClient, id: string, data: SiteContentResponse | SiteSavedResponse) {
+  await queryClient.cancelQueries({ queryKey: siteContentKey(id) });
+  const { site, ...text } = data as SiteSavedResponse;
+  queryClient.setQueryData<SiteContentResponse>(siteContentKey(id), text);
+  // No row in the answer (a fresh look, or after a lost answer): the row says what became of the text.
+  if (site) await showSite(queryClient, site);
+  else void queryClient.invalidateQueries({ queryKey: ['sites'] });
+}
+
+export function useSiteVersionTools(id: string) {
+  const queryClient = useQueryClient();
+  return useMemo(
+    () => ({
+      scope: ['site-versions', id] as const,
+      loadList: () => api.getSiteVersions(id),
+      loadOne: (versionId: string) => api.getSiteVersion(id, versionId),
+      show: (content: unknown) => api.viewSite(id, content as SiteContent),
+      putBack: (versionId: string, revision: number) => api.putBackSiteVersion(id, versionId, revision),
+      loadStored: () => {
+        void queryClient.invalidateQueries({ queryKey: ['sites', id] });
+        return api.getSiteContent(id);
+      },
+      takeStored: (data: SiteContentResponse) => takeSiteText(queryClient, id, data),
+    }),
+    [id, queryClient]
+  );
 }
 
 export function useMakeSiteAgain() {
@@ -78,8 +118,7 @@ export function useMakeSiteAgain() {
   return useMutation({
     mutationFn: (id: string) => api.makeSiteAgain(id),
     onSuccess: async (site) => {
-      queryClient.removeQueries({ queryKey: ['site-content', site.id] });
-      queryClient.removeQueries({ queryKey: ['site-view', site.id] });
+      queryClient.removeQueries({ queryKey: siteContentKey(site.id) });
       await showSite(queryClient, site);
     },
   });

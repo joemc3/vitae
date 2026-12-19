@@ -12,10 +12,13 @@ vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: { email: 'a@
 vi.mock('@/contexts/profile-forms-context', () => ({ useProfileForms: () => ({ hasUnsaved: formsUnsaved }) }));
 
 let type: (text: string) => void = () => {};
+let typeInSite: (text: string) => void = () => {};
 function Typer() {
   const d = useDrafts();
   type = (text) =>
     d.edit('resume:r1', { content: { summary: 'Hello' }, revision: 1 }, (s) => setText(s, ['summary'], text, { time: 0 }));
+  typeInSite = (text) =>
+    d.edit('site:s1', { content: { basics: { name: 'Ines' } }, revision: 1 }, (s) => setText(s, ['basics.name'], text, { time: 0 }));
   return null;
 }
 
@@ -59,6 +62,17 @@ describe('the question at Log out', () => {
     logOut();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Log out and discard' }));
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it is a site when it is a site, and names both when both have changes', () => {
+    open();
+    act(() => typeInSite('Ines Corrigan'));
+    logOut();
+    expect(screen.getByText('You have changes to a site that are not saved. Logging out throws them away.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+    act(() => type('Hello there'));
+    logOut();
+    expect(screen.getByText('You have changes to a resume and a site that are not saved. Logging out throws them away.')).toBeInTheDocument();
   });
 
   it('says it is a Profile form when it is one', () => {

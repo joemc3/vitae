@@ -139,6 +139,8 @@ Same pipeline as portfolio, with two additions:
 
 Targeted sites are immutable snapshots. If the user wants changes, they delete and regenerate (new slug). This prevents content from changing after a link has been shared with a hiring manager.
 
+> **Changed in December 2026:** a targeted site can be edited on its page in the admin app and made again, and it keeps its address. Visitors see a change only after Save and publish. See `docs/superpowers/plans/2026-12-18-editing-on-the-page.md` (SETTLED 3, stages E4 and E5).
+
 ### Generator Build Contract
 
 **Input JSON** written by worker to `/generation/{site_id}/input.json`:

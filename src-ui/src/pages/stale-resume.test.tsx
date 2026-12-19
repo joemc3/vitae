@@ -116,6 +116,7 @@ describe('Sites page', () => {
     id: '1', slug: 'jane', type: 'portfolio', theme: 'onyx', status: 'ready', error_message: null,
     output_path: 'jane', public_url: 'https://sites.example.com/jane', stale: false, job_posting_id: null,
     generated_at: '2026-12-15T12:00:00Z', created_at: '2026-12-15T12:00:00Z', updated_at: '2026-12-15T12:00:00Z',
+    revision: 1, edited: false, build_from: 'profile',
   };
 
   const OLD_LINE = /Your general resume was made before your last profile change\. The portfolio offers it to visitors until you make a new one under/;
@@ -169,7 +170,7 @@ describe('Sites page', () => {
     expect(screen.getByRole('link', { name: /Visit/ })).toBeInTheDocument();
     expect(screen.queryByText(/Failed to load/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate Portfolio' }));
-    expect(screen.getByRole('button', { name: 'Generate' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeEnabled();
   });
 
   async function generateRefused(status: number, detail: string) {

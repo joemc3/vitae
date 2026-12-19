@@ -3,7 +3,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select, update
+from sqlalchemy import case, null, select, update
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,12 +17,17 @@ from app.models.user import User
 from app.schemas.sites import (
     PortfolioGenerateRequest,
     SiteContentResponse,
+    SitePutBackRequest,
     SiteResponse,
+    SiteSavedResponse,
+    SiteSaveRequest,
+    SiteVersionItem,
+    SiteVersionResponse,
     SiteViewRequest,
     SiteViewResponse,
     TargetedGenerateRequest,
 )
-from app.services import content_rules, site_service, site_view
+from app.services import content_rules, output_content, site_printed, site_service, site_view
 from app.services.job_queue import enqueue_job, fail_overdue
 from app.services.public_files import remove_site_files
 from app.services.resume_service import has_public_resume
@@ -61,6 +66,9 @@ def _to_response(site, stale: bool = False, posting: tuple[str, str] | None = No
         generated_at=site.generated_at.isoformat() if site.generated_at else None,
         created_at=site.created_at.isoformat(),
         updated_at=site.updated_at.isoformat(),
+        revision=site.revision,
+        edited=site.content_saved_at is not None,
+        build_from=site.build_from,
     )
 
 
@@ -222,6 +230,10 @@ async def _openable_site(db: AsyncSession, site_id: uuid.UUID, user_id: uuid.UUI
     return site
 
 
+def _printed(site: Site) -> dict[str, list[str]]:
+    return {section: list(fields) for section, fields in site_printed.printed(site.theme, site.type).items()}
+
+
 @router.get("/{site_id}/content", response_model=SiteContentResponse)
 async def get_site_content(
     site_id: uuid.UUID,
@@ -234,6 +246,127 @@ async def get_site_content(
         content=content_rules.normalise("site", site.content),
         revision=site.revision,
         edited=site.content_saved_at is not None,
+        printed=_printed(site),
+    )
+
+
+async def _saved_answer(db: AsyncSession, site: Site, user_id: uuid.UUID) -> SiteSavedResponse:
+    """The text, its numbers and the site as it is now."""
+    return SiteSavedResponse(
+        content=content_rules.normalise("site", site.content),
+        revision=site.revision,
+        edited=site.content_saved_at is not None,
+        printed=_printed(site),
+        site=await _answer(db, site, user_id),
+    )
+
+
+async def _after_change(
+    req: Request, db: AsyncSession, site_id: uuid.UUID, user_id: uuid.UUID, outcome: str, busy: str, changed: str
+) -> SiteSavedResponse:
+    """The answer to a save or a put back, once `output_content` has ended its transaction."""
+    if outcome in (output_content.NOT_FOUND, output_content.REFUSED):
+        await _openable_site(db, site_id, user_id)  # raises the answer for it
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=site_service.BEING_MADE)
+    if outcome == output_content.BUSY:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=busy)
+    if outcome == output_content.CONFLICT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=changed)
+    site = await site_service.get_site(db, site_id, user_id)
+    if site is None:  # deleted this moment
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    if outcome in (output_content.SAVED, output_content.REPUBLISH):
+        # With no queue the row ends `failed` with the sentence; the answer is still 200 and says so.
+        await enqueue_job(req.app, db, site, "generate_site_job", RETRY_ACTION)
+    return await _saved_answer(db, site, user_id)
+
+
+@router.put("/{site_id}/content", response_model=SiteSavedResponse)
+async def save_site_content(
+    site_id: uuid.UUID,
+    request: SiteSaveRequest,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Store the text as typed (the old one is kept as a version) and publish it, with no model.
+
+    The same text again is a success that stores nothing, so that a save whose answer was lost
+    can be sent again; another revision than the stored one is a 409, and so is a save while the
+    last one is still being published.
+    """
+    user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Site, user_id)
+    if await site_service.get_site(db, site_id, user_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    try:
+        _, outcome = await output_content.save_site(db, site_id, user_id, request.revision, request.content, request.reason)
+    except content_rules.ContentRefused as refused:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=refused.problems)
+    return await _after_change(
+        req, db, site_id, user_id, outcome, site_service.STILL_PUBLISHING_SAVE, site_service.CHANGED_SAVE
+    )
+
+
+@router.get("/{site_id}/versions", response_model=list[SiteVersionItem])
+async def list_site_versions(
+    site_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """The earlier texts kept before a save, a put back or a new build replaced them, newest first, at most 20."""
+    user_id = uuid.UUID(current_user["id"])
+    await _openable_site(db, site_id, user_id)
+    return [
+        SiteVersionItem(id=str(v.id), reason=v.reason, created_at=v.created_at.isoformat())
+        for v in await output_content.list_site_versions(db, site_id, user_id)
+    ]
+
+
+@router.get("/{site_id}/versions/{version_id}", response_model=SiteVersionResponse)
+async def get_site_version(
+    site_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """One earlier text, brought into shape. Reads only."""
+    user_id = uuid.UUID(current_user["id"])
+    await _openable_site(db, site_id, user_id)
+    version = await output_content.get_site_version(db, site_id, user_id, version_id)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    return SiteVersionResponse(
+        id=str(version.id),
+        reason=version.reason,
+        created_at=version.created_at.isoformat(),
+        content=content_rules.normalise("site", version.content),
+    )
+
+
+@router.post("/{site_id}/versions/{version_id}/put-back", response_model=SiteSavedResponse)
+async def put_back_site_version(
+    site_id: uuid.UUID,
+    version_id: uuid.UUID,
+    request: SitePutBackRequest,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Make an earlier text the site's text (the present one is kept first) and publish it.
+
+    The text it already is is a success that stores nothing; another revision than the stored one
+    is a 409.
+    """
+    user_id = uuid.UUID(current_user["id"])
+    await fail_overdue(db, Site, user_id)
+    outcome = (await output_content.put_back_site_version(db, site_id, user_id, version_id, request.revision))[1]
+    if outcome == output_content.NO_VERSION:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    if outcome == output_content.NOT_FOUND:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+    return await _after_change(
+        req, db, site_id, user_id, outcome, site_service.STILL_PUBLISHING_PUT_BACK, site_service.CHANGED_PUT_BACK
     )
 
 
@@ -331,7 +464,19 @@ async def retry_site(
     moved = await db.execute(
         update(Site)
         .where(Site.id == site_id, Site.user_id == user_id, Site.status == "failed")
-        .values(status="queued", error_message=None)
+        .values(
+            status="queued",
+            error_message=None,
+            # A build from the profile cannot be done for a targeted site whose posting is gone:
+            # the text it has is published instead. Any other site is built as it was asked for.
+            build_from=case(
+                (
+                    (Site.type == "targeted") & Site.job_posting_id.is_(None) & Site.content.is_not(null()),
+                    "content",
+                ),
+                else_=Site.build_from,
+            ),
+        )
     )
     await db.commit()
     site = await site_service.get_site(db, site_id, user_id)

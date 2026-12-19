@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import * as api from '@/services/api';
 import { Link, useParams } from 'react-router-dom';
 import {
+  beingMade,
+  publishing,
   useSite,
   useSiteContent,
-  useSiteView,
+  takeSiteText,
   useMakeSiteAgain,
   useRetrySite,
   useGeneratePortfolio,
@@ -11,7 +15,13 @@ import {
 import { useProfile } from '@/hooks/use-profile';
 import { useProfilePhoto } from '@/hooks/use-profile-photo';
 import { useNoModel } from '@/hooks/use-settings';
+import { useSiteEditor } from '@/hooks/use-site-editor';
+import { useDrafts } from '@/contexts/drafts-context';
+import { draftKey } from '@/lib/draft-storage';
 import { PageFrame } from '@/components/page-editor/frame';
+import { Toolbar } from '@/components/page-editor/toolbar';
+import { SaveBar, type SiteStatus } from '@/components/page-editor/save-bar';
+import { SiteVersions } from '@/components/page-editor/versions';
 import { formatDate } from '@/lib/format-date';
 import { NOT_TAILORED, NO_MODEL_FOR_TARGETED, STALE_PORTFOLIO } from '@/lib/site-words';
 import { Button } from '@/components/ui/button';
@@ -76,17 +86,40 @@ export default function SitePage() {
   return <SiteView key={id} id={id} />;
 }
 
-type Asked = 'again' | 'regenerate' | null;
+type Asked = 'again' | 'regenerate' | 'retry' | null;
+
+const UNSAVED_FIRST = 'You have changes that are not saved. Save or discard them first.';
+const KEPT = 'The old text is kept under Earlier versions.';
+const STILL_PUBLISHING = 'Your last changes are still being published. Save again when that is done.';
 
 function SiteView({ id }: { id: string }) {
   const site = useSite(id);
   const s = site.data;
-  const making = s?.status === 'queued' || s?.status === 'generating';
-  // The text of the build the row says it has: a new build is a new key.
-  const built = s ? `${s.generated_at ?? ''}|${s.updated_at}` : '';
-  const hasText = !!s?.has_content && !!s && !making;
-  const content = useSiteContent(id, built, hasText);
-  const view = useSiteView(id, built, content.data);
+  // Being made: the text is about to be replaced, no page. Publishing: the text is stored, the page stays.
+  const making = beingMade(s);
+  const publishingNow = publishing(s);
+  const hasText = !!s?.has_content && !making;
+  const content = useSiteContent(id, hasText, s?.revision);
+  // Never an old text as the new one: until the text of the row's revision is here there is no editor.
+  const stored = content.data && s && content.data.revision >= s.revision ? content.data : undefined;
+  const editor = useSiteEditor(id, stored, s?.theme);
+  const queryClient = useQueryClient();
+  // The text held is newer than the row: the row is asked for, once for each revision.
+  const rowBehind = !!content.data && !!s && content.data.revision > s.revision;
+  const rowAsked = useRef<number | null>(null);
+  useEffect(() => {
+    if (!rowBehind || !content.data || rowAsked.current === content.data.revision) return;
+    rowAsked.current = content.data.revision;
+    void queryClient.invalidateQueries({ queryKey: ['sites', id] });
+  }, [rowBehind, content.data, queryClient, id]);
+  const [publishingText, setPublishingText] = useState(false);
+  const drafts = useDrafts();
+  const key = draftKey('site', id);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState<{ path: string; danger?: boolean } | null>(null);
+  // A version was put back on this visit (a save is `editor.saved`): "Published." is said after either.
+  const [putBack, setPutBack] = useState(false);
   const profile = useProfile();
   const photo = useProfilePhoto(profile.data?.id, profile.data?.photo_path ?? null);
   const noModel = useNoModel();
@@ -95,6 +128,12 @@ function SiteView({ id }: { id: string }) {
   const regenerate = useGeneratePortfolio();
   const [asked, setAsked] = useState<Asked>(null);
   const [problem, setProblem] = useState('');
+  // What was said about a failed site is over once the site is being made or published.
+  const statusBefore = useRef(s?.status);
+  useEffect(() => {
+    if (statusBefore.current === 'failed' && s?.status !== 'failed') setProblem('');
+    statusBefore.current = s?.status;
+  }, [s?.status]);
 
   // Asking again in the background may fail while the page is already there: it stays, unless
   // the site is gone.
@@ -103,6 +142,14 @@ function SiteView({ id }: { id: string }) {
       <div className="space-y-4">
         <BackLink />
         <Problem error={site.error} onTryAgain={() => void site.refetch()} />
+        {statusOf(site.error) === 404 && drafts.get(key) && (
+          <div className="space-y-2">
+            <p className="text-sm">Your unsaved changes to it cannot be saved any more.</p>
+            <Button variant="outline" onClick={() => drafts.forget(key)}>
+              Discard them
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
@@ -119,12 +166,22 @@ function SiteView({ id }: { id: string }) {
 
   const targeted = s.type === 'targeted';
   const heading = targeted ? (s.job_posting_title ?? 'Targeted site') : 'Portfolio';
-  const edited = content.data?.edited;
+  const edited = s.edited;
+  const unsaved = editor.unsaved;
   const finished = s.status === 'ready' || s.status === 'failed';
   // Once made, its page stays public: while it is made again, and when that fails.
   const canVisit = s.status === 'ready' || !!s.generated_at;
-  const textProblem = (content.data ? null : content.error) ?? (view.data ? null : view.error);
-  const busy = again.isPending || regenerate.isPending;
+  const textProblem = (stored ? null : content.error) ?? (editor.view ? null : editor.viewError);
+  const busy = again.isPending || regenerate.isPending || retry.isPending;
+  // What follows a save or a put back of this visit: said in the bar, not on a page that was only opened.
+  const visited = editor.saved || putBack;
+  const siteStatus: SiteStatus = {
+    kind: 'site',
+    publishing: publishingNow,
+    published: !publishingNow && !rowBehind && visited && s.status === 'ready',
+    failed: !publishingNow && visited && s.status === 'failed' ? s.error_message || 'This site could not be published.' : null,
+    show: publishingNow || (visited && (s.status === 'failed' || (s.status === 'ready' && !rowBehind))),
+  };
 
   const start = (what: Exclude<Asked, null>) => {
     setProblem('');
@@ -134,6 +191,7 @@ function SiteView({ id }: { id: string }) {
     setProblem('');
     try {
       if (what === 'again') await again.mutateAsync(s.id);
+      else if (what === 'retry') await retry.mutateAsync(s.id);
       else await regenerate.mutateAsync({ theme: s.theme });
       setAsked(null);
     } catch (err) {
@@ -141,9 +199,39 @@ function SiteView({ id }: { id: string }) {
     }
   };
   // Regenerating a portfolio is asked about only when it would replace what the person changed.
-  const regenerateNow = () => (edited === false || !s.has_content ? void run('regenerate') : start('regenerate'));
+  const regenerateNow = () => (!edited && !unsaved ? void run('regenerate') : start('regenerate'));
+
+  // The posting is gone: the server retries such a site from its text, which replaces nothing.
+  const postingGone = targeted && !s.job_posting_id;
+  // A failed site whose saved text never became public: Retry would write the text anew.
+  const savedNotPublic = s.status === 'failed' && s.edited && s.build_from === 'profile';
+  const retryReplaces = savedNotPublic && !postingGone;
+
+  // Publishes the stored text as it is: what Save sends when nothing was changed.
+  const publishText = async () => {
+    if (!stored) return;
+    setProblem('');
+    setPublishingText(true);
+    try {
+      const answer = await api.saveSiteContent(s.id, { revision: stored.revision, content: stored.content, reason: 'edit' });
+      await takeSiteText(queryClient, s.id, answer);
+      setPutBack(true);
+    } catch (err) {
+      const code = statusOf(err);
+      setProblem(
+        code === undefined || code >= 500
+          ? 'The server did not answer, or failed: it is not known whether this is being published. Pressing it again is safe.'
+          : sentence(err, 'This could not be published.')
+      );
+      // It may have been queued all the same, or somebody else did something: the row says so.
+      void queryClient.invalidateQueries({ queryKey: ['sites', s.id] });
+    } finally {
+      setPublishingText(false);
+    }
+  };
 
   const retryNow = async () => {
+    if (retryReplaces) return start('retry');
     setProblem('');
     try {
       await retry.mutateAsync(s.id);
@@ -163,6 +251,13 @@ function SiteView({ id }: { id: string }) {
             {s.generated_at && <> · made {formatDate(s.generated_at)}</>}
             {targeted && s.job_posting_company && <> · {s.job_posting_company}</>}
           </p>
+          {s.has_content && !making && (
+            <p className="text-sm text-muted-foreground">
+              {targeted
+                ? 'Changes here are on this site only. Its address stays the same.'
+                : 'Changes here are on this site only. Your profile stays as it is.'}
+            </p>
+          )}
           {s.status === 'ready' && s.stale && !targeted && (
             <p className="text-sm text-muted-foreground">{STALE_PORTFOLIO}</p>
           )}
@@ -177,7 +272,7 @@ function SiteView({ id }: { id: string }) {
               Regenerate
             </Button>
           )}
-          {finished && targeted && s.has_content && (
+          {finished && targeted && s.has_content && !postingGone && (
             <Button variant="outline" disabled={busy} onClick={() => start('again')}>
               <RefreshCw className="mr-2 h-4 w-4" />
               Make again
@@ -211,16 +306,36 @@ function SiteView({ id }: { id: string }) {
           <Alert variant="destructive">
             <AlertDescription>{s.error_message || 'This site could not be made.'}</AlertDescription>
           </Alert>
-          <Button variant="outline" disabled={retry.isPending} onClick={() => void retryNow()}>
-            {retry.isPending ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-2 h-4 w-4" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={retry.isPending} onClick={() => void retryNow()}>
+              {retry.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-2 h-4 w-4" />
+              )}
+              Retry
+            </Button>
+            {retryReplaces && stored && (
+              <Button variant="outline" disabled={unsaved || publishingText} onClick={() => void publishText()}>
+                {publishingText && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Publish this text
+              </Button>
             )}
-            Retry
-          </Button>
+          </div>
           {s.has_content && (
-            <p className="text-sm text-muted-foreground">Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one.</p>
+            <p className="text-sm text-muted-foreground">
+              {s.edited && s.build_from === 'content'
+                ? 'Your changes are saved, but visitors do not see them yet. Press Retry to publish them.'
+                : s.edited && postingGone
+                  ? 'This is the text as you last saved it. Visitors may still see an older page. Press Retry to publish it.'
+                  : s.edited
+                    ? 'This is the text as you last saved it. Visitors may still see an older page. Publish this text, or press Retry to have it written anew from your profile.'
+                    : s.build_from === 'content'
+                      ? 'Visitors may still see an older page. Press Retry to publish this text, or change it here and publish it.'
+                      : postingGone
+                        ? 'Visitors still see the last page that was made. This is its text. Press Retry to publish it again, or change the text here and publish it.'
+                        : 'Visitors still see the last page that was made. This is its text; if you chose another theme since, it is shown in that one. You can also change the text here and publish it.'}
+            </p>
           )}
         </div>
       )}
@@ -228,14 +343,18 @@ function SiteView({ id }: { id: string }) {
       {s.status === 'ready' && !s.has_content && (
         <div className="space-y-2">
           <p className="text-sm">
-            {targeted
+            {postingGone
+              ? 'This site was made before its text was kept, and its job posting has been deleted, so it cannot be opened or made again. Its public page stays as it is.'
+              : targeted
               ? 'This site was made before its text was kept. Make it again to open it here. Its text will be written anew.'
               : 'This site was made before its text was kept. Regenerate it once to open it here.'}
           </p>
-          <Button disabled={busy} onClick={() => (targeted ? start('again') : regenerateNow())}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            {targeted ? 'Make again' : 'Regenerate'}
-          </Button>
+          {!postingGone && (
+            <Button disabled={busy} onClick={() => (targeted ? start('again') : regenerateNow())}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              {targeted ? 'Make again' : 'Regenerate'}
+            </Button>
+          )}
         </div>
       )}
 
@@ -244,20 +363,107 @@ function SiteView({ id }: { id: string }) {
           // Only the text cannot be shown: the line above and Visit stay usable.
           <Problem
             error={textProblem}
-            onTryAgain={() => (content.data ? void view.refetch() : void content.refetch())}
+            onTryAgain={() => (stored ? editor.ask() : void content.refetch())}
           />
-        ) : view.data ? (
-          <div className="mx-auto w-full max-w-[1280px] border bg-white shadow-md">
-            <PageFrame html={view.data.html} title={heading} photo={photo.url} />
-          </div>
+        ) : stored && editor.view ? (
+          <>
+            <Toolbar
+              shape={editor.shape}
+              content={editor.content}
+              where={editor.where}
+              groups={editor.groups}
+              disabled={editor.locked || editor.holding || editor.saving}
+              ops={editor.ops}
+              onHighlight={setHighlight}
+              onEscape={editor.returnToText}
+              onFocusChange={editor.setInStrip}
+              rootRef={toolbar}
+              holding={editor.holding}
+              onHeld={editor.onHeld}
+            />
+            <div className="mx-auto w-full max-w-[1280px] border bg-white shadow-md">
+              <PageFrame
+                html={editor.view.html}
+                drawnFor={editor.view.content}
+                title={heading}
+                photo={photo.url}
+                draft={{ content: editor.content, shape: editor.shape }}
+                locked={editor.locked}
+                onText={editor.onText}
+                onEnter={editor.onEnter}
+                onLeave={editor.onLeave}
+                onUndo={editor.onUndo}
+                onRedo={editor.onRedo}
+                focusPath={editor.focusPath}
+                holding={editor.holding}
+                waiting={editor.bare}
+                onHeld={editor.onHeld}
+                onHeldPress={editor.onHeldPress}
+                finishWord={editor.finishWord}
+                above={toolbar}
+                below={bar}
+                onDrawn={editor.onDrawn}
+                onSplit={editor.onSplit}
+                onRemoveLine={editor.onRemoveLine}
+                onMove={editor.onMove}
+                onAdd={editor.onAdd}
+                getCaret={editor.getCaret}
+                highlight={highlight}
+                onToolbar={() => toolbar.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Not changed here: your photo, the titles of the sections, a job&apos;s location, and the addresses behind links (LinkedIn,
+              projects, publications). Change those in your profile, then {targeted ? 'make the site again' : 'regenerate'}.
+            </p>
+          </>
         ) : (
           <Skeleton className="mx-auto h-96 w-full max-w-[1280px]" />
         ))}
 
+      {hasText && stored && !textProblem && (
+        <SaveBar
+          rootRef={bar}
+          unsaved={editor.unsaved}
+          saving={editor.saving}
+          canUndo={editor.canUndo}
+          canRedo={editor.canRedo}
+          word="site"
+          hasChat={false}
+          publish
+          saveOff={publishingNow ? STILL_PUBLISHING : undefined}
+          conflict={editor.conflict}
+          notice={editor.notice}
+          problems={editor.problems}
+          drawFailed={!!editor.viewError && !!editor.view}
+          status={siteStatus}
+          onUndo={editor.onUndo}
+          onRedo={editor.onRedo}
+          onDiscard={editor.discard}
+          onSave={() => void editor.save()}
+          onSaveInstead={() => void editor.save(true)}
+          onLoadStored={() => void editor.loadStored()}
+          onTryDraw={() => editor.ask()}
+        />
+      )}
+
+      {hasText && stored && (
+        <SiteVersions
+          id={s.id}
+          stored={stored}
+          unsaved={editor.unsaved}
+          saving={editor.saving}
+          publishing={publishingNow}
+          photo={photo.url}
+          onPutBack={() => setPutBack(true)}
+          onFoundDone={() => setPutBack(true)}
+        />
+      )}
+
       <Dialog open={asked !== null} onOpenChange={(open) => !open && !busy && setAsked(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{asked === 'again' ? 'Make this site again?' : 'Regenerate this site?'}</DialogTitle>
+            <DialogTitle>{asked === 'again' ? 'Make this site again?' : asked === 'retry' ? 'Try this site again?' : 'Regenerate this site?'}</DialogTitle>
             <DialogDescription>
               Its text is written anew from your profile as it is now.
               {asked === 'again' &&
@@ -265,7 +471,13 @@ function SiteView({ id }: { id: string }) {
             </DialogDescription>
           </DialogHeader>
           {asked === 'again' && noModel && <p className="text-sm">{NO_MODEL_FOR_TARGETED}</p>}
-          {edited && <p className="text-sm">The changes you made on this page are replaced.</p>}
+          {unsaved ? (
+            <p className="text-sm">{UNSAVED_FIRST}</p>
+          ) : edited ? (
+            <p className="text-sm">The changes you made on this page are replaced. {KEPT}</p>
+          ) : asked === 'again' && s.tailored ? (
+            <p className="text-sm">{KEPT}</p>
+          ) : null}
           {problem && (
             <Alert variant="destructive">
               <AlertDescription>{problem}</AlertDescription>
@@ -275,9 +487,9 @@ function SiteView({ id }: { id: string }) {
             <Button variant="outline" disabled={busy} onClick={() => setAsked(null)}>
               Cancel
             </Button>
-            <Button disabled={busy} onClick={() => asked && void run(asked)}>
+            <Button disabled={busy || unsaved} onClick={() => asked && void run(asked)}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {asked === 'again' ? 'Make again' : 'Regenerate'}
+              {asked === 'again' ? 'Make again' : asked === 'retry' ? 'Retry' : 'Regenerate'}
             </Button>
           </DialogFooter>
         </DialogContent>

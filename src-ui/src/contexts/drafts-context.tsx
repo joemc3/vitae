@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { hasUnsaved, startDraft, type Base, type DraftState } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
+import { SITE_SHAPE_ALL } from '@/components/page-editor/site-shape';
 import { loadDrafts, storeDrafts, type DraftKind, type Drafts } from '@/lib/draft-storage';
 import { isLeaving, isStoringStopped } from '@/services/api';
 
-const SHAPES = { resume: RESUME_SHAPE };
+// A site's draft is made with every field a place; the page that shows it gives it its own shape (the hook).
+const SHAPES = { resume: RESUME_SHAPE, site: SITE_SHAPE_ALL };
 
 interface DraftsValue {
   /** The drafts as of the last render. */
