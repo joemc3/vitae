@@ -211,7 +211,14 @@ function SiteView({ id }: { id: string }) {
       await takeSiteText(queryClient, s.id, answer);
       setPutBack(true);
     } catch (err) {
-      setProblem(sentence(err, 'This could not be published.'));
+      const code = statusOf(err);
+      setProblem(
+        code === undefined || code >= 500
+          ? 'The server did not answer, or failed: it is not known whether this is being published. Pressing it again is safe.'
+          : sentence(err, 'This could not be published.')
+      );
+      // It may have been queued all the same, or somebody else did something: the row says so.
+      void queryClient.invalidateQueries({ queryKey: ['sites', s.id] });
     } finally {
       setPublishingText(false);
     }
@@ -441,7 +448,7 @@ function SiteView({ id }: { id: string }) {
           publishing={publishingNow}
           photo={photo.url}
           onPutBack={() => setPutBack(true)}
-          onDoubt={() => setPutBack(true)}
+          onFoundDone={() => setPutBack(true)}
         />
       )}
 

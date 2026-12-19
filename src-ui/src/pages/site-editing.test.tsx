@@ -740,6 +740,22 @@ describe('The row follows the text', () => {
     expect(within(bar()!).getByText('Published.')).toBeInTheDocument();
   });
 
+  it('a put back that never arrived does not say Published.', async () => {
+    getVersions.mockResolvedValue([{ id: 'v1', reason: 'edit', created_at: '2026-12-02T10:00:00Z' }]);
+    getVersion.mockResolvedValue({ id: 'v1', reason: 'edit', created_at: '2026-12-02T10:00:00Z', content: { basics: { name: 'Before' } } });
+    putBack.mockRejectedValueOnce(new Error('Network Error'));
+    open();
+    await frameDoc();
+    await settle();
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: /Look at the version of/ })));
+    await settle();
+    await act(async () => void fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Put back and publish' })));
+    await settle();
+    await settle();
+    expect(screen.getByRole('dialog')).toHaveTextContent('It is not known whether this was put back.');
+    expect(screen.queryByText('Published.')).toBeNull();
+  });
+
   it('a save that meets "still being published" from another tab asks for the row, which then says Publishing…', async () => {
     const { client } = open();
     const doc = await frameDoc();
@@ -786,6 +802,20 @@ describe('A saved text that never became public', () => {
     await click('Publish this text');
     await settle();
     expect(saveContent).toHaveBeenCalledWith('s1', { revision: 2, content: text.content, reason: 'edit' });
+    expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
+  });
+
+  it('says it is not known when the answer is lost, and follows the row', async () => {
+    stuck();
+    saveContent.mockImplementationOnce(async () => {
+      row = { ...row, status: 'queued', build_from: 'content', error_message: null };
+      throw new Error('Network Error');
+    });
+    open();
+    await frameDoc();
+    await click('Publish this text');
+    await settle();
+    expect(screen.getByText(/it is not known whether this is being published. Pressing it again is safe./)).toBeInTheDocument();
     expect(within(bar()!).getByText('Publishing…')).toBeInTheDocument();
   });
 
@@ -843,6 +873,18 @@ describe('The view follows the theme', () => {
     await rowIs(client, { theme: 'jade' });
     expect(viewSite).toHaveBeenCalledTimes(2);
     expect(viewSite).toHaveBeenLastCalledWith('s1', text.content);
+  });
+
+  it('also on a page that is opened a second time, with the row and the text still held', async () => {
+    const { client, unmount } = open();
+    await frameDoc();
+    unmount();
+    viewSite.mockClear();
+    render(<Tree client={client} path="/app/sites/s1" person="p1" />);
+    await frameDoc();
+    const before = viewSite.mock.calls.length;
+    await rowIs(client, { theme: 'jade' });
+    expect(viewSite).toHaveBeenCalledTimes(before + 1);
   });
 
   it('asks for the draft\'s view when there are unsaved changes', async () => {

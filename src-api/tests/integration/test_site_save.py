@@ -528,8 +528,9 @@ async def test_a_site_not_tailored_stays_so_and_a_portfolio_stays_stale(client, 
     assert (shown["stale"], shown["edited"], shown["build_from"], shown["revision"]) == (True, True, "content", 2)
 
 
+@pytest.mark.parametrize("revision", [2, 1], ids=["a save", "the same text published again"])
 async def test_a_build_from_the_profile_that_was_overtaken_by_a_save_does_not_touch_the_saved_text(
-    client, session_factory, folders, monkeypatch
+    client, session_factory, folders, monkeypatch, revision
 ):
     person = await new_person(client, ODALYS)
     site_id = await built(client, session_factory, person, monkeypatch)
@@ -543,7 +544,7 @@ async def test_a_build_from_the_profile_that_was_overtaken_by_a_save_does_not_to
         saved = copy.deepcopy((await row(session_factory, site_id)).content)
         saved["basics"]["title"] = "Harbour Master"
         await change(
-            session_factory, site_id, status="queued", build_from="content", content=saved, revision=2
+            session_factory, site_id, status="queued", build_from="content", content=saved, revision=revision
         )
         gate.set()
         await asyncio.wait_for(job, 10)
@@ -553,7 +554,7 @@ async def test_a_build_from_the_profile_that_was_overtaken_by_a_save_does_not_to
         await asyncio.gather(job, return_exceptions=True)
     after = await row(session_factory, site_id)
     assert (after.content["basics"]["title"], after.revision, after.status, after.build_from) == (
-        "Harbour Master", 2, "queued", "content",
+        "Harbour Master", revision, "queued", "content",
     )
 
 

@@ -46,9 +46,9 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   putBack: (versionId: string, revision: number) => Promise<S>;
   /** Called when the server has put a version back, before the page takes it: whatever was said about the old text is out of date. */
   onPutBack?: () => void;
-  /** A put back whose answer was lost: it may have been done. */
-  onDoubt?: () => void;
-  /** What is stored now, asked for afresh. */
+  /** A put back whose answer was lost turned out to be done: what is stored is that version. */
+  onFoundDone?: () => void;
+  /** is stored now, asked for afresh. */
   loadStored: () => Promise<S>;
   /** An answer or a fresh look at what is stored: the page takes it. */
   takeStored: (data: S) => Promise<void>;
@@ -148,6 +148,10 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
   const same = !!look.data && sameContent(p.shape, look.data.content, p.stored.content);
   // A put back nobody answered, and the stored one now is that version: it was done.
   const alreadyDone = same && doubt;
+  useEffect(() => {
+    if (alreadyDone) p.onFoundDone?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alreadyDone]);
 
   const why = p.unsaved
     ? 'You have changes that are not saved. Save or discard them first.'
@@ -192,7 +196,6 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
       const { response, status, detail } = reply(err);
       if (!response || status >= 500) {
         setDoubt(true);
-        p.onDoubt?.();
         setProblem(UNKNOWN);
         await lookAgain();
         void queryClient.invalidateQueries({ queryKey: [...p.scope, 'list'] });
@@ -369,7 +372,7 @@ export function SiteVersions(props: {
   publishing: boolean;
   photo?: string | null;
   onPutBack?: () => void;
-  onDoubt?: () => void;
+  onFoundDone?: () => void;
 }) {
   const tools = useSiteVersionTools(props.id);
   return (
@@ -383,7 +386,7 @@ export function SiteVersions(props: {
       show={tools.show}
       putBack={tools.putBack}
       onPutBack={props.onPutBack}
-      onDoubt={props.onDoubt}
+      onFoundDone={props.onFoundDone}
       loadStored={tools.loadStored}
       takeStored={tools.takeStored}
       unsaved={props.unsaved}

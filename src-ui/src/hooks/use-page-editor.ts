@@ -192,22 +192,20 @@ export function usePageEditor<R extends Stored>(kind: PageKind<R>, id: string, s
 
   // On opening.
   const opened = useRef(false);
-  const justOpened = useRef(false);
+  const viewKeyRef = useRef(viewKey);
   useEffect(() => {
     if (opened.current || !server) return;
     opened.current = true;
-    justOpened.current = true;
+    // The view asked for now is the one for this key.
+    viewKeyRef.current = viewKey;
     ask();
   }, [server, ask]);
 
   // Something that changes the picture without changing the text (the theme of the row, what the page prints): a new view.
-  const viewKeyRef = useRef(viewKey);
   useEffect(() => {
     if (viewKeyRef.current === viewKey) return;
     viewKeyRef.current = viewKey;
-    // The view asked for on opening is the one for this key.
-    if (justOpened.current) justOpened.current = false;
-    else if (opened.current) ask();
+    if (opened.current) ask();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewKey]);
 

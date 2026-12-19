@@ -252,9 +252,7 @@ async def _finish_site(session, site_id: uuid.UUID, status: str, **values) -> No
     )
 
 
-async def _store_site_content(
-    session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at, revision: int
-) -> bool:
+async def _store_site_content(session, site_id: uuid.UUID, content: dict, tailored: bool | None, read_at) -> bool:
     """Store the text that has just become public, keeping the old one as a version when it cannot be had again.
 
     Called as soon as the pages are in the public folder, whatever the row says by then (asked
@@ -264,9 +262,10 @@ async def _store_site_content(
     model's (a tailored site: another build would give another answer). A portfolio nobody
     edited is only the profile, which has its own versions. False when the row is gone.
 
-    `revision` is the one the job began with. A row that has moved on and says it is built from its
-    text has a saved text waiting to be published (a save came while this job ran): this job's own
-    text must not replace it, so nothing is stored and the pages stay as built until that job runs.
+    Only a job that builds from the profile comes here. A row that says by now that it is built from
+    its text has a text waiting to be published (a save, a put back or "Publish this text" came
+    while this job ran; the last one leaves the revision as it was): this job's own text must not
+    replace it, so nothing is stored and the pages stay as built until that job runs.
     """
     site = (
         await session.execute(
@@ -276,7 +275,7 @@ async def _store_site_content(
     if site is None:
         await session.rollback()
         return False
-    if site.revision != revision and site.build_from == "content":
+    if site.build_from == "content" and site.content is not None:
         logger.info(f"Site {site_id}: a saved text is waiting to be published; this build's own is not stored")
         await session.rollback()
         return True
@@ -314,7 +313,6 @@ async def _generate_site(ctx, run: _SiteRun):
 
         try:
             from_content = site.build_from == "content" and site.content is not None
-            began_at_revision = site.revision
             job_posting_dict = None
             tailored: bool | None = None
 
@@ -442,7 +440,7 @@ async def _generate_site(ctx, run: _SiteRun):
                 if await session.get(Site, site.id, populate_existing=True) is None:
                     logger.info(f"Site {run.site_id} was deleted while it was published; nothing to do")
                     return
-            elif not await _store_site_content(session, site.id, content, tailored, read_at, began_at_revision):
+            elif not await _store_site_content(session, site.id, content, tailored, read_at):
                 logger.info(f"Site {run.site_id} was deleted while it was built; nothing stored")
                 return
 
