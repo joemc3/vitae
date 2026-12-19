@@ -53,6 +53,8 @@ from app.services.resume_generator import (
     render_pdf,
     count_pdf_pages,
     stored_content,
+    only_from_source,
+    with_only_source,
 )
 
 configure_app_logging()
@@ -485,8 +487,11 @@ async def _publish_failed(ctx, run: _ResumeRun) -> None:
         logger.error(f"Could not record the unpublished PDF of resume {run.resume_id}: {type(e).__name__}")
 
 
-def _content_from(resume_id: uuid.UUID, response_text: str, profile_data: dict) -> dict:
+def _content_from(resume_id: uuid.UUID, response_text: str, profile_data: dict, *, chosen: bool = False) -> dict:
+    """`profile_data` is the profile, or (`chosen`) the source made of the chosen documents."""
     answer = parse_resume_content(response_text)
+    if chosen:
+        answer = only_from_source(answer, profile_data)
     content = content_from_answer(answer, profile_data)
     lost = content_rules.lost_sections("resume", answer, content)
     if lost:
@@ -566,7 +571,8 @@ async def _generate_resume(ctx, run: _ResumeRun):
             # Made from chosen documents: what the resume is written from is the source, not
             # the profile. The source is kept at once, so that a job run again (the worker was
             # restarted) does not pay for it twice.
-            if resume.documents is not None:
+            chosen = resume.documents is not None
+            if chosen:
                 if resume.source is None:
                     documents = await document_scope.texts(session, resume.user_id, resume.documents)
                     source = await document_scope.scope(session, resume.user_id, model, profile_data, documents)
@@ -583,6 +589,8 @@ async def _generate_resume(ctx, run: _ResumeRun):
                 messages = build_general_prompt(basis, resume.page_target)
             else:
                 messages = build_targeted_prompt(basis, job_dict, resume.page_target)
+            if chosen:
+                messages = with_only_source(messages)
 
             # LLM call
             from app.services import llm_service
@@ -590,7 +598,7 @@ async def _generate_resume(ctx, run: _ResumeRun):
             response_text = await llm_service.complete(
                 model, messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
             )
-            resume_content = _content_from(run.resume_id, response_text, basis)
+            resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen)
 
             # Render. Only the status moves now: what is stored is stored together with the PDF
             # it shows, in the last transaction.
@@ -610,10 +618,12 @@ async def _generate_resume(ctx, run: _ResumeRun):
                     f"trim attempt {trim_attempts}"
                 )
                 trim_messages = build_trim_prompt(resume_content, actual_pages, resume.page_target)
+                if chosen:
+                    trim_messages = with_only_source(trim_messages)
                 response_text = await llm_service.complete(
                     model, trim_messages, resume.user_id, session, timeout=RESUME_CALL_SECONDS
                 )
-                resume_content = _content_from(run.resume_id, response_text, basis)
+                resume_content = _content_from(run.resume_id, response_text, basis, chosen=chosen)
 
                 html = render_resume_html(resume_content, resume_content.get("basics") or {}, resume.theme)
                 pdf_bytes = await asyncio.to_thread(render_pdf, html)

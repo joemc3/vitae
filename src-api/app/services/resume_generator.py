@@ -144,6 +144,45 @@ def _complete(content: dict, profile_data: object) -> dict:
     return {"basics": basics, **content} if basics else content
 
 
+ONLY_SOURCE = (
+    "Use only what this profile says. Add no employer, degree, certificate, project, language or skill "
+    "that is not in it, and leave out a section it has nothing for."
+)
+
+
+def with_only_source(messages: list[dict]) -> list[dict]:
+    """The messages with that rule added, for a resume made from chosen documents only."""
+    system, *rest = messages
+    return [{**system, "content": f"{system['content']}\n\n{ONLY_SOURCE}"}, *rest]
+
+
+def only_from_source(answer: object, source: dict) -> object:
+    """The answer without what a model made up beside the source: for chosen documents only.
+
+    A section the source has nothing for goes (the summary is always written, and skills may
+    be drawn from what a position says). So does a position of which neither the company nor
+    the title is one of the source's (the posting, written as a past job), and education
+    likewise. One that shares either is kept: its name may only be written differently.
+    """
+    if not isinstance(answer, dict):
+        return answer
+    kept = {k: v for k, v in answer.items() if k in ("summary", "skills") or source.get(k)}
+    for section, place, title in (("experience", "company", "title"), ("education", "institution", "degree")):
+        entries, known = kept.get(section), source.get(section)
+        if not isinstance(entries, list) or not isinstance(known, list):
+            continue
+        places = {employers.normalise_company(e.get(place)) for e in known if isinstance(e, dict)} - {""}
+        titles = {employers.normalise_text(e.get(title)) for e in known if isinstance(e, dict)} - {""}
+        kept[section] = [
+            e
+            for e in entries
+            if not isinstance(e, dict)
+            or employers.normalise_company(e.get(place)) in places
+            or employers.normalise_text(e.get(title)) in titles
+        ]
+    return kept
+
+
 def content_from_answer(answer: object, profile_data: object) -> dict:
     """What a resume stores, from what the model answered.
 

@@ -320,6 +320,36 @@ async def test_the_resume_is_written_from_a_copy_and_the_stored_source_is_what_t
     assert sent == stored
 
 
+async def test_what_the_resume_call_makes_up_beside_the_source_is_not_in_the_resume(client, session_factory, folders, ai):
+    """Seen in the walk with a small model: a degree nobody has, and the posting as a past job."""
+    made_up = {
+        **RESUME_ANSWER,
+        "experience": [
+            *RESUME_ANSWER["experience"],
+            {"company": "Acme", "title": "Staff Engineer", "bullets": ["Invented."]},
+            {"company": "Northwind Works (Leeds)", "title": "Lead Analyst", "bullets": ["Written differently."]},
+        ],
+        "education": [{"institution": "North Haven University", "degree": "BSc"}],
+        "skills": [{"category": "Work", "items": ["Dashboards"]}],
+    }
+    ai.resume[:] = [made_up]
+    person = await new_person(client, PROFILE)
+    cv = await add_document(session_factory, person, "cv.txt", CV)
+    posting = await new_posting(client, person)
+    chosen = await made(client, session_factory, person, [cv], "targeted", job_posting_id=posting)
+    await run(session_factory, chosen["id"], False)
+    content = (await row(session_factory, chosen["id"]))["tailored_content"]
+    assert "education" not in content and content["skills"]
+    assert [e["company"] for e in content["experience"]] == ["Northwind Works", "Northwind Works (Leeds)"]
+    assert "Use only what this profile says" in ai.calls[1][1][0]["content"]
+
+    # With the whole profile the answer is taken as it always was.
+    whole = await made(client, session_factory, person, None, "targeted", job_posting_id=posting)
+    await run(session_factory, whole["id"], False)
+    content = (await row(session_factory, whole["id"]))["tailored_content"]
+    assert content["education"] and len(content["experience"]) == 3
+
+
 # --- the job around the scope call -----------------------------------------------------------
 
 
