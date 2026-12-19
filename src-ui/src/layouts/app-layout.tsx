@@ -60,6 +60,9 @@ function SidebarNav() {
   const drafts = useDrafts();
   const chats = useChats();
   const hasUnsaved = forms.hasUnsaved || drafts.hasUnsaved || chats.hasUnsent;
+  // What the drafts that would be lost belong to, in words.
+  const kinds = ['resume', 'site'].filter((kind) => Object.keys(drafts.drafts).some((key) => key.startsWith(`${kind}:`) && drafts.isUnsaved(key)));
+  const changed = kinds.map((kind) => `a ${kind}`).join(' and ');
   const [asking, setAsking] = useState(false);
 
   return (
@@ -113,9 +116,9 @@ function SidebarNav() {
             <DialogTitle>Log out with unsaved changes?</DialogTitle>
             <DialogDescription>
               {forms.hasUnsaved && drafts.hasUnsaved
-                ? 'You have text in a Profile form and changes to a resume that are not saved. Logging out throws them away.'
+                ? `You have text in a Profile form and changes to ${changed} that are not saved. Logging out throws them away.`
                 : drafts.hasUnsaved
-                  ? 'You have changes to a resume that are not saved. Logging out throws them away.'
+                  ? `You have changes to ${changed} that are not saved. Logging out throws them away.`
                   : forms.hasUnsaved
                     ? 'You have text in a Profile form that is not saved. Logging out throws it away.'
                     : 'You have a message you did not send. Logging out throws it away.'}

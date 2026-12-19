@@ -430,7 +430,7 @@ export default function SitesPage() {
               )}
               <Button onClick={handleGeneratePortfolio} disabled={genPortfolio.isPending || portfolioUnsaved}>
                 {genPortfolio.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Generate
+                {portfolio ? 'Regenerate' : 'Generate'}
               </Button>
             </DialogFooter>
           </DialogContent>

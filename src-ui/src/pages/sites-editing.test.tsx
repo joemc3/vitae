@@ -78,7 +78,7 @@ describe('The Regenerate dialog', () => {
     await openDialog();
     const dialog = screen.getByRole('dialog');
     expect(dialog).not.toHaveTextContent(/changes/);
-    expect(within(dialog).getByRole('button', { name: 'Generate' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeEnabled();
   });
 
   it('says the changes made on the page are replaced and kept as an earlier version', async () => {
@@ -87,7 +87,7 @@ describe('The Regenerate dialog', () => {
     await openDialog();
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent('The changes you made on this page are replaced. The old text is kept under Earlier versions.');
-    expect(within(dialog).getByRole('button', { name: 'Generate' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeEnabled();
   });
 
   it('refuses while the page has changes that are not saved, with a link to the page', async () => {
@@ -99,8 +99,8 @@ describe('The Regenerate dialog', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent('You have changes that are not saved. Save or discard them first.');
     expect(within(dialog).getByRole('link', { name: /portfolio's page/ })).toHaveAttribute('href', '/app/sites/p1');
-    expect(within(dialog).getByRole('button', { name: 'Generate' })).toBeDisabled();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Generate' }));
+    expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Regenerate' }));
     expect(generatePortfolio).not.toHaveBeenCalled();
   });
 });
