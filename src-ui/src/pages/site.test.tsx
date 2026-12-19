@@ -311,6 +311,13 @@ describe('When something cannot be loaded', () => {
     expect(screen.getByText('The content is too long.')).toBeInTheDocument();
   });
 
+  it('an address that is no site at all gets a plain sentence', async () => {
+    getSite.mockRejectedValue({ response: { status: 422, data: { detail: [{ type: 'uuid_parsing', loc: ['path', 'site_id'], msg: 'Input should be a valid UUID' }] } } });
+    renderAt();
+    await settle();
+    expect(screen.getByText('This site could not be loaded.')).toBeInTheDocument();
+  });
+
   it('a page that cannot be drawn has the sentence and Try again', async () => {
     getSite.mockResolvedValue(site());
     viewSite.mockRejectedValueOnce({ response: { status: 503, data: { detail: 'The page could not be drawn.' } } });

@@ -66,7 +66,11 @@ async def _run(payload: bytes) -> tuple[int | None, bytes, bytes]:
     """Run the renderer once and return its exit code, stdout and stderr. None for the code: it was killed."""
     try:
         process = await asyncio.create_subprocess_exec(
-            "node",
+            # No core file: past its memory node aborts, and what it held is the person's text.
+            "sh",
+            "-c",
+            'ulimit -c 0; exec node "$@"',
+            "sh",
             f"--max-old-space-size={MEMORY_MB}",
             str(Path(settings.site_view_dir) / "render.mjs"),
             stdin=asyncio.subprocess.PIPE,

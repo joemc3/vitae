@@ -30,8 +30,10 @@ import { ArrowLeft, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 // The server's own sentence when it gave one, else ours.
 function sentence(err: unknown, fallback: string): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  // A refused text comes with a list of places, each with its sentence.
-  const first = Array.isArray(detail) ? (detail[0] as { msg?: unknown } | undefined)?.msg : detail;
+  // A refused text comes with a list of places, each with its sentence. The framework's own list
+  // (an address that is none) has a `type` too, and words for programmers.
+  const place = Array.isArray(detail) ? (detail[0] as { msg?: unknown; type?: unknown } | undefined) : undefined;
+  const first = Array.isArray(detail) ? (place?.type === undefined ? place?.msg : undefined) : detail;
   return typeof first === 'string' && first ? first : fallback;
 }
 
