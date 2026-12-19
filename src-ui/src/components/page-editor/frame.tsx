@@ -296,16 +296,24 @@ function insertText(doc: Document, el: HTMLElement, text: string) {
 }
 
 // Where the cursor is in the frame's own window, or the text it is in when that cannot be had.
-function cursorBox(doc: Document, el: HTMLElement): { top: number; bottom: number } {
+function cursorBox(doc: Document, el: HTMLElement): { top: number; bottom: number } | null {
   const s = doc.getSelection();
   if (s?.focusNode && el.contains(s.focusNode)) {
     const r = doc.createRange();
     r.setStart(s.focusNode, s.focusOffset);
     r.collapse(true);
-    const box = r.getClientRects?.()[0];
-    if (box && box.height > 0) return box;
+    const own = r.getClientRects?.()[0];
+    if (own && own.height > 0) return own;
+    // Some browsers give no box for a place between two letters: then the letter before it.
+    if (s.focusNode.nodeType === 3 && s.focusOffset > 0) {
+      r.setStart(s.focusNode, s.focusOffset - 1);
+      const letter = Array.from(r.getClientRects?.() ?? []).pop();
+      if (letter && letter.height > 0) return letter;
+    }
   }
-  return el.getBoundingClientRect();
+  // In a text of many lines it is not known which one: better no scrolling than the wrong way.
+  const whole = el.getBoundingClientRect();
+  return whole.height < 80 ? whole : null;
 }
 
 // How far each scrolling ancestor of the frame is scrolled, to put it back after the page is replaced.
@@ -365,7 +373,8 @@ export function PageFrame(props: PageFrameProps) {
   const showCursor = useRef(() => {
     const d = doc.current;
     const el = d && editOf(d.activeElement);
-    if (d && el && ref.current) keepClear(ref.current, cursorBox(d, el), latest.current.above?.current, latest.current.below?.current);
+    const box = d && el ? cursorBox(d, el) : null;
+    if (box && ref.current) keepClear(ref.current, box, latest.current.above?.current, latest.current.below?.current);
   }).current;
   /** Makes the record of the text the cursor is in anew from the present draft, and tells the hook. */
   const begin = useRef<(el: HTMLElement) => void>(() => {});
@@ -540,8 +549,8 @@ export function PageFrame(props: PageFrameProps) {
       showCursor();
     });
     // Arrows and Tab: the browser shows the cursor at the very edge, under the bar.
-    on<KeyboardEvent>('keyup', () => {
-      if (!latest.current.holding) showCursor();
+    on<KeyboardEvent>('keyup', (e) => {
+      if (!latest.current.holding && /^(Arrow|Home|End|Page|Tab)/.test(e.key)) showCursor();
     });
 
     // Enter in a line: the line is split where the selection is.
