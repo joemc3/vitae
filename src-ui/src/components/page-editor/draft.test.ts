@@ -283,7 +283,21 @@ describe('placeAfterAnswer', () => {
     const one = { experience: [job('A', 'x', ['ONE', 'two']), job('B', 'y', ['three'])] };
     expect(at(a, one, 'experience.0.bullets.0')).toBe('experience.0.bullets.0');
     const all = { experience: [job('A', 'x', ['p', 'q']), job('B', 'y', ['three'])] };
-    expect(at(a, all, 'experience.0.bullets.1')).toBe('experience.0.bullets.1');
+    expect(at(a, all, 'experience.0.bullets.1')).toBeNull();
+  });
+
+  it('is null for bullets reworded and put in another order', () => {
+    const a = { experience: [job('Acme', 'Dev', ['Baked bread', 'Ran the shop', 'Hired staff'])] };
+    const b = { experience: [job('Acme', 'Dev', ['Hired six staff', 'Baked good bread', 'Ran one shop'])] };
+    for (const n of [0, 1, 2]) expect(at(a, b, `experience.0.bullets.${n}`)).toBeNull();
+  });
+
+  it('is null when the only entry that differs is another job now', () => {
+    const a = { experience: [job('Acme', 'Dev', ['Baked']), job('Wend', 'Clerk', ['Filed'])] };
+    const b = { experience: [job('Orchard', 'Head', ['Picked']), job('Wend', 'Clerk', ['Filed'])] };
+    expect(at(a, b, 'experience.0.bullets.0')).toBeNull();
+    expect(at(a, b, 'experience.0.title')).toBeNull();
+    expect(at(a, b, 'experience.1.bullets.0')).toBe('experience.1.bullets.0');
   });
 
   it('is null for two bullets exchanged', () => {

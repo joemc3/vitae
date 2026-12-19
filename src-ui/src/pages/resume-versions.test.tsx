@@ -20,6 +20,7 @@ vi.mock('@/services/api', () => ({
   putBackResumeVersion: vi.fn(),
   downloadResume: vi.fn(),
   isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 
 const getResume = vi.mocked(api.getResume);

@@ -41,6 +41,8 @@ export interface EarlierVersionsProps<S extends StoredState = StoredState> {
   /** A content as a page (HTML). Stores nothing. */
   show: (content: unknown) => Promise<{ html: string }>;
   putBack: (versionId: string, revision: number) => Promise<S>;
+  /** Called when the server has put a version back, before the page takes it: whatever was said about the old text is out of date. */
+  onPutBack?: () => void;
   /** What is stored now, asked for afresh. */
   loadStored: () => Promise<S>;
   /** An answer or a fresh look at what is stored: the page takes it. */
@@ -165,6 +167,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
     setProblem('');
     try {
       const data = await p.putBack(open.id, p.stored.revision);
+      p.onPutBack?.();
       await p.takeStored(data);
       void queryClient.invalidateQueries({ queryKey: [...p.scope, 'list'] });
       focusConfirmation.current = true;
@@ -320,6 +323,7 @@ export function ResumeVersions(props: {
   stored: ResumeContentResponse;
   unsaved: boolean;
   saving: boolean;
+  onPutBack?: () => void;
 }) {
   const tools = useResumeVersionTools(props.id);
   return (
@@ -332,6 +336,7 @@ export function ResumeVersions(props: {
       loadOne={tools.loadOne}
       show={tools.show}
       putBack={tools.putBack}
+      onPutBack={props.onPutBack}
       loadStored={tools.loadStored}
       takeStored={tools.takeStored}
       unsaved={props.unsaved}

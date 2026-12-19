@@ -96,7 +96,7 @@ describe('draft storage', () => {
 });
 
 describe('conversation storage', () => {
-  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], changed: true, undone: false, saved: false });
+  const turn = (id: string) => ({ id, you: 'Shorten', answer: 'Done', check: ['PhD'], removed: [], renamed: [], changed: true, undone: false, saved: false });
   const chat = (n = 1, box = '') => ({ turns: Array.from({ length: n }, (_, i) => turn(`t${i}`)), box, before: { summary: 'x' }, asking: null });
 
   it('keeps a conversation under a prefix of its own, apart from the drafts', () => {
@@ -119,6 +119,20 @@ describe('conversation storage', () => {
     const back = loadChats('p1')['resume:r1'];
     expect(back.box).toBe('Shorten it\nnext');
     expect(back.asking).toBeNull();
+  });
+
+  it('keeps what was renamed, reads an older turn without it, and drops one that is not right', () => {
+    const named = { ...turn('a'), renamed: [{ from: 'Bookkeeper', to: 'Buchhalter' }] };
+    const older: Record<string, unknown> = { ...turn('b') };
+    delete older.renamed;
+    sessionStorage.setItem(
+      'vitae.chat.p1.resume.r1',
+      JSON.stringify({ turns: [named, older, { ...turn('c'), renamed: [{ from: 'x' }] }, { ...turn('d'), renamed: 'x' }], box: '', before: null })
+    );
+    const back = loadChats('p1')['resume:r1'];
+    expect(back.turns.map((t) => t.id)).toEqual(['a', 'b']);
+    expect(back.turns[0].renamed).toEqual([{ from: 'Bookkeeper', to: 'Buchhalter' }]);
+    expect(back.turns[1].renamed).toEqual([]);
   });
 
   it('removes another person\'s when loading, and never shows them', () => {

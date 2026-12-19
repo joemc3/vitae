@@ -21,6 +21,7 @@ vi.mock('@/services/api', () => ({
   downloadResume: vi.fn(),
   deleteResume: vi.fn(),
   isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 vi.mock('@/hooks/use-job-postings', () => ({ useJobPostings: () => ({ data: [] }) }));
 

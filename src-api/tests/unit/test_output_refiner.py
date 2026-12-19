@@ -254,10 +254,12 @@ def test_nothing_is_flagged_for_a_shorter_text_a_translation_or_dates_written_an
     shorter = [{**DRAFT["experience"][0], "bullets": ["Cut the report time by 40%."]}, DRAFT["experience"][1]]
     assert checks({"experience": shorter}) == []
     translated = [
-        {"company": "Moss & Co.", "title": "Lead Analyst", "start_date": "2020", "bullets": ["Berichtszeit um 40% gesenkt."]},
-        {"company": "Baker Ltd", "title": "Analyst", "start_date": "2014", "end_date": "2019-03", "bullets": ["Abfragen geschrieben."]},
+        {"company": "Moss & Co.", "title": "Leitende Analystin", "start_date": "2020", "bullets": ["Berichtszeit um 40% gesenkt."]},
+        {"company": "Baker Ltd", "title": "Analystin", "start_date": "2014", "end_date": "2019-03", "bullets": ["Abfragen geschrieben."]},
     ]
-    assert checks({"experience": translated, "summary": "Zehn Jahre sorgfaeltige Berichte."}) == []
+    result = check_answer(answer({"experience": translated, "summary": "Zehn Jahre sorgfaeltige Berichte."}), case())
+    assert result.check == []
+    assert result.renamed == [{"from": "Lead Analyst", "to": "Leitende Analystin"}, {"from": "Analyst", "to": "Analystin"}]
     dated = [DRAFT["experience"][0], {**DRAFT["experience"][1], "start_date": "2014", "end_date": "March 2019"}]
     assert checks({"experience": dated}) == []
     assert checks({"summary": "Since '14, ten years of work."}) == []
@@ -482,3 +484,73 @@ def test_a_position_without_a_company_keeps_its_group_when_another_entry_goes():
     # An entry that is not equal to one of the draft's is given nothing by this.
     changed = [*kept[:2], {**kept[2], "bullets": ["Helped a lot."]}]
     assert "employer_group" not in check_answer(answer({"experience": changed}), kase).sections["experience"][2]
+
+
+# --- third corrections ---------------------------------------------------------------------
+
+
+def renamed_of(changes, **kw):
+    return check_answer(answer(changes), case(**kw))
+
+
+def test_a_reworded_title_on_an_entry_that_is_there_is_renamed_not_invented():
+    reworded = [{**DRAFT["experience"][0], "title": "Chief Planner"}, DRAFT["experience"][1]]
+    result = renamed_of({"experience": reworded})
+    assert result.check == [] and result.renamed == [{"from": "Lead Analyst", "to": "Chief Planner"}]
+    # The same place and the same start date, though the list is not the same length.
+    longer = [*reworded, {"company": "Kestrel Labs", "title": "Cook", "bullets": ["x"]}]
+    result = renamed_of({"experience": longer})
+    assert result.renamed == [{"from": "Lead Analyst", "to": "Chief Planner"}] and result.check == ["Experience: Cook, Kestrel Labs"]
+    # An entry beyond the draft's, or at another place, is not a rewording.
+    extra = [*DRAFT["experience"], {"company": "Moss & Co.", "title": "Head of Cloud", "start_date": "2010", "bullets": ["x"]}]
+    result = renamed_of({"experience": extra})
+    assert result.renamed == [] and result.check == ["Experience: Head of Cloud, Moss & Co."]
+    # The posting's company is never a rewording (and is refused outright when nobody spoke of it).
+    assert "never worked at the company of the posting" in told_of(
+        answer({"experience": [{**DRAFT["experience"][0], "company": "Acme Rockets", "title": "X"}, DRAFT["experience"][1]]}),
+        case(posting=POSTING),
+    )
+
+
+def test_each_old_entry_serves_once_for_a_rewording():
+    twice = [{**DRAFT["experience"][0], "title": "A One"}, {**DRAFT["experience"][0], "title": "A Two", "bullets": ["y"]}]
+    result = renamed_of({"experience": twice})
+    assert len(result.renamed) == 1 and len(result.check) == 1
+
+
+def test_a_reworded_name_in_the_small_sections_is_renamed_when_another_field_is_shared():
+    draft = content_rules.shape("resume", {**DRAFT, "certifications": [{"name": "First Aid", "issuer": "Red Cross", "date": "2018"}]})
+    result = check_answer(answer({"certifications": [{"name": "Erste Hilfe", "issuer": "Red Cross", "date": "2018"}]}), case(draft=draft, source={}))
+    assert result.check == [] and result.renamed == [{"from": "First Aid", "to": "Erste Hilfe"}]
+    result = check_answer(answer({"certifications": [{"name": "Rocket Pilot", "issuer": "Guild", "date": "2020"}]}), case(draft=draft, source={}))
+    assert result.check == ["Certifications: Rocket Pilot"] and result.renamed == []
+
+
+def test_a_degree_is_compared_by_words_over_degree_and_field():
+    source = {"education": [{"institution": "Tarnby College", "degree": "BSc", "field": "Statistics"}]}
+    draft = content_rules.shape("resume", {"basics": DRAFT["basics"], "summary": "x"})
+    for degree in ("BSc in Statistics", "BSc, Statistics", "BSc (Statistics)", "Statistics BSc"):
+        got = check_answer(answer({"education": [{"institution": "Tarnby College", "degree": degree}]}), case(draft=draft, source=source))
+        assert got.check == [], degree
+    got = check_answer(answer({"education": [{"institution": "Tarnby College", "degree": "PhD Statistics"}]}), case(draft=draft, source=source))
+    assert got.check == ["Education: PhD Statistics, Tarnby College"]
+
+
+def test_a_new_entry_without_a_name_is_told_not_to_be_made_up():
+    told = told_of(answer({"experience": [*DRAFT["experience"], {"bullets": ["Picked apples."]}]}))
+    assert "experience 3: the company and the title are missing; if the person did not say them, leave this entry out and ask for them in the note" in told
+    told = told_of(answer({"awards": [{"issuer": "Guild"}]}))
+    assert "awards 1: the title is missing; if the person did not say it, leave this entry out and ask for it in the note" in told
+    inside = told_of(answer({"experience": [{"bullets": ["x"]}, DRAFT["experience"][1]]}))
+    assert "return each entry complete" in inside
+
+
+def test_the_prompt_says_a_new_entry_needs_its_name():
+    assert "Never make a name up" in build_messages(RESUME, case())[0]["content"]
+
+
+def test_a_title_where_there_was_none_is_for_the_owner_to_check_and_not_renamed():
+    untitled = {"company": "Baker Ltd", "start_date": "2019", "bullets": ["Kept the books."]}
+    kase = case(draft=content_rules.shape("resume", {**DRAFT, "experience": [untitled]}), source={})
+    change = check_answer(answer({"experience": [{**untitled, "title": "Head of Cloud"}]}), kase)
+    assert change.check == ["Experience: Head of Cloud, Baker Ltd"] and change.renamed == []

@@ -5,7 +5,7 @@ import {
 } from './chat';
 
 const turn = (id: string, extra: Partial<Turn> = {}): Turn => ({
-  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], changed: true, undone: false, saved: false, ...extra,
+  id, you: `ask ${id}`, answer: `done ${id}`, check: [], removed: [], renamed: [], changed: true, undone: false, saved: false, ...extra,
 });
 
 describe('the box', () => {

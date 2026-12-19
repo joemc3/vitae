@@ -57,6 +57,14 @@ const api = axios.create({
 // answer, its cached data) can reach the next person.
 let pageToken: string | null | undefined;
 let leaving = false;
+// Set only for a sign-in or sign-out (or another person's tab), never for a refused token: then
+// what the page holds is still the person's own, and what they did last must be stored as it is.
+let storingStopped = false;
+
+/** True once nothing more of this page may be stored: somebody signed out or in, here or in another tab. */
+export function isStoringStopped(): boolean {
+  return storingStopped;
+}
 
 /** True once this page has started to leave by itself (signing in or out, another person's tab). */
 export function isLeaving(): boolean {
@@ -81,8 +89,9 @@ function isThisPagesPerson(stored: string | null): boolean {
 // Asked in nobody's name, so a page left on the sign-in form serves whoever fills it in.
 const FOR_ANYONE = ['/api/config', '/api/auth/login', '/api/auth/register'];
 
-export function changePerson(token: string | null) {
+export function changePerson(token: string | null, refused = false) {
   leaving = true;
+  if (!refused) storingStopped = true;
   let address = token ? '/app' : '/login';
   if (token) {
     localStorage.setItem('authToken', token);
@@ -107,6 +116,8 @@ function tokenOfThisPage(): string | null {
     // Marked before the reload, which asks the browser's leave warning at once.
     const was = leaving;
     leaving = true;
+    // A refusal that sent this page away is not a reason to stop storing; another tab's sign-in is.
+    if (!isThisPagesPerson(stored)) storingStopped = true;
     if (!was) window.location.reload();
     throw new axios.CanceledError('Someone else signed in or out');
   }
@@ -117,6 +128,7 @@ function tokenOfThisPage(): string | null {
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && (leaving || !isThisPagesPerson(localStorage.getItem('authToken')))) {
     leaving = true;
+    if (!isThisPagesPerson(localStorage.getItem('authToken'))) storingStopped = true;
     window.location.reload();
   }
 });
@@ -154,6 +166,7 @@ api.interceptors.response.use(
         } else {
           // Another person is signed in: this page starts again as them, nothing in their name.
           leaving = true;
+          storingStopped = true;
           window.location.replace('/login');
           return Promise.reject(error);
         }
@@ -162,7 +175,7 @@ api.interceptors.response.use(
         leaving = true;
         window.location.replace('/login');
       } else {
-        changePerson(null);
+        changePerson(null, true);
       }
     }
     return Promise.reject(error);

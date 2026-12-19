@@ -565,7 +565,7 @@ async def refine_resume(
         user_id=user_id,
         statuses=["Reading your resume...", "Asking the AI for a change..."],
         start=lambda: output_refiner.propose(db, user_id, model, output_refiner.RESUME, case),
-        result=lambda change: ("change", {"sections": change.sections, "note": change.note, "check": change.check}),
+        result=lambda change: ("change", {"sections": change.sections, "note": change.note, "check": change.check, "renamed": change.renamed}),
         keepalive=SSE_KEEPALIVE_SECONDS,
         unexpected=CHANGE_FAILED,
     )

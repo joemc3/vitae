@@ -7,7 +7,7 @@ import { CHANGED_MEANWHILE, UNREADABLE, type useResumeEditor } from '@/hooks/use
 import { changesBetween } from '@/components/page-editor/changes';
 import { draftKey } from '@/lib/draft-storage';
 import {
-  MAX_MESSAGE, addTurn, beforeForRequest, canUndoTurn, newTurnId, putBack, reconcile, turnsForRequest, type Turn,
+  MAX_MESSAGE, addTurn, beforeForRequest, canUndoTurn, newTurnId, putBack, reconcile, turnsForRequest, type Renamed, type Turn,
 } from '@/lib/chat';
 import type { ResumeContent } from '@/types/resume';
 
@@ -169,7 +169,7 @@ export function useResumeChat(id: string, editor: Editor, provider: string, besi
     const onEvent = (event: string, payload: Record<string, unknown>) => {
       if (mine !== run.current) return;
       // Logged out meanwhile: the request ends, and nothing of it is stored.
-      if (api.isLeaving()) {
+      if (api.isStoringStopped()) {
         run.current += 1;
         stopper.current?.();
         return;
@@ -182,11 +182,16 @@ export function useResumeChat(id: string, editor: Editor, provider: string, besi
       if (!isObject(payload.sections)) return fail(UNREADABLE);
       const note = typeof payload.note === 'string' ? payload.note.trim() : '';
       const check = Array.isArray(payload.check) ? payload.check.filter((t): t is string => typeof t === 'string' && t.trim() !== '') : [];
+      const renamed = Array.isArray(payload.renamed)
+        ? payload.renamed.flatMap((r): Renamed[] =>
+            isObject(r) && typeof r.from === 'string' && typeof r.to === 'string' && r.from.trim() && r.to.trim() ? [{ from: r.from.trim(), to: r.to.trim() }] : []
+          )
+        : [];
       const applied = editor.applyChange(payload.sections, asked);
       if (!applied.ok) return fail(applied.why === 'changed' ? CHANGED_MEANWHILE : UNREADABLE);
       const { paths, removed } = applied.changed ? changesBetween(shape, applied.before, applied.after) : { paths: [], removed: [] };
       const turn: Turn = {
-        id: newTurnId(), you: message, answer: note, check, removed, changed: applied.changed, undone: false, saved: false,
+        id: newTurnId(), you: message, answer: note, check, removed, renamed, changed: applied.changed, undone: false, saved: false,
       };
       if (applied.changed) chats.froms.set(turn.id, { from: applied.before, after: applied.after });
       const was = isObject(applied.before) ? applied.before : {};

@@ -9,6 +9,11 @@ export interface Step {
   /** Replaced when a save puts what the server stored in the draft's place. */
   after: unknown;
 }
+/** A text the answer gave another name: "Bookkeeper" is now "Buchhalter". */
+export interface Renamed {
+  from: string;
+  to: string;
+}
 export interface Turn {
   id: string;
   you: string;
@@ -17,6 +22,8 @@ export interface Turn {
   check: string[];
   /** What the change took away, in words. */
   removed: string[];
+  /** What the change gave another name (the server tells; an older server or a kept conversation has none). */
+  renamed: Renamed[];
   /** The answer changed the draft. */
   changed: boolean;
   /** Taken back: by undo, or because the draft was thrown away. */

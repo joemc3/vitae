@@ -32,6 +32,7 @@ MAX_TURNS = 10
 MAX_NOTE = 500
 MAX_FAULTS = 5
 MAX_CHECKS = 8
+MAX_RENAMED = 12
 MAX_CHECK_LENGTH = 80
 
 MSG_UNREADABLE = "The AI's answer could not be read. Nothing was changed. Try again, or say it in another way."
@@ -66,6 +67,7 @@ Rules:
 - Change only what is asked; everything else stays word for word.
 - Return only the sections that change, each complete, with the entries that do not change copied exactly. For basics, return only the fields that change; a field set to null is removed. An empty list, or null for the summary, removes a section.
 - Use only facts from <draft>, <source> and what the owner says in the conversation. When something asked for is in none of them, do not write it: say so in the note and ask for what you need ("Your profile says nothing about Kubernetes. Tell me what you did with it and I will add it."). What the owner tells you may be used as it is said, not enlarged.
+- A new entry needs what names it (a position its company or title, a degree its institution or degree, and so on). Never make a name up: when the owner has not said it, leave the entry out and ask for it in the note.
 - One entry per position; company names as given. An open end_date (a job the owner still has) is left out or null, as in the draft. Dates are written the way the draft writes them.
 - Fewer pages: shorten and leave out the least important for this purpose, starting with the oldest. The page count of the changed text is only seen after Save, so do not promise one.
 - The resume's language stays as it is unless the owner asks for another.
@@ -139,6 +141,7 @@ class Change:
     sections: dict  # each changed section whole; None for one that is empty now
     note: str
     check: list[str]
+    renamed: list[dict] = field(default_factory=list)  # [{"from", "to"}]: a title or name only reworded
 
 
 # --- reading what the page sends -----------------------------------------------------------
@@ -378,6 +381,13 @@ def _prepare(description: Description, name: str, change: object, draft_section:
         elif len(faults) == before and read is not None and not _named(name, read):
             if unnamed_left:
                 unnamed_left -= 1
+            elif i > len(draft_section or []):
+                # A new entry: the model must not be pushed into making a name up.
+                they = "them" if _NAMING[name][1].endswith(" are") else "it"
+                faults.append(
+                    f"{place}: {_NAMING[name][1]} missing; if the person did not say {they}, "
+                    "leave this entry out and ask for them in the note".replace("them", they)
+                )
             else:
                 faults.append(f"{place}: {_NAMING[name][1]} missing; return each entry complete")
         entries.append(kept)
@@ -456,7 +466,59 @@ def _alnum(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
-def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[str]:
+_STOP_WORDS = frozenset({"in", "of", "and", "the", "a"})
+
+
+def _words_of(plain: str) -> set[str]:
+    return {w for w in plain.split() if w not in _STOP_WORDS}
+
+
+def _degree_words(sections: list[dict]) -> list[set[str]]:
+    """For each known education entry the words of its degree and field together."""
+    return [
+        _words_of(_plain(f"{e.get('degree') or ''} {e.get('field') or ''}"))
+        for content in sections
+        for e in content.get("education") or []
+        if isinstance(e, dict)
+    ]
+
+
+def _start_of(entry: dict) -> object:
+    return employers.parse_date(entry.get("start_date")) or employers.normalise_text(entry.get("start_date"))
+
+
+def _reworded_from(entry: dict, index: int, new_list: list, old_entries: list, before: dict | None, served: set) -> dict | None:
+    """The old entry (the draft's, then those before the last change) that this one only
+    rewords: the same place and the same start date on both sides, or the same place at the
+    same index in a list of the same length. Each old entry serves once; never beyond the draft's."""
+    if index >= len(old_entries):
+        return None
+    at = _plain(entry.get("company") or "")
+    pools = [("draft", old_entries), ("before", [e for e in (before or {}).get("experience") or [] if isinstance(e, dict)])]
+    for kind, pool in pools:
+        for i, old_entry in enumerate(pool):
+            if (kind, i) in served or not _alike(at, {_plain(old_entry.get("company") or "")} - {""}):
+                continue
+            same_start = bool(_start_of(entry)) and _start_of(entry) == _start_of(old_entry)
+            same_place_there = kind == "draft" and len(new_list) == len(pool) and i == index
+            if same_start or same_place_there:
+                served.add((kind, i))
+                return old_entry
+    return None
+
+
+def _shares_a_field(new: dict, old: dict, name_field: str) -> bool:
+    """Another filled text field that is the same on both."""
+    for key, value in new.items():
+        if key == name_field or not isinstance(value, str) or not value.strip():
+            continue
+        other = old.get(key)
+        if isinstance(other, str) and _plain(other) == _plain(value) and _plain(value):
+            return True
+    return False
+
+
+def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> tuple[list[str], list[dict]]:
     """What the answer added that is in no known text: for the owner to look at, never a fault.
 
     Known: the draft, the sections before the last change, the source, and every word the owner
@@ -479,6 +541,7 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
     def said(name: str) -> bool:
         return bool(name) and f" {name} " in owner
 
+    renamed: list[dict] = []
     for section in ("experience", "education"):
         if not changed.get(section):
             continue
@@ -486,7 +549,10 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
         title_field = "title" if section == "experience" else "degree"
         places = _names(others, section, place_field)
         titles = _titles(others, section)
-        for entry in changed[section]:
+        degrees = _degree_words(others) if section == "education" else []
+        old_entries = [e for e in old.get(section) or [] if isinstance(e, dict)]
+        served: set[int] = set()
+        for index, entry in enumerate(changed[section]):
             at, of = _plain(entry.get(place_field) or ""), _plain(entry.get(title_field) or "")
             if not at and not of:
                 continue
@@ -494,18 +560,35 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
             # owner wrote: they may have said it, but no position of theirs has it.
             posting_hit = bool(at) and at == posting_company and not _alike(at, places)
             place_known = not at or (not posting_hit and (_alike(at, places) or said(at)))
-            title_known = not of or _alike(of, titles) or said(of)
-            if not (place_known and title_known):
-                add(f"{_LABELS[section]}: " + ", ".join(t for t in (entry.get(title_field), entry.get(place_field)) if t))
+            if section == "education":
+                words = _words_of(of)
+                title_known = not words or said(of) or any(words <= known_words for known_words in degrees)
+            else:
+                title_known = not of or _alike(of, titles) or said(of)
+            if place_known and title_known:
+                continue
+            if section == "experience" and place_known and at and not posting_hit:
+                old_one = _reworded_from(entry, index, changed[section], old_entries, case.before, served)
+                if old_one is not None and _plain(old_one.get("title") or ""):
+                    renamed.append({"from": old_one.get("title") or "", "to": entry.get("title") or ""})
+                    continue
+            add(f"{_LABELS[section]}: " + ", ".join(t for t in (entry.get(title_field), entry.get(place_field)) if t))
     for section in ("certifications", "projects", "publications", "awards"):
         if not changed.get(section):
             continue
         field_name = _NAME_FIELD[section]
         known = _names(others, section, field_name)
+        new_names = {_plain(e.get(field_name) or "") for e in changed[section]}
+        gone = [e for e in old.get(section) or [] if isinstance(e, dict) and _plain(e.get(field_name) or "") not in new_names | {""}]
         for entry in changed[section]:
             name = _plain(entry.get(field_name) or "")
             if name and not _alike(name, known) and not said(name):
-                add(f"{_LABELS[section]}: {entry.get(field_name)}")
+                twin = next((g for g in gone if _shares_a_field(entry, g, field_name)), None)
+                if twin is not None:
+                    gone.remove(twin)
+                    renamed.append({"from": twin.get(field_name) or "", "to": entry.get(field_name) or ""})
+                else:
+                    add(f"{_LABELS[section]}: {entry.get(field_name)}")
     if changed.get("skills"):
         count = lambda content: sum(len(e.get("items") or []) for e in content.get("skills") or [])  # noqa: E731
         grown = count(new) > count(old)
@@ -540,7 +623,12 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
         value = basics_new.get(key)
         if isinstance(value, str) and value != basics_old.get(key) and _alnum(value) not in compact:
             add(f"{key.capitalize()}: {value}")
-    return found[:MAX_CHECKS]
+    shown: list[dict] = []
+    for pair in renamed:
+        one = {"from": " ".join(pair["from"].split())[:MAX_CHECK_LENGTH], "to": " ".join(pair["to"].split())[:MAX_CHECK_LENGTH]}
+        if one not in shown:
+            shown.append(one)
+    return found[:MAX_CHECKS], shown[:MAX_RENAMED]
 
 
 def check_answer(text: str, case: Case, description: Description = RESUME) -> Change:
@@ -607,7 +695,8 @@ def check_answer(text: str, case: Case, description: Description = RESUME) -> Ch
 
     if not note:
         note = f"Changed: {', '.join(sections)}." if sections else "Nothing was changed."
-    return Change(sections=sections, note=note, check=_what_nobody_said(case, old, tidy, sections))
+    check, renamed = _what_nobody_said(case, old, tidy, sections)
+    return Change(sections=sections, note=note, check=check, renamed=renamed)
 
 
 def _groups_back(entries: list, draft: object, before: object) -> list:

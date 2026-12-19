@@ -152,7 +152,7 @@ async def test_the_stream_ends_with_one_change_and_stores_nothing(client, folder
     assert [name for name, _ in found] == ["status", "status", "change"]
     change = found[-1][1]
     assert change["note"] == "Shortened the bullets at Lantern Yard."
-    assert change["check"] == []
+    assert change["check"] == [] and change["renamed"] == []
     assert change["sections"] == {
         "experience": [
             {"company": "Lantern Yard", "title": "Lead Planner", "start_date": "2019", "bullets": ["Planned the year."], "employer_group": "ly"}
@@ -337,7 +337,7 @@ async def test_a_wrong_answer_is_asked_again_once_and_then_ends_in_a_sentence(cl
     bad = reply({"experience": [{"company": "Lantern Yard", "mood": "calm", "bullets": ["a"]}]})
     api.answer(bad, reply({"summary": "Plans."}))
     found = events((await ask(client, person, resume_id)).text)
-    assert found[-1] == ("change", {"sections": {"summary": "Plans."}, "note": "Done.", "check": []})
+    assert found[-1] == ("change", {"sections": {"summary": "Plans."}, "note": "Done.", "check": [], "renamed": []})
     assert len(api.requests) == 2 and "experience 1, mood" in json.dumps(api.requests[1])
     api.answer(bad, bad)
     found = events((await ask(client, person, resume_id)).text)

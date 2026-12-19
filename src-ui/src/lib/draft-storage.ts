@@ -126,10 +126,12 @@ const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((t)
 function parseTurn(v: unknown): Turn | null {
   if (!isObject(v)) return null;
   const { id, you, answer, check, removed, changed, undone, saved } = v;
+  const renamed = v.renamed === undefined ? [] : v.renamed;
   if (typeof id !== 'string' || typeof you !== 'string' || typeof answer !== 'string') return null;
   if (!isStrings(check) || !isStrings(removed)) return null;
+  if (!Array.isArray(renamed) || !renamed.every((r) => isObject(r) && typeof r.from === 'string' && typeof r.to === 'string')) return null;
   if (typeof changed !== 'boolean' || typeof undone !== 'boolean' || typeof saved !== 'boolean') return null;
-  return { id, you, answer, check, removed, changed, undone, saved };
+  return { id, you, answer, check, removed, renamed: renamed.map((r) => ({ from: r.from as string, to: r.to as string })), changed, undone, saved };
 }
 
 function parseChat(raw: string | null): Chat | null {

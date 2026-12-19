@@ -4,6 +4,7 @@ import { useResume, useResumeContent } from '@/hooks/use-resumes';
 import { useResumeEditor } from '@/hooks/use-resume-editor';
 import { useChatModels, useResumeChat } from '@/hooks/use-resume-chat';
 import { useChats } from '@/contexts/chats-context';
+import { afterReplaced } from '@/lib/chat';
 import { ChatPanel } from '@/components/page-editor/chat-panel';
 import { useDrafts } from '@/contexts/drafts-context';
 import { draftKey } from '@/lib/draft-storage';
@@ -338,7 +339,17 @@ function ResumeView({ id }: { id: string }) {
       </div>
 
       {r.status === 'ready' && c && (
-        <ResumeVersions id={r.id} stored={c} unsaved={editor.unsaved} saving={editor.saving || editor.asking} />
+        <ResumeVersions
+          id={r.id}
+          stored={c}
+          unsaved={editor.unsaved}
+          saving={editor.saving || editor.asking}
+          onPutBack={() => {
+            // A draft or not, what was said about the old text no longer holds.
+            chats.forgetSteps(key);
+            chats.update(key, afterReplaced);
+          }}
+        />
       )}
     </div>
   );

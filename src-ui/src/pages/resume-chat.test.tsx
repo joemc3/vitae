@@ -23,7 +23,11 @@ vi.mock('@/services/api', () => ({
   downloadResume: vi.fn(),
   deleteResume: vi.fn(),
   refineResume: vi.fn(),
+  getResumeVersions: vi.fn(),
+  getResumeVersion: vi.fn(),
+  putBackResumeVersion: vi.fn(),
   isLeaving: vi.fn(() => false),
+  isStoringStopped: vi.fn(() => false),
 }));
 vi.mock('@/hooks/use-job-postings', () => ({ useJobPostings: () => ({ data: [] }) }));
 const settings = vi.hoisted(() => ({ statuses: [] as { provider: string; is_set: boolean; selected_model: string | null }[] }));
@@ -146,7 +150,7 @@ const key = (el: Element, k: string, init: KeyboardEventInit = {}) => act(() => 
 beforeEach(() => {
   pressGuard.ms = 0;
   vi.resetAllMocks();
-  vi.mocked(api.isLeaving).mockReturnValue(false);
+  vi.mocked(api.isStoringStopped).mockReturnValue(false);
   settings.statuses = [{ provider: 'anthropic', is_set: true, selected_model: 'claude-sonnet-5-5' }];
   manual = false;
   questions = [];
@@ -877,7 +881,7 @@ describe('Second corrections', () => {
     open();
     await frameDoc();
     ask('Shorten');
-    vi.mocked(api.isLeaving).mockReturnValue(true);
+    vi.mocked(api.isStoringStopped).mockReturnValue(true);
     sessionStorage.clear();
     await change({ summary: 'Short.' }, 'Shortened.');
     expect(drafts.get('resume:r1')).toBeUndefined();
@@ -1033,3 +1037,88 @@ function typeInPageText(doc: Document, path: string, text: string) {
   });
 }
 
+
+describe('Fourth corrections', () => {
+  it('a refused save (a 401) stores that the answer was not lost, so signing in again does not doubt it', async () => {
+    open();
+    const doc = await frameDoc();
+    act(() => edit(doc, 'summary').focus());
+    typeInPageText(doc, 'summary', 'Typed');
+    saveContent.mockImplementationOnce(async () => {
+      // The page is leaving because the token was refused: it is not a Log out.
+      vi.mocked(api.isLeaving).mockReturnValue(true);
+      throw { response: { status: 401, data: { detail: 'x' } } };
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await settle();
+    cleanup();
+    vi.mocked(api.isLeaving).mockReturnValue(false);
+    open();
+    await frameDoc();
+    expect(draftNow()?.summary).toBe('Typed');
+    expect(drafts.get('resume:r1')?.unanswered ?? null).toBeNull();
+    expect(document.body.textContent).not.toMatch(/not known whether/);
+  });
+
+  it('the box does not take the focus from somebody who left the panel on purpose', async () => {
+    open();
+    await frameDoc();
+    ask('Shorten');
+    await change({ summary: 'Short.' }, 'Shortened.');
+    const show = screen.getByRole('button', { name: 'Show it' });
+    act(() => show.focus());
+    act(() => show.blur());
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo' }).find((b) => !screen.getByTestId('chat-panel').contains(b))!);
+    await settle();
+    expect(screen.getByTestId('chat-panel').contains(document.activeElement)).toBe(false);
+  });
+
+  for (const reload of [false, true]) {
+    it(`an earlier version put back makes the changes not there, with no old sections (reload ${reload})`, async () => {
+      vi.mocked(api.getResumeVersions).mockResolvedValue([{ id: 'v1', reason: 'chat', created_at: '2026-12-01T12:00:00Z' }]);
+      vi.mocked(api.getResumeVersion).mockResolvedValue({ id: 'v1', reason: 'chat', created_at: '2026-12-01T12:00:00Z', content: base().content } as never);
+      vi.mocked(api.putBackResumeVersion).mockImplementation(async () => {
+        server = { ...server, content: base().content, revision: server.revision + 1 };
+        return clone(server);
+      });
+      open();
+      await frameDoc();
+      ask('Shorten');
+      await change({ summary: 'Short.' }, 'Shortened.');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await settle();
+      if (reload) {
+        cleanup();
+        open();
+        await frameDoc();
+      }
+      await act(async () => void fireEvent.click(screen.getAllByRole('button', { name: /^Look at the version of/ })[0]));
+      await settle();
+      await act(async () => void fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Put back' })));
+      await settle();
+      expect(chats.chat('resume:r1').turns[0].undone).toBe(true);
+      expect(chats.chat('resume:r1').before).toBeNull();
+      ask('Again');
+      expect(lastCall()[1].before).toBeNull();
+      expect(lastCall()[1].turns[0].undone).toBe(true);
+    });
+  }
+
+  it('says what was renamed, plainly, and keeps it over a reload; an older server says nothing', async () => {
+    open();
+    await frameDoc();
+    ask('Translate');
+    emit('change', { sections: { summary: 'Hallo' }, note: 'Done.', check: [], renamed: [{ from: 'Bookkeeper', to: 'Buchhalter' }, { from: 'Clerk', to: 'Sachbearbeiter' }, { from: 1 }] });
+    await settle();
+    const text = () => screen.getByTestId('chat-panel').textContent ?? '';
+    expect(text()).toContain('Renamed: Bookkeeper is now Buchhalter; Clerk is now Sachbearbeiter');
+    cleanup();
+    open();
+    await frameDoc();
+    expect(text()).toContain('Renamed: Bookkeeper is now Buchhalter; Clerk is now Sachbearbeiter');
+    ask('Again');
+    await change({ summary: 'Hallo!' }, 'Done.');
+    expect(text().match(/Renamed:/g)).toHaveLength(1);
+  });
+});

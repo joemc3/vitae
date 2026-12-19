@@ -537,7 +537,9 @@ export function placeAfterAnswer(shape: Shape, shown: unknown, now: unknown, pat
   const ka = JSON.stringify(key(a[i]));
   const named = key(a[i]).some(Boolean) && ka === JSON.stringify(key(b[i]));
   const alone = (list: unknown[]) => list.every((e, k) => k === i || JSON.stringify(key(e)) !== ka);
-  const sameEntry = (named && alone(a) && alone(b)) || a.every((e, k) => k === i || known(e) === known(b[k]));
+  const kept = key(a[i]).some((t, n) => t !== '' && t === key(b[i])[n]);
+  const onlyOne = a.every((e, k) => k === i || known(e) === known(b[k]));
+  const sameEntry = (named && alone(a) && alone(b)) || (onlyOne && kept);
   if (!sameEntry) return null;
   if (parts.length === 3) return field.kind === 'text' && getText(now, path) !== undefined ? path : null;
   if (parts.length !== 4 || field.kind !== 'lines' || !isIndex(parts[3])) return null;
@@ -549,8 +551,8 @@ export function placeAfterAnswer(shape: Shape, shown: unknown, now: unknown, pat
   const lb = lines(b[i]);
   const j = Number(parts[3]);
   if (la.length !== lb.length || j >= la.length) return null;
-  if (la[j] === lb[j] || (!la.includes(lb[j]) && !lb.includes(la[j]))) return path;
-  return null;
+  if (la[j] === lb[j]) return path;
+  return la.every((t, k) => k === j || t === lb[k]) ? path : null;
 }
 
 

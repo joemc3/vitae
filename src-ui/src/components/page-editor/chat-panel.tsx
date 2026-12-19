@@ -103,6 +103,10 @@ export function ChatPanel(p: ChatPanelProps) {
     <section
       ref={p.rootRef}
       aria-labelledby="chat-title"
+      onBlurCapture={(e) => {
+        // Left on purpose (still in the page): the box must not take the focus back later.
+        if (lastFocus.current === e.target && (e.target as Element).isConnected) lastFocus.current = null;
+      }}
       onFocusCapture={(e) => {
         lastFocus.current = e.target as Element;
         p.onFocusIn?.();
@@ -146,6 +150,7 @@ export function ChatPanel(p: ChatPanelProps) {
                 {!t.changed && <p className="px-3 text-xs text-muted-foreground">Nothing was changed in the page.</p>}
                 {t.undone && <p className="text-xs font-medium text-muted-foreground">Undone</p>}
                 {t.removed.length > 0 && <p className="break-words text-sm">Removed: {t.removed.join('; ')}</p>}
+                {t.renamed.length > 0 && <p className="break-words text-sm">Renamed: {t.renamed.map((r) => `${r.from} is now ${r.to}`).join('; ')}</p>}
                 {t.check.length > 0 && (
                   <p className="break-words text-sm font-medium text-amber-700 dark:text-amber-400">
                     Check this, it is neither in {p.checkWords} nor in what you wrote: {t.check.join('; ')}

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { emptyChat, type Chat, type Step } from '@/lib/chat';
 import { loadChats, storeChats, type Chats } from '@/lib/draft-storage';
-import { isLeaving } from '@/services/api';
+import { isStoringStopped } from '@/services/api';
 
 interface ChatsValue {
   /** The conversation of a draft key (`resume:<id>`) as of the last render. */
@@ -36,7 +36,7 @@ export function ChatsProvider({ personId, children }: { personId: string; childr
       ref.current = next;
       setChats(next);
       // Not once the page is leaving (Log out): an answer that comes late must not write it back.
-      if (!isLeaving()) storeChats(personId, next);
+      if (!isStoringStopped()) storeChats(personId, next);
     },
     [personId]
   );
