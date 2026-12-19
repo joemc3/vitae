@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import * as api from '@/services/api';
 import { useDrafts } from '@/contexts/drafts-context';
 import { useDraftView } from '@/hooks/use-draft-view';
 import {
-  addEntry, addField, addLine, endStep, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText,
-  pathOfLoc, redo, remove, sameContent, sameStructure, setText, settle, splitLine, startDraft, undo,
+  addEntry, addField, addLine, endStep, followText, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText, placeOf,
+  onlyOneText, pathOfLoc, redo, remove, sameContent, sameStructure, setText, settle, splitLine, startDraft, undo,
   type Base, type DraftState, type Focus, type OpResult,
 } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
@@ -29,6 +30,13 @@ export interface Problem {
   path: string;
   text: string;
 }
+
+/** Milliseconds; a test may shorten it. */
+export const timing = { retryMs: 3000 };
+
+// What a key or a press does is in the page before the next key can arrive: events of the frame's own
+// document are not React's, so React would draw it later, and a fast key would meet the old page.
+const atOnce = <T,>(fn: () => T): T => flushSync(fn);
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
@@ -74,17 +82,22 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const [inStrip, setInStrip] = useState(false);
   /** The page frame fills it: where the caret is in the text that has it. */
   const getCaret = useRef<(() => number | null) | null>(null);
+  /** The html of the view that came while holding; holding ends when the frame has put it in the page. */
+  const awaiting = useRef<string | null>(null);
+  /** Per operation: the cursor before it (kept with the content it began from) and the target after it. */
+  const cursorBefore = useRef(new WeakMap<object, Focus | null>()).current;
+  const cursorAfter = useRef(new WeakMap<object, Focus | null>()).current;
 
   const current = useCallback(() => drafts.get(key)?.now ?? serverRef.current?.content, [drafts, key]);
   // The page shown is not the draft's (the indexes of its texts would not fit): nothing is typed into it.
-  const viewRef = useRef<{ content: unknown } | null>(null);
+  const viewRef = useRef<{ content: unknown; html?: string } | null>(null);
   const lockedNow = () => {
     const v = viewRef.current;
     const s = drafts.get(key);
     if (!v) return false;
     return s ? !sameStructure(shape, v.content, s.now) : !!serverRef.current && !same(v.content, serverRef.current.content);
   };
-  const { view, error: viewError, ask, lastAsked, cursor, enter, leave } = useDraftView(
+  const { view, error: viewError, ask, lastAsked, cursor, enter, leave, owe } = useDraftView(
     (c) => api.viewResume(id, c as ResumeContent),
     current,
     draft?.now ?? server?.content,
@@ -92,18 +105,10 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     {
       active: () => holdRef.current,
       fits: (asked, now) => sameStructure(shape, asked, now),
-      taken: () => {
-        holdRef.current = false;
-        setHolding(false);
-        const t = target.current;
-        target.current = null;
-        if (!t) {
-          // The text the cursor was in is gone (a section was removed).
-          setAt(null);
-          return;
-        }
-        if (opLeft.current === t.path) opLeft.current = null;
-        setFocusPath((f) => ({ path: t.path, at: t.at, n: (f?.n ?? 0) + 1 }));
+      // The view is in the hook's hands; holding ends when the frame says it is in the page.
+      taken: (html) => {
+        if (viewRef.current?.html === html) endHold();
+        else awaiting.current = html;
       },
     }
   );
@@ -156,7 +161,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   const onText = useCallback(
     (paths: string[], text: string) => {
-      edit((s) => setText(s, paths, text, { time: Date.now() }));
+      atOnce(() => edit((s) => setText(s, paths, text, { time: Date.now() })));
     },
     [edit]
   );
@@ -207,8 +212,35 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     [drafts, key, shape, ask, leave, cursor]
   );
 
+  const endHold = () => {
+    awaiting.current = null;
+    holdRef.current = false;
+    setHolding(false);
+    opLeft.current = null;
+    const t = target.current;
+    target.current = null;
+    if (!t) {
+      // The text the cursor was in is gone (a section was removed).
+      setAt(null);
+      return;
+    }
+    setFocusPath((f) => ({ path: t.path, at: t.at, n: (f?.n ?? 0) + 1 }));
+  };
+
+  /** The frame says the page `html` is in the document: only then the cursor goes to its place. */
+  const onDrawn = (html: string) => {
+    if (awaiting.current === null || awaiting.current !== html) return;
+    // What was typed since the page was asked for is not in it: it is asked for again at the next leave.
+    if (viewRef.current && !same(viewRef.current.content, current())) owe();
+    endHold();
+  };
+
   const beginHold = (focus: Focus | null) => {
-    target.current = focus;
+    // A view that came for the step before this one ends nothing: the page is still not the draft's.
+    awaiting.current = null;
+    // A heading over several positions is typed into all of them, at their new places.
+    const now = drafts.get(key)?.now;
+    target.current = focus && now !== undefined && shape.sharedPaths ? { ...focus, paths: shape.sharedPaths(now, focus.path) } : focus;
     holdRef.current = true;
     setHolding(true);
     if (focus) {
@@ -218,25 +250,37 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   };
 
   const stepBy = useCallback(
-    (fn: (s: DraftState) => DraftState) => {
+    (fn: (s: DraftState) => DraftState, which: 'before' | 'after') => {
       const before = drafts.get(key)?.now;
       const s = drafts.edit(key, null, fn);
       if (!s) return;
-      // The indexes of the page shown no longer fit: wait for the new one, typing into the draft.
-      if (before !== undefined && !sameStructure(shape, before, s.now)) {
-        const from = target.current?.path ?? cursor.current?.path ?? lastPath.current;
-        const t = from ? nearestText(shape, s.now, from) : null;
+      // What was typed while holding is part of what the step undoes: nothing is left to settle.
+      heldTexts.current.clear();
+      if (before !== undefined && (!sameStructure(shape, before, s.now) || !onlyOneText(before, s.now))) {
+        // The indexes of the page shown no longer fit: wait for the new one, typing into the draft.
+        // An operation remembers the cursor before it and the target after it; else the same text, or the nearest.
+        const logged = (which === 'before' ? cursorBefore : cursorAfter).get(s.now as object);
+        let t: Focus | null = logged && getText(s.now, logged.path) !== undefined ? logged : null;
+        if (!t) {
+          const from = target.current?.path ?? cursor.current?.path ?? lastPath.current;
+          const p = from ? followText(shape, before, s.now, from) : null;
+          t = p ? { path: p, at: 'end' } : null;
+        }
         opLeft.current = cursor.current?.path ?? opLeft.current;
         cursor.current = null;
-        beginHold(t ? { path: t, at: 'end' } : null);
+        beginHold(t);
+      } else if (cursor.current) {
+        // The cursor's text as it now stands is what it came in with: the record is made anew.
+        const p = cursor.current.path;
+        setFocusPath((f) => ({ path: p, at: getCaret.current?.() ?? 'end', n: (f?.n ?? 0) + 1 }));
       }
       ask(s.now);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [drafts, key, ask, shape]
   );
-  const onUndo = useCallback(() => stepBy(undo), [stepBy]);
-  const onRedo = useCallback(() => stepBy(redo), [stepBy]);
+  const onUndo = useCallback(() => atOnce(() => stepBy(undo, 'before')), [stepBy]);
+  const onRedo = useCallback(() => atOnce(() => stepBy(redo, 'after')), [stepBy]);
 
   // --- adding, moving, removing, and typing while the new view is on its way ---------------------
 
@@ -258,11 +302,19 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     cursor.current = null;
   };
 
-  const operate = (fn: (s: DraftState) => OpResult): boolean => {
+  const operate = (fn: (s: DraftState) => OpResult): boolean => atOnce(() => operation(fn));
+
+  const operation = (fn: (s: DraftState) => OpResult): boolean => {
     if (holdRef.current) return false;
     leaveCursor();
+    // What was typed while holding is left too.
+    const held = target.current;
+    if (held && heldTexts.current.delete(held.path)) {
+      drafts.edit(key, null, (st) => settle(endStep(st), held.paths ?? [held.path]));
+    }
     let from: DraftState | undefined;
     let result: OpResult | undefined;
+    const cursorWas = cursorFor();
     const next = edit((s) => {
       from = s;
       result = fn(s);
@@ -275,6 +327,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       if (focus) setFocusPath((f) => ({ path: focus.path, at: focus.at, n: (f?.n ?? 0) + 1 }));
       return false;
     }
+    if (from && typeof from.now === 'object' && from.now) cursorBefore.set(from.now, cursorWas);
+    if (typeof next.now === 'object' && next.now) cursorAfter.set(next.now, focus);
     beginHold(focus);
     ask(next.now);
     return true;
@@ -306,6 +360,14 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       operate((s) => groupingOf(section)?.addToGroup(s, groups, entryPath) ?? { state: s, focus: null }),
   };
 
+  // Waiting and the view cannot be had: it is tried again by itself while that lasts.
+  useEffect(() => {
+    if (!holding || !viewError) return;
+    const timer = setTimeout(() => ask(), timing.retryMs);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holding, viewError]);
+
   const onSplit = (path: string, start: number, end: number) => void operate((s) => splitLine(s, path, start, end));
   const onRemoveLine = (path: string) => void operate((s) => remove(s, path));
   const onAdd = (section: string) => void operate((s) => addEntry(s, section));
@@ -326,25 +388,40 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   };
 
   // Typing, deleting and Enter while the page shown is not the draft's: into the draft, at the target.
-  const onHeld = (e: HeldEvent) => {
-    const t = target.current;
-    const st = drafts.get(key);
-    if (!t || !st) return;
-    const text = getText(st.now, t.path);
-    if (text === undefined) return;
-    const caret = t.at === 'end' ? text.length : Math.min(t.at, text.length);
+  const onHeld = (e: HeldEvent) => atOnce(() => held(e));
+
+  const held = (e: HeldEvent) => {
+    let t = target.current;
+    // There may be no draft (it was discarded meanwhile): then what is stored is where the text goes.
+    const nowC = current();
+    if (!t || nowC === undefined) return;
+    if (getText(nowC, t.path) === undefined) {
+      // The place is gone: the text goes to the nearest one, and is never dropped.
+      const near = nearestText(shape, nowC, t.path);
+      if (!near) return;
+      t = { path: near, at: 'end', paths: shape.sharedPaths?.(nowC, near) };
+      target.current = t;
+    }
+    const text = getText(nowC, t.path) as string;
+    const tt = t;
+    const caret = tt.at === 'end' ? text.length : Math.min(tt.at, text.length);
     const put = (next: string, to: number) => {
-      edit((s) => setText(s, [t.path], next, { time: Date.now() }));
-      heldTexts.current.add(t.path);
-      target.current = { path: t.path, at: to };
+      edit((s) => setText(s, tt.paths ?? [tt.path], next, { time: Date.now() }));
+      heldTexts.current.add(tt.path);
+      target.current = { path: tt.path, at: to, paths: tt.paths };
     };
-    if (e.kind === 'insert') {
+    if (e.kind === 'caret') {
+      let to = e.to === 'start' ? 0 : e.to === 'end' ? text.length : e.to === 'left' ? Math.max(0, caret - 1) : Math.min(text.length, caret + 1);
+      // Never between the two halves of one character.
+      if (to > 0 && to < text.length && /[\udc00-\udfff]/.test(text[to]) && /[\ud800-\udbff]/.test(text[to - 1])) to += e.to === 'left' ? -1 : 1;
+      target.current = { ...tt, at: to };
+    } else if (e.kind === 'insert') {
       put(text.slice(0, caret) + e.text + text.slice(caret), caret + e.text.length);
     } else if (e.kind === 'back') {
       if (caret === 0) {
-        if (text === '' && !e.repeat && isLinePath(shape, t.path)) {
+        if (text === '' && !e.repeat && isLinePath(shape, tt.path)) {
           // The line is removed: the draft changes structure again, and the view is asked for again.
-          operateHeld((s) => remove(s, t.path));
+          operateHeld((s) => remove(s, tt.path));
         }
         return;
       }
@@ -366,9 +443,35 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       }
       put(text.slice(0, caret) + text.slice(to), caret);
     } else {
-      operateHeld((s) => splitLine(s, t.path, caret, caret));
+      operateHeld((s) => splitLine(s, tt.path, caret, caret));
     }
   };
+
+  /**
+   * A press on a text of the page shown while the new one is awaited: the cursor is meant to be there,
+   * so what is typed goes there from now on. Where that text is in the draft has to be certain.
+   */
+  const onHeldPress = (path: string, at: number | 'end'): boolean =>
+    atOnce(() => {
+      const now = current();
+      const shown = viewRef.current?.content;
+      if (!holdRef.current || now === undefined || shown === undefined) return false;
+      const place = placeOf(shape, shown, now, path);
+      if (!place) return false;
+      const t = target.current;
+      if (t?.path !== place) {
+        drafts.edit(key, null, endStep);
+        if (t && heldTexts.current.delete(t.path)) {
+          const settled = drafts.edit(key, null, (st) => settle(st, t.paths ?? [t.path]));
+          if (settled && shape.redraw(t.path.split('.'))) ask(settled.now);
+        }
+      }
+      const after = drafts.get(key)?.now ?? now;
+      target.current = { path: place, at, paths: shape.sharedPaths?.(after, place) };
+      lastPath.current = place;
+      setAt(place);
+      return true;
+    });
 
   const returnToText = () => {
     const p = lastPath.current;
@@ -479,7 +582,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
             const typedSince = drafts.get(key)?.now !== sent;
             // The cursor is in a text and the stored content has another structure (blank lines went):
             // the page stays as it is under the cursor, and the stored content is taken when it leaves.
-            const holdBack = !typedSince && !!cursor.current && !sameStructure(shape, data.content, sent);
+            // Also while holding: the line the cursor goes to may not be in what is stored (blank lines go).
+            const holdBack = !typedSince && (!!cursor.current || holdRef.current) && !sameStructure(shape, data.content, sent);
             takeLater.current = holdBack ? data : null;
             drafts.edit(key, null, (st) => ({
               ...st, base: baseOf(data), now: st.now === sent && !holdBack ? data.content : st.now, unanswered: null, conflict: false,
@@ -574,7 +678,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     where,
     groups,
     ops,
-    onSplit, onRemoveLine, onMove, onAdd, onHeld,
+    onSplit, onRemoveLine, onMove, onAdd, onHeld, onHeldPress, onDrawn,
     getCaret,
     setInStrip,
     returnToText,

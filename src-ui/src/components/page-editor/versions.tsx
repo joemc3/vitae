@@ -244,7 +244,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
 
       <Dialog open={!!open} onOpenChange={(o) => !o && close()}>
         <DialogContent
-          className="max-h-[90vh] w-[calc(100vw-1rem)] max-w-3xl overflow-y-auto p-4 sm:p-6"
+          className="flex max-h-[90dvh] w-[calc(100vw-1rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
           onCloseAutoFocus={(e) => {
             if (!focusConfirmation.current) return;
             focusConfirmation.current = false;
@@ -252,13 +252,15 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             confirmation.current?.focus();
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
             <DialogTitle>An earlier version</DialogTitle>
             <DialogDescription>
               {open ? `This ${word} as it was before the change of ${whenText(open.created_at)}.` : ''}
             </DialogDescription>
           </DialogHeader>
 
+          {/* The page above scrolls; the foot with the buttons stays in view. */}
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2 sm:px-6">
           {look.isLoading && <p className="text-sm text-muted-foreground">Loading this version...</p>}
           {look.isError && (
             <Alert variant="destructive">
@@ -290,7 +292,9 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             </p>
           )}
 
-          <DialogFooter>
+          </div>
+
+          <DialogFooter className="gap-2 border-t p-4 sm:gap-2 sm:space-x-0 sm:p-6">
             <Button variant="outline" onClick={close} disabled={putting}>
               Close
             </Button>

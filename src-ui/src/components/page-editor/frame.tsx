@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getText, isLinePath, labelOf, type Shape } from './draft';
 
 // The server puts this meta first in every document's head. It is what keeps a script in a
@@ -20,7 +21,18 @@ export type HeldEvent =
   | { kind: 'insert'; text: string }
   | { kind: 'back'; word: boolean; repeat: boolean }
   | { kind: 'forward'; word: boolean }
-  | { kind: 'enter' };
+  | { kind: 'enter' }
+  | { kind: 'caret'; to: 'start' | 'end' | 'left' | 'right' };
+
+/** Keys that move the cursor inside a text, as the held typing knows them. Up and down do nothing meanwhile. */
+function caretKey(e: KeyboardEvent, key: string): 'start' | 'end' | 'left' | 'right' | 'none' | null {
+  if (key === 'home') return 'start';
+  if (key === 'end') return 'end';
+  if (key === 'arrowup' || key === 'arrowdown') return 'none';
+  if (key === 'arrowleft') return e.metaKey ? 'start' : 'left';
+  if (key === 'arrowright') return e.metaKey ? 'end' : 'right';
+  return null;
+}
 
 export interface PageFrameProps {
   html: string;
@@ -53,9 +65,13 @@ export interface PageFrameProps {
   onToolbar?: () => void;
   /** A place with nothing in it was asked to be filled (`data-add`). */
   onAdd?: (section: string) => void;
+  /** The page `html` is really in the document now (also when it was already). */
+  onDrawn?: (html: string) => void;
   /** The page shown is not the draft's yet: what is typed goes to `onHeld`, nothing into the page. */
   holding?: boolean;
   onHeld?: (e: HeldEvent) => void;
+  /** A press on another text while holding; false when it is not certain where that text is now. */
+  onHeldPress?: (path: string, at: number | 'end') => boolean;
   /** The item a button of the strip is about: its `data-item` or its line. */
   highlight?: { path: string; danger?: boolean } | null;
 }
@@ -74,7 +90,7 @@ const EDITOR_CSS = `
 [data-add] { margin: 6px 0; }
 [data-add-button] { font: 12px/1.4 system-ui, sans-serif; color: #6b7280; background: transparent; border: 1px dashed transparent; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
 [data-add-button]:hover, [data-add-button]:focus { outline: none; border-color: #9ca3af; color: #374151; }
-[data-add-button]:disabled { cursor: default; opacity: 0.5; border-color: transparent; }
+[data-add-button][aria-disabled="true"] { cursor: default; opacity: 0.5; border-color: transparent; }
 `;
 
 // Line breaks and no-break spaces are ordinary spaces in a text.
@@ -198,7 +214,8 @@ function mark(doc: Document, editing: boolean, shape: Shape | undefined, plainte
     }
     const label = `+ Add ${word}`;
     if (button.textContent !== label) button.textContent = label;
-    button.disabled = adding === 'disabled';
+    // Not `disabled`: a disabled button drops the focus, and the keys typed meanwhile would be lost.
+    button.setAttribute('aria-disabled', adding === 'disabled' ? 'true' : 'false');
   }
 }
 
@@ -320,6 +337,12 @@ export function PageFrame(props: PageFrameProps) {
   };
   const plaintext = useRef(true);
   const handledEnter = useRef(false);
+  /** A composition that began while holding: its text is the target's, whatever has happened since. */
+  const composeHeld = useRef(false);
+  /** What had the focus when holding began: the focus goes back to it. */
+  const heldFocus = useRef<Element | null>(null);
+  /** Makes the record of the text the cursor is in anew from the present draft, and tells the hook. */
+  const begin = useRef<(el: HTMLElement) => void>(() => {});
 
   // A new document, or new texts: marks, then texts.
   const apply = useCallback((newHtml: string) => {
@@ -369,6 +392,7 @@ export function PageFrame(props: PageFrameProps) {
     lastContent.current = dr?.content;
     measure.current();
     for (const [el, top] of scrolls) if (el.scrollTop !== top) el.scrollTop = top;
+    latest.current.onDrawn?.(newHtml);
   }, []);
 
   const attach = useCallback(() => {
@@ -406,9 +430,27 @@ export function PageFrame(props: PageFrameProps) {
     };
     on('click', stop);
     on('auxclick', stop);
+    // A press on the button does not take the cursor out of a text; nothing is pressed while waiting.
+    on<MouseEvent>('mousedown', (e) => {
+      if (latest.current.holding && editing()) {
+        // The cursor goes to the text that is pressed, and so does what is typed next.
+        const el = editOf(e.target);
+        if (el && latest.current.onHeldPress?.(pathOf(el), 'end')) heldFocus.current = el;
+        else e.preventDefault();
+        return;
+      }
+      if ((e.target as Element | null)?.closest?.('button[data-add-button]') && editOf(d.activeElement)) e.preventDefault();
+    });
     on<MouseEvent>('click', (e) => {
+      const pressed = latest.current.holding ? editOf(e.target) : null;
+      if (pressed && pressed === heldFocus.current) {
+        // Where in the text is known only now.
+        const caret = caretOf(d, pressed);
+        if (caret) latest.current.onHeldPress?.(pathOf(pressed), caret.start);
+        return;
+      }
       const button = (e.target as Element | null)?.closest?.('button[data-add-button]') as HTMLButtonElement | null;
-      if (!button || button.disabled || !editing()) return;
+      if (!button || button.getAttribute('aria-disabled') === 'true' || !editing()) return;
       const section = button.parentElement?.getAttribute('data-add');
       if (section) latest.current.onAdd?.(section);
     });
@@ -416,7 +458,18 @@ export function PageFrame(props: PageFrameProps) {
     on<FocusEvent>('focusin', (e) => {
       const el = editOf(e.target);
       const dr = latest.current.draft;
-      if (!el || !dr || restoring.current || !editing() || latest.current.holding) return;
+      if (latest.current.holding && !restoring.current) {
+        // A press or Tab on another text does nothing while the new page is awaited: the cursor stays where it is.
+        const back = heldFocus.current as HTMLElement | null;
+        if (back && back !== e.target && d.contains(back)) back.focus({ preventScroll: true });
+        return;
+      }
+      if (!el || !dr || restoring.current || !editing()) return;
+      begin.current(el);
+    });
+    begin.current = (el) => {
+      const dr = latest.current.draft;
+      if (!dr) return;
       const path = pathOf(el);
       // The template writes "Present" or "Name" where the text is empty: the text becomes what is stored.
       const stored = getText(dr.content, path) ?? '';
@@ -436,7 +489,7 @@ export function PageFrame(props: PageFrameProps) {
           setCaret(d, el, 'end');
         }, 0);
       }
-    });
+    };
 
     on<FocusEvent>('focusout', (e) => {
       const el = editOf(e.target);
@@ -454,7 +507,7 @@ export function PageFrame(props: PageFrameProps) {
 
     on<Event>('input', (e) => {
       const el = editOf(e.target);
-      if (!el || !editing() || latest.current.holding) return;
+      if (!el || !editing() || latest.current.holding || composeHeld.current) return;
       setEmpty(el);
       latest.current.onText?.([pathOf(el), ...withOf(el)], plain(el.textContent));
     });
@@ -517,8 +570,13 @@ export function PageFrame(props: PageFrameProps) {
     });
 
     on<KeyboardEvent>('keydown', (e) => {
-      if (!editing() || e.isComposing) return;
+      // The Enter that confirms a conversion arrives after the composition in WebKit, with keyCode 229.
+      if (!editing() || e.isComposing || e.keyCode === 229) return;
       const key = (e.key ?? '').toLowerCase();
+      if (key === 'tab' && latest.current.holding) {
+        e.preventDefault();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
         e.preventDefault();
         if (key === 'y' || e.shiftKey) latest.current.onRedo?.();
@@ -530,8 +588,37 @@ export function PageFrame(props: PageFrameProps) {
         latest.current.onToolbar?.();
         return;
       }
+      const moves = latest.current.holding && !e.altKey ? caretKey(e, key) : null;
+      if (moves) {
+        e.preventDefault();
+        if (moves !== 'none') latest.current.onHeld?.({ kind: 'caret', to: moves });
+        return;
+      }
       const el = editOf(e.target);
-      if (!el) return;
+      if (!el) {
+        // Waiting for a new view with the focus on no text (a button of the page): what is typed is not lost.
+        if (latest.current.holding && !e.ctrlKey && !e.metaKey) {
+          // A button is pressed before the wait begins: after that only a key still held down (a
+          // repeat) belongs to the press, and a new Space is a space.
+          const onButton = !!(e.target as Element | null)?.closest?.('button');
+          const held = latest.current.onHeld;
+          if (onButton && e.repeat && (e.key === ' ' || key === 'enter')) e.preventDefault();
+          else if (e.key.length === 1) {
+            e.preventDefault();
+            held?.({ kind: 'insert', text: e.key });
+          } else if (key === 'backspace') {
+            e.preventDefault();
+            held?.({ kind: 'back', word: e.altKey, repeat: e.repeat });
+          } else if (key === 'delete') {
+            e.preventDefault();
+            held?.({ kind: 'forward', word: e.altKey });
+          } else if (key === 'enter' && !e.repeat) {
+            e.preventDefault();
+            held?.({ kind: 'enter' });
+          }
+        }
+        return;
+      }
       const holding = !!latest.current.holding;
       if (e.altKey && (key === 'arrowup' || key === 'arrowdown') && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -587,11 +674,14 @@ export function PageFrame(props: PageFrameProps) {
 
     on<Event>('compositionstart', () => {
       composing.current = true;
+      composeHeld.current = !!latest.current.holding;
     });
     on<CompositionEvent>('compositionend', (e) => {
       composing.current = false;
       const el = editOf(e.target);
-      if (latest.current.holding && el && editing()) {
+      const given = composeHeld.current;
+      composeHeld.current = false;
+      if (given && el && editing()) {
         // What was composed goes to the draft at the cursor's place; the page shows what it showed.
         if (e.data) latest.current.onHeld?.({ kind: 'insert', text: plain(e.data) });
         const dr = latest.current.draft;
@@ -601,7 +691,7 @@ export function PageFrame(props: PageFrameProps) {
       if (pending.current !== null) {
         const next = pending.current;
         pending.current = null;
-        apply(next);
+        flushSync(() => apply(next));
       }
     });
 
@@ -648,6 +738,7 @@ export function PageFrame(props: PageFrameProps) {
     if (html === shown.current) {
       pending.current = null;
       setRefused(false);
+      latest.current.onDrawn?.(html);
       return;
     }
     if (!hasPolicyFirst(html)) {
@@ -673,6 +764,15 @@ export function PageFrame(props: PageFrameProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, shape, canEdit, adds]);
 
+  // An operation began: the old record of the cursor's text is forgotten (the text may be another one by now).
+  useLayoutEffect(() => {
+    if (props.holding) {
+      focusRec.current = null;
+      const a = doc.current?.activeElement;
+      heldFocus.current = a && a !== doc.current?.body ? a : null;
+    } else heldFocus.current = null;
+  }, [props.holding]);
+
   // The item a button of the strip is about gets an outline.
   const hl = props.highlight;
   useLayoutEffect(() => {
@@ -696,6 +796,8 @@ export function PageFrame(props: PageFrameProps) {
     el.focus({ preventScroll: true });
     const at = focusPath.at ?? 'end';
     setCaret(d, el, at === 'end' ? 'end' : { start: at, end: at });
+    // No focus event comes when the cursor was in a text of that path already: the record is made anew.
+    if (!latest.current.holding && latest.current.draft && editing()) begin.current(el);
     el.scrollIntoView?.({ block: 'nearest' });
   }, [focusPath]);
 

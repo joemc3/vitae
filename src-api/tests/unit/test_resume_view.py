@@ -783,3 +783,61 @@ def test_a_content_full_of_empty_texts_prints_without_marks_exactly_what_it_did_
     content = EMPTY_DRAFTS[name]
     html = render_resume_html(content, content["basics"], theme)
     assert body_of(html) == recorded
+
+
+# --- the second round: a position that says nothing, and an entry with no place ----------------------
+
+
+def test_a_position_that_says_nothing_of_its_own_goes_when_saved_unless_it_is_alone_or_all_are_like_it():
+    def tidy(experience):
+        return content_rules.tidied("resume", {"basics": {"name": "A"}, "experience": experience})["experience"]
+
+    acme = {"company": "Acme", "title": "Lead", "employer_group": "g"}
+    blank = {"company": "Acme", "employer_group": "g"}
+    assert tidy([acme, blank]) == [acme]
+    assert tidy([blank, acme, {**blank}]) == [acme]
+    # All of the group are like that: the first stays.
+    assert tidy([blank, {**blank}, {"company": "Beta", "title": "T"}]) == [blank, {"company": "Beta", "title": "T"}]
+    # Alone in its group, or without one, it stays; one with a line or a date of its own stays.
+    assert tidy([blank]) == [blank]
+    assert tidy([{"company": "Acme"}, {"company": "Acme"}]) == [{"company": "Acme"}, {"company": "Acme"}]
+    assert tidy([acme, {**blank, "start_date": "2019"}]) == [acme, {**blank, "start_date": "2019"}]
+    assert tidy([acme, {**blank, "employer_group": "other"}]) == [acme, {**blank, "employer_group": "other"}]
+    # The same rule for a site's content.
+    site = content_rules.tidied("site", {"experience": [acme, {**blank, "current": True}]})
+    assert site["experience"] == [acme]
+
+
+@pytest.mark.parametrize("theme", VALID_THEMES)
+def test_every_entry_has_at_least_one_place_even_when_its_fields_are_missing(theme):
+    # Two positions under one heading, the second with nothing of its own.
+    draft = {
+        "experience": [
+            {"company": "Acme", "title": "Lead", "start_date": "2019", "employer_group": "g"},
+            {"company": "Acme", "employer_group": "g"},
+        ],
+        "skills": [{}, {"category": "Tools", "items": ["Git"]}],
+    }
+    html = render_resume_view(draft, theme)
+    assert paths_of(html).count("experience.1.title") == 1
+    assert '<span data-edit="skills.0.category"></span>' in html
+    assert "skills.1.category" in paths_of(html)
+    # Not when it has one already, and never without marks.
+    own = {"experience": [{"company": "Acme", "title": "A", "employer_group": "g"}, {"company": "Acme", "bullets": ["x"], "employer_group": "g"}]}
+    assert "experience.1.title" not in paths_of(render_resume_view(own, theme))
+    plain = render_resume_html(draft, {}, theme)
+    assert "data-edit" not in plain
+
+
+def test_the_placeholder_names_of_the_admin_app_are_the_servers():
+    from app.services import employers
+
+    path = Path(__file__).resolve().parents[3] / "src-ui/src/components/page-editor/experience-rules.ts"
+    if not path.exists():
+        pytest.skip("no admin app in this image")
+    found = re.search(r"PLACEHOLDER_NAMES[^=]*=\s*\[(.*?)\]", path.read_text(), re.DOTALL)
+    if found is None:
+        pytest.skip("experience-rules.ts has no PLACEHOLDER_NAMES yet")
+    names = re.findall(r"""["']([^"']*)["']""", found.group(1))
+    assert names
+    assert sorted({employers.normalise_company(n) for n in names}) == sorted(employers.PLACEHOLDERS)

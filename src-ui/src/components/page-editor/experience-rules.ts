@@ -3,7 +3,7 @@
 // company's positions in the order shown); companies stand where their first position stands in
 // the list, and the positions inside one company are put in order by date by the server, so that
 // only a whole company can be moved. The shape (resume-shape.ts) names these functions.
-import { emptyEntry, firstTextOf, locate, type DraftState, type Focus, type OpResult } from './draft';
+import { emptyEntry, firstTextOf, locate, push, type DraftState, type Focus, type OpResult } from './draft';
 import { newGroupId } from '@/lib/group-id';
 
 export const SECTION = 'experience';
@@ -44,8 +44,7 @@ const withList = (state: DraftState, list: unknown[]) => ({ ...(isObj(state.now)
 
 function commit(state: DraftState, now: unknown, focus: Focus | null): OpResult {
   if (JSON.stringify(now) === JSON.stringify(state.now)) return NONE(state);
-  const undo = [...state.undo, state.now];
-  return { state: { ...state, now, undo, redo: [], stepKey: null }, focus };
+  return { state: { ...state, now, undo: push(state.undo, state.now), redo: [], stepKey: null }, focus };
 }
 
 /** Moves a whole company up or down: the list becomes the companies one after another in the new order. */
@@ -77,8 +76,8 @@ export function addCompanyBelow(state: DraftState, groups: number[][], group: nu
   const at = Math.min(...groups[group]) + 1;
   const next = [...list.slice(0, at), emptyEntry(state.shape, SECTION), ...list.slice(at)];
   const now = withList(state, next);
-  const first = firstTextOf(state.shape, now, `${SECTION}.${at}`);
-  return commit(state, now, first ? { path: first, at: 0 } : null);
+  const title = state.shape.sections[SECTION]?.first ?? 'company';
+  return commit(state, now, { path: `${SECTION}.${at}.${title}`, at: 0 });
 }
 
 const textOf = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -104,6 +103,19 @@ export function addPositionAt(state: DraftState, groups: number[][], entryPath: 
 }
 
 const nameKey = (v: unknown) => textOf(v).trim().toLowerCase();
+
+/** Names that say nothing about who the employer is (src-api/app/services/employers.py `PLACEHOLDERS`, as it normalises them): two of them are not one company. */
+export const PLACEHOLDER_NAMES = ['confidential', 'n a', 'na', 'none', 'not disclosed', 'not specified', 'tbd', 'undisclosed', 'unknown', 'various'];
+
+/** Trimmed, case, dots and punctuation ignored. */
+export function isPlaceholder(name: unknown): boolean {
+  const key = textOf(name)
+    .toLowerCase()
+    .replace(/[.'\u2019\u2018`]/g, '')
+    .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
+    .trim();
+  return PLACEHOLDER_NAMES.includes(key);
+}
 
 /**
  * A changed text was left. A heading over several positions that was renamed keeps them together;
@@ -135,7 +147,7 @@ export function settledExperience(content: unknown, paths: string[]): unknown {
     const me = list[i] as Obj;
     const name = nameKey(me.company);
     const group = textOf(me.employer_group);
-    const same = name ? list.findIndex((e, j) => j !== i && isObj(e) && nameKey(e.company) === name) : -1;
+    const same = name && !isPlaceholder(me.company) ? list.findIndex((e, j) => j !== i && isObj(e) && nameKey(e.company) === name) : -1;
     if (same >= 0) {
       const theirs = textOf((list[same] as Obj).employer_group);
       if (theirs !== group) {
@@ -168,4 +180,70 @@ export function settledExperience(content: unknown, paths: string[]): unknown {
   }
 
   return next === list ? content : { ...(content as Obj), [SECTION]: next };
+}
+
+/** The positions a company heading writes to: those with its group and its name (the path itself first). */
+export function companyPaths(content: unknown, path: string): string[] {
+  const list = listOf(content);
+  const m = /^experience\.(\d+)\.company$/.exec(path);
+  if (!list || !m) return [path];
+  const me = list[Number(m[1])];
+  if (!isObj(me) || !nameKey(me.company)) return [path];
+  const group = textOf(me.employer_group);
+  const out = [path];
+  list.forEach((e, j) => {
+    if (j === Number(m[1]) || !isObj(e) || nameKey(e.company) !== nameKey(me.company)) return;
+    if (!group && isPlaceholder(me.company)) return;
+    if (textOf(e.employer_group) === group) out.push(`${SECTION}.${j}.company`);
+  });
+  return out;
+}
+
+// Whether another position is shown under the same name: by group where there is one, else by name.
+function sharesName(list: unknown[], index: number): boolean {
+  const me = list[index];
+  if (!isObj(me) || !nameKey(me.company)) return false;
+  const group = textOf(me.employer_group);
+  return list.some((e, j) => {
+    if (j === index || !isObj(e) || nameKey(e.company) !== nameKey(me.company)) return false;
+    return group ? textOf(e.employer_group) === group : !textOf(e.employer_group) && !isPlaceholder(me.company);
+  });
+}
+
+/** A company's name shown once for several positions has no place of its own on each of them. */
+export function hasPlace(content: unknown, index: number, field: string): boolean {
+  if (field !== 'company') return true;
+  const list = listOf(content);
+  return !list || !sharesName(list, index);
+}
+
+/** The text that stands for a position none of whose own texts is there: the name over its company. */
+export function headingOf(content: unknown, index: number): string | null {
+  const list = listOf(content);
+  if (!list) return null;
+  const first = companyPaths(content, `${SECTION}.${index}.company`)
+    .map((p) => Number(p.split('.')[1]))
+    .reduce((a, b) => Math.min(a, b), index);
+  return `${SECTION}.${first}.company`;
+}
+
+/**
+ * What a save keeps: a position with nothing but a company name and a group that another position
+ * has says nothing of its own and goes; when all of a group are like that the first stays.
+ */
+export function withoutBare(entries: Record<string, unknown>[]): Record<string, unknown>[] {
+  const bare = (e: Record<string, unknown>) => Object.keys(e).every((k) => k === 'company' || k === 'employer_group');
+  const keep = entries.map(() => true);
+  const groups = new Map<string, number[]>();
+  entries.forEach((e, i) => {
+    const g = textOf(e.employer_group).trim();
+    if (g) groups.set(g, [...(groups.get(g) ?? []), i]);
+  });
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const bares = members.filter((i) => bare(entries[i]));
+    const drop = bares.length === members.length ? bares.slice(1) : bares;
+    for (const i of drop) keep[i] = false;
+  }
+  return entries.filter((_, i) => keep[i]);
 }

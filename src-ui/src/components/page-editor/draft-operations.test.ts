@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addEntry, addField, addLine, itemOf, missingFields, move, nearestText, redo, remove, setText, settle, splitLine,
+  addEntry, addField, addLine, itemOf, missingFields, move, nearestText, placeOf, redo, remove, setText, settle, splitLine,
   startDraft, undo, type DraftState,
 } from './draft';
 import { RESUME_SHAPE as shape } from './resume-shape';
@@ -99,7 +99,7 @@ describe('addEntry', () => {
     }
     const exp = addEntry(s, 'experience.0');
     expect((exp.state.now as ReturnType<typeof content>).experience[1]).toEqual({ company: '', title: '', start_date: '', end_date: '', bullets: [''] });
-    expect(exp.focus).toEqual({ path: 'experience.1.company', at: 0 });
+    expect(exp.focus).toEqual({ path: 'experience.1.title', at: 0 });
     const only = addEntry(s, 'languages.0');
     expect((only.state.now as ReturnType<typeof content>).languages).toHaveLength(2);
   });
@@ -272,5 +272,69 @@ describe('settle', () => {
     expect(t.undo).toHaveLength(1);
     expect('current' in (t.now as { experience: object[] }).experience[0]).toBe(false);
     expect(undo(t).now).toEqual({ experience: [{ company: 'Acme', employer_group: 'g1', end_date: '', current: true, bullets: ['a'] }] });
+  });
+});
+
+describe('fixes from the review', () => {
+  it('followText finds an entry that moved, by what it says, and else the nearest text', async () => {
+    const { followText } = await import('./draft');
+    const before = { awards: [{ title: 'Aspen' }, { title: 'Beech' }] };
+    const after = { awards: [{ title: 'Beech' }, { title: 'Aspen' }] };
+    expect(followText(shape, before, after, 'awards.0.title')).toBe('awards.1.title');
+    expect(followText(shape, before, after, 'awards.1.title')).toBe('awards.0.title');
+    expect(followText(shape, before, { awards: [{ title: 'Other' }] }, 'awards.1.title')).toBe('awards.0.title');
+  });
+
+  it('puts the cursor of a new entry in the field that stands first on the page', () => {
+    const s = fresh({ education: [{ institution: 'MIT', degree: 'BSc' }], experience: [{ company: 'A', title: 't' }] });
+    expect(addEntry(s, 'education.0').focus).toEqual({ path: 'education.1.degree', at: 0 });
+    expect(addEntry(s, 'experience.0').focus).toEqual({ path: 'experience.1.title', at: 0 });
+    expect(addEntry(s, 'awards').focus).toEqual({ path: 'awards.0.title', at: 0 });
+  });
+
+  it('a position that says nothing of its own and shares a group is nothing to save; the first of a group like that stays', async () => {
+    const { cleaned, sameContent } = await import('./draft');
+    const base = { experience: [{ company: 'Acme', title: 'Dev', employer_group: 'g' }] };
+    const added = { experience: [{ company: 'Acme', title: 'Dev', employer_group: 'g' }, { company: 'Acme', title: '', employer_group: 'g', bullets: [''] }] };
+    expect(cleaned(shape, added).experience).toEqual(base.experience);
+    expect(sameContent(shape, base, added)).toBe(true);
+    const all = { experience: [{ company: 'Acme', employer_group: 'g' }, { company: 'Acme', employer_group: 'g' }, { company: 'Zed', employer_group: 'h' }] };
+    expect(cleaned(shape, all).experience).toEqual([{ company: 'Acme', employer_group: 'g' }, { company: 'Zed', employer_group: 'h' }]);
+    const alone = { experience: [{ company: 'Acme', employer_group: 'g' }, { company: 'Zed' }] };
+    expect((cleaned(shape, alone).experience as unknown[]).length).toBe(2);
+  });
+
+  it('after removing a position under a shared heading the cursor is in a text that has a place', () => {
+    const c = {
+      experience: [
+        { company: 'Acme', title: 'Lead', employer_group: 'g' },
+        { company: 'Acme', title: 'Dev', employer_group: 'g' },
+        { company: 'Acme', employer_group: 'g' },
+      ],
+    };
+    const r = remove(fresh(c), 'experience.0');
+    expect(r.focus?.path).toBe('experience.0.title');
+    // nothing but a hidden name left: the heading's own place
+    const bare = remove(fresh({ experience: [{ company: 'Acme', title: 'x', employer_group: 'g' }, { company: 'Acme', employer_group: 'g' }, { company: 'Acme', employer_group: 'g' }] }), 'experience.0');
+    expect(bare.focus?.path).toBe('experience.0.company');
+  });
+});
+
+describe('placeOf: where a text of the page shown is in the draft', () => {
+  const content = (bullets: string[]) => ({ summary: "S", experience: [{ company: "Acme", bullets }, { company: "Birch", bullets: ["b"] }] });
+  const at = (was: object, now: object, path: string) => placeOf(shape, was, now, path);
+  it('follows a line past one that was added, and one that was removed', () => {
+    expect(at(content(['a', 'b']), content(['a', 'new', 'b']), 'experience.0.bullets.1')).toBe('experience.0.bullets.2');
+    expect(at(content(['a', 'b', 'c']), content(['a', 'c']), 'experience.0.bullets.2')).toBe('experience.0.bullets.1');
+    expect(at(content(['a', 'b', 'c']), content(['a', 'c']), 'experience.0.bullets.1')).toBe(null);
+  });
+  it('follows an entry past one that was added, and finds other sections where they were', () => {
+    const now = { summary: 'S', experience: [{ company: '' }, ...content(['a']).experience] };
+    expect(at(content(['a']), now, 'experience.1.company')).toBe('experience.2.company');
+    expect(at(content(['a']), now, 'summary')).toBe('summary');
+  });
+  it('says nothing when the text is another one by now, or two are alike', () => {
+    expect(at(content(['a']), { ...content(['a']), summary: 'T' }, 'summary')).toBe(null);
+    expect(at(content(['same', 'x', 'same']), content(['x', 'same', 'same']), 'experience.0.bullets.0')).toBe(null);
   });
 });

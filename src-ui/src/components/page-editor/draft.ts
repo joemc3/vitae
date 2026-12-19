@@ -19,6 +19,14 @@ export interface SectionShape {
   fields?: Record<string, FieldShape>;
   /** One entry in words: "Award". */
   item?: string;
+  /** The field that stands first on the page, where that is not the first of `fields`: a new entry puts the cursor there. */
+  first?: string;
+  /** What a save keeps of a list of entries (already cleaned): an entry that says nothing of its own goes. */
+  tidy?: (entries: Record<string, unknown>[]) => Record<string, unknown>[];
+  /** Whether a field of an entry has a place on the page (a name shown once for several entries has not). */
+  hasPlace?: (content: unknown, index: number, field: string) => boolean;
+  /** The text that stands for an entry none of whose texts has a place. */
+  headingOf?: (content: unknown, index: number) => string | null;
   /** Entries that the page shows in groups (what the view marks, in which order, what can be done to a group). */
   grouping?: Grouping;
 }
@@ -27,6 +35,8 @@ export interface SectionShape {
 export interface Focus {
   path: string;
   at: number | 'end';
+  /** Every place the text is written to when typed (a heading over several positions): the path first. */
+  paths?: string[];
 }
 
 export interface OpResult {
@@ -52,6 +62,8 @@ export interface Shape {
   redraw: (path: string[]) => boolean;
   /** A changed text was left: what else in the content follows from it (the paths are those it was written to). */
   settled?: (content: unknown, paths: string[]) => unknown;
+  /** The places a text is also written to when typed in (a heading over several positions), the path itself first. */
+  sharedPaths?: (content: unknown, path: string) => string[];
 }
 
 export interface Base {
@@ -135,7 +147,8 @@ function setIn(node: unknown, parts: string[], value: string): unknown {
   return { ...obj, [head]: rest.length ? setIn(obj[head], rest, value) : value };
 }
 
-function push(steps: unknown[], content: unknown): unknown[] {
+/** Adds an undo step, keeping at most `UNDO_LIMIT`. */
+export function push(steps: unknown[], content: unknown): unknown[] {
   const next = [...steps, content];
   return next.length > UNDO_LIMIT ? next.slice(next.length - UNDO_LIMIT) : next;
 }
@@ -248,7 +261,8 @@ export function cleaned(shape: Shape, content: unknown): Obj {
       const e = cleanEntry(section.fields ?? {}, v);
       if (e) out[name] = e;
     } else {
-      const list = Array.isArray(v) ? v.map((e) => cleanEntry(section.fields ?? {}, e)).filter((e): e is Obj => !!e) : [];
+      const cleanList = Array.isArray(v) ? v.map((e) => cleanEntry(section.fields ?? {}, e)).filter((e): e is Obj => !!e) : [];
+      const list = section.tidy ? section.tidy(cleanList) : cleanList;
       if (list.length) out[name] = list;
     }
   }
@@ -420,12 +434,82 @@ export function firstTextOf(shape: Shape, now: unknown, base: string): string | 
     entry = list ? list[Number(parts[1])] : undefined;
   }
   if (!isObj(entry)) return null;
+  const index = Number(parts[1]);
   for (const [name, f] of Object.entries(section.fields ?? {})) {
     const v = entry[name];
+    if (section.hasPlace && section.kind === 'entries' && !section.hasPlace(now, index, name)) continue;
     if (f.kind === 'text' && typeof v === 'string') return `${base}.${name}`;
     if (f.kind === 'lines' && Array.isArray(v) && v.length > 0) return `${base}.${name}.0`;
   }
-  return null;
+  return section.kind === 'entries' ? section.headingOf?.(now, index) ?? null : null;
+}
+
+/**
+ * Where a text went after undo or redo: the same entry in its new place (found by what it says), else
+ * the nearest text. `before` is the content the path belongs to.
+ */
+export function followText(shape: Shape, before: unknown, after: unknown, path: string): string | null {
+  const parts = path.split('.');
+  const section = shape.sections[parts[0]];
+  if (section?.kind === 'entries' && isIndex(parts[1] ?? '')) {
+    const was = listAt(before, parts[0]);
+    const now = listAt(after, parts[0]);
+    const i = Number(parts[1]);
+    if (was && now && i < was.length) {
+      const mine = JSON.stringify(was[i]);
+      const found = now.map((e, j) => (JSON.stringify(e) === mine ? j : -1)).filter((j) => j >= 0);
+      if (found.length) {
+        const j = found.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a));
+        const moved = [parts[0], String(j), ...parts.slice(2)].join('.');
+        if (getText(after, moved) !== undefined) return moved;
+      }
+    }
+  }
+  return nearestText(shape, after, path);
+}
+
+// Where the thing at `i` of one list is in another list made from it by adding, removing or moving.
+function placeIn(was: unknown[], now: unknown[], i: number): number | null {
+  const a = was.map((v) => JSON.stringify(v));
+  const b = now.map((v) => JSON.stringify(v));
+  if (i >= a.length) return null;
+  let top = 0;
+  while (top < a.length && top < b.length && a[top] === b[top]) top++;
+  if (i < top) return i;
+  let end = 0;
+  while (end < a.length - top && end < b.length - top && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  if (a.length - 1 - i < end) return b.length - (a.length - i);
+  const same = b.flatMap((v, j) => (v === a[i] ? [j] : []));
+  if (same.length === 1) return same[0];
+  // Changed inside, and the only one that was.
+  return same.length === 0 && a.length === b.length && a.length - top - end === 1 ? i : null;
+}
+
+/**
+ * Where a text of the page that is shown (`shown` is the content it was drawn for) is in the
+ * present draft, or null when that is not certain: then nothing may be written for it.
+ */
+export function placeOf(shape: Shape, shown: unknown, now: unknown, path: string): string | null {
+  const text = getText(shown, path);
+  const parts = path.split('.');
+  const section = shape.sections[parts[0]];
+  if (text === undefined || !section) return null;
+  if (section.kind === 'entries') {
+    const was = listAt(shown, parts[0]);
+    const list = listAt(now, parts[0]);
+    const i = was && list ? placeIn(was, list, Number(parts[1])) : null;
+    if (!was || !list || i === null) return null;
+    if (parts.length === 4) {
+      const a = (was[Number(parts[1])] as Obj)[parts[2]];
+      const b = isObj(list[i]) ? (list[i] as Obj)[parts[2]] : undefined;
+      const j = Array.isArray(a) && Array.isArray(b) ? placeIn(a, b, Number(parts[3])) : null;
+      if (j === null) return null;
+      parts[3] = String(j);
+    }
+    parts[1] = String(i);
+  }
+  const found = parts.join('.');
+  return getText(now, found) === text ? found : null;
 }
 
 /** Whether a path is a line of a list (a bullet, a skill) that Enter splits and Backspace can remove. */
@@ -496,7 +580,8 @@ export function addEntry(state: DraftState, path: string): OpResult {
   const entry = emptyEntry(shape, w.section);
   const next = [...list.slice(0, at), entry, ...list.slice(at)];
   const now = { ...root, [w.section]: next };
-  const first = firstTextOf(shape, now, `${w.section}.${at}`);
+  const own = section.first && section.fields?.[section.first] ? `${w.section}.${at}.${section.first}` : null;
+  const first = own && getText(now, own) !== undefined ? own : firstTextOf(shape, now, `${w.section}.${at}`);
   return applied(state, now, first ? { path: first, at: 0 } : null);
 }
 
@@ -667,4 +752,27 @@ export function settle(state: DraftState, paths: string[]): DraftState {
   if (!state.shape.settled) return state;
   const now = state.shape.settled(state.now, paths);
   return now === state.now ? state : { ...state, now };
+}
+
+/** Whether two contents differ in one text and nothing else (same shape, one string value apart). */
+export function onlyOneText(a: unknown, b: unknown): boolean {
+  let diffs = 0;
+  const walk = (x: unknown, y: unknown): boolean => {
+    if (x === y) return true;
+    if (typeof x === 'string' && typeof y === 'string') {
+      diffs++;
+      return diffs <= 1;
+    }
+    if (Array.isArray(x) && Array.isArray(y)) return x.length === y.length && x.every((v, i) => walk(v, y[i]));
+    if (isObj(x) && isObj(y)) {
+      const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+      for (const k of keys) {
+        if ((k in x) !== (k in y)) return false;
+        if (!walk(x[k], y[k])) return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  return walk(a, b) && diffs === 1;
 }

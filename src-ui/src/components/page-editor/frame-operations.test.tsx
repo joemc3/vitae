@@ -124,18 +124,18 @@ describe('the places to add', () => {
     const second = setup();
     const button = second.doc.querySelector('[data-add-button]') as HTMLButtonElement;
     expect(button.textContent).toBe('+ Add awards');
-    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-disabled')).toBe('false');
     fireEvent.click(button);
     expect(second.spies.onAdd).toHaveBeenCalledWith('awards');
     second.again({ locked: true });
-    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).disabled).toBe(true);
+    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
     second.again({ locked: true, holding: true });
-    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).disabled).toBe(true);
+    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
     second.spies.onAdd.mockClear();
     fireEvent.click(second.doc.querySelector('[data-add-button]')!);
     expect(second.spies.onAdd).not.toHaveBeenCalled();
     second.again({ locked: false, holding: false });
-    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).disabled).toBe(false);
+    expect((second.doc.querySelector('[data-add-button]') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('false');
     expect(second.doc.querySelectorAll('[data-add-button]')).toHaveLength(1);
   });
 
@@ -240,5 +240,85 @@ describe('the cursor placed by the hook', () => {
     again({ focusPath: { path: 'summary', n: 2 } });
     expect(doc.activeElement).toBe(edit(doc, 'summary'));
     expect(doc.getSelection()!.getRangeAt(0).startOffset).toBe('Builds things'.length);
+  });
+});
+
+describe('the place to add, used while holding', () => {
+  it('keeps the focus (it is not disabled), and the keys typed on it go to the draft', () => {
+    const { doc, spies, again } = setup();
+    const button = doc.querySelector('[data-add-button]') as HTMLButtonElement;
+    act(() => button.focus());
+    again({ locked: true, holding: true });
+    expect(button.disabled).toBe(false);
+    expect(doc.activeElement).toBe(button);
+    expect(fireEvent.keyDown(button, { key: 'a' })).toBe(false);
+    expect(spies.onHeld).toHaveBeenLastCalledWith({ kind: 'insert', text: 'a' });
+    fireEvent.keyDown(button, { key: 'Backspace' });
+    expect(spies.onHeld).toHaveBeenLastCalledWith({ kind: 'back', word: false, repeat: false });
+    fireEvent.keyDown(button, { key: 'Delete' });
+    expect(spies.onHeld).toHaveBeenLastCalledWith({ kind: 'forward', word: false });
+    // the press was before the wait: a space and an Enter typed now are typing
+    expect(fireEvent.keyDown(button, { key: ' ' })).toBe(false);
+    expect(spies.onHeld).toHaveBeenLastCalledWith({ kind: 'insert', text: ' ' });
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(spies.onHeld).toHaveBeenLastCalledWith({ kind: 'enter' });
+    // the key of the press still held down is not
+    spies.onHeld.mockClear();
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(button, { key: ' ', repeat: true })).toBe(false);
+    fireEvent.keyDown(button, { key: 'a', ctrlKey: true });
+    expect(spies.onHeld).not.toHaveBeenCalled();
+    // nothing happens by a click meanwhile
+    fireEvent.click(button);
+    expect(spies.onAdd).not.toHaveBeenCalled();
+  });
+
+  it('does not take the cursor out of a text when pressed', () => {
+    const { doc } = setup();
+    act(() => edit(doc, 'summary').focus());
+    const button = doc.querySelector('[data-add-button]') as HTMLButtonElement;
+    expect(fireEvent.mouseDown(button)).toBe(false);
+  });
+});
+
+describe('the record of the cursor\'s text', () => {
+  it('is made anew when the cursor is put in a text of the path it was in, so Escape gives back the present text', () => {
+    const onEnter = vi.fn();
+    const { doc, again } = setup({ onEnter });
+    const line = edit(doc, 'experience.0.bullets.0');
+    act(() => line.focus());
+    onEnter.mockClear();
+    // an operation began and ended: the text at that path is another one now
+    again({ holding: true });
+    again({ holding: false, draft: { content: { summary: 'Builds things', experience: [{ title: 'Dev', bullets: ['next line', ''] }] }, shape }, focusPath: { path: 'experience.0.bullets.0', n: 1 } });
+    expect(onEnter).toHaveBeenCalledWith('experience.0.bullets.0', ['experience.0.bullets.0']);
+    line.textContent = 'next line typed';
+    fireEvent.input(line);
+    fireEvent.keyDown(line, { key: 'Escape' });
+    expect(line.textContent).toBe('next line');
+  });
+
+  it('is forgotten when an operation begins, and presses and focus changes then do nothing', () => {
+    const { doc, again } = setup();
+    const line = edit(doc, 'experience.0.bullets.0');
+    act(() => line.focus());
+    again({ holding: true, locked: true });
+    expect(fireEvent.mouseDown(edit(doc, 'summary'))).toBe(false);
+    expect(fireEvent.keyDown(line, { key: 'Tab' })).toBe(false);
+    act(() => edit(doc, 'summary').focus());
+    expect(doc.activeElement).toBe(line);
+  });
+
+  it('gives a composition that began while holding to the target, though holding went on', () => {
+    const { doc, spies } = setup({ holding: true, locked: true });
+    const line = edit(doc, 'experience.0.bullets.0');
+    act(() => line.focus());
+    fireEvent(line, new (doc.defaultView as unknown as typeof window).Event('compositionstart', { bubbles: true }));
+    fireEvent.keyDown(line, { key: 'Enter', keyCode: 229 });
+    expect(spies.onHeld).not.toHaveBeenCalled();
+    const end = new (doc.defaultView as unknown as typeof window).Event('compositionend', { bubbles: true });
+    Object.defineProperty(end, 'data', { value: 'x' });
+    fireEvent(line, end);
+    expect(spies.onHeld).toHaveBeenCalledWith({ kind: 'insert', text: 'x' });
   });
 });

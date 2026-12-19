@@ -63,7 +63,7 @@
             <div class="position"{{ item("experience", exp.index) }}>
                 <div class="entry-header">
                     <div>
-                        {% if has(exp.title) %}<span class="entry-title">{{ edit(exp.title, "experience", exp.index, "title") }}</span>{% endif %}
+                        {% if has(exp.title) or (none_of(exp.start_date, exp.end_date, exp.bullets) and not ((exp.show_company and exp.company) or exp.empty_company)) %}<span class="entry-title">{{ edit(exp.title, "experience", exp.index, "title") }}</span>{% endif %}
                         {% if (exp.show_company and exp.company) or exp.empty_company %}<span class="entry-subtitle">{% if has(exp.title) %} — {% endif %}{{ edit(exp.company, "experience", exp.index, "company") }}</span>{% endif %}
                     </div>
                     {% if has(exp.start_date) or has(exp.end_date) %}<span class="entry-date">{{ dates(exp, "experience", exp.index) }}</span>{% endif %}
@@ -90,7 +90,7 @@
         <div class="skills-grid">
             {% for cat in content.skills %}{% set cat_index = loop.index0 %}
             <div class="skill-category"{{ item("skills", cat_index) }}>
-                {% if has(cat.category) %}<span class="label">{{ edit(cat.category, "skills", cat_index, "category") }}:</span>{% endif %}
+                {% if has(cat.category) or none_of(cat.get('items') if cat is mapping) %}<span class="label">{{ edit(cat.category, "skills", cat_index, "category") }}:</span>{% endif %}
                 {% for item in ((cat.get('items') if cat is mapping) or []) %}{{ edit(item, "skills", cat_index, "items", loop.index0) }}{% if not loop.last %}, {% endif %}{% endfor %}
             </div>
             {% endfor %}

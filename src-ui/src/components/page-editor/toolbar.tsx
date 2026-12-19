@@ -1,5 +1,6 @@
-import { useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
+import type { HeldEvent } from './frame';
 import { isLinePath, itemOf, labelOf, locate, missingFields, type Shape } from './draft';
 
 export interface ToolbarOps {
@@ -29,6 +30,9 @@ export interface ToolbarProps {
   onEscape: () => void;
   onFocusChange: (inside: boolean) => void;
   rootRef?: Ref<HTMLDivElement>;
+  /** Waiting for a new view: keys typed while the strip has the focus go to `onHeld`. */
+  holding?: boolean;
+  onHeld?: (e: HeldEvent) => void;
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -40,33 +44,46 @@ interface BtnProps {
   tip?: string;
   icon?: ReactNode;
   text?: string;
-  disabled: boolean;
+  disabled?: boolean;
+  /** Not now (waiting, locked): looks disabled but keeps the focus, and a click does nothing. */
+  busy?: boolean;
   danger?: boolean;
   item: string;
   onClick: () => void;
   onHighlight: ToolbarProps['onHighlight'];
 }
 
-function Btn({ label, tip, icon, text, disabled, danger, item, onClick, onHighlight }: BtnProps) {
+interface MenuAria {
+  'aria-expanded'?: boolean;
+  'aria-controls'?: string;
+  'aria-haspopup'?: 'menu';
+}
+
+function Btn({ label, tip, icon, text, disabled, busy, danger, item, onClick, onHighlight, buttonRef, aria }: BtnProps & { buttonRef?: Ref<HTMLButtonElement>; aria?: MenuAria }) {
   const on = () => onHighlight({ path: item, danger });
   const off = () => onHighlight(null);
   return (
     <button
       type="button"
+      ref={buttonRef}
+      {...aria}
       aria-label={label}
       title={tip ?? label}
       disabled={disabled}
+      aria-disabled={busy || undefined}
       onPointerDown={keep}
       onMouseDown={keep}
-      onClick={onClick}
+      onClick={() => {
+        if (!busy) onClick();
+      }}
       onPointerEnter={on}
       onPointerLeave={off}
       onFocus={on}
       onBlur={off}
       className={
         'inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-md border bg-background px-2 text-xs ' +
-        'hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 ' +
-        (danger ? 'text-destructive' : '')
+        'hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 aria-disabled:opacity-40 ' +
+        (danger ? 'text-red-600 dark:text-red-400' : '')
       }
     >
       {icon}
@@ -96,6 +113,7 @@ function linesOf(content: unknown, entry: string, field: string): number {
 /** The strip above the page: where the cursor is, and what can be done there. */
 export function Toolbar(p: ToolbarProps) {
   const [menu, setMenu] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const { shape, content, where, ops, onHighlight } = p;
   const parts = where ? where.split('.') : [];
   const section = parts[0] ? shape.sections[parts[0]] : undefined;
@@ -125,9 +143,37 @@ export function Toolbar(p: ToolbarProps) {
   const entryWord = section?.item ?? 'Entry';
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (p.holding && p.onHeld && !e.ctrlKey && !e.metaKey) {
+      // What is typed while the new page is on its way goes into the draft. The button was
+      // pressed before the wait began: only a key still held down (a repeat) belongs to the press.
+      if (e.repeat && (e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        p.onHeld({ kind: 'enter' });
+        return;
+      }
+      if (e.key.length === 1) {
+        e.preventDefault();
+        p.onHeld({ kind: 'insert', text: e.key });
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        p.onHeld(e.key === 'Backspace' ? { kind: 'back', word: e.altKey, repeat: e.repeat } : { kind: 'forward', word: e.altKey });
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
-      setMenu(null);
+      if (menu) {
+        // The first Escape closes the list and goes back to its button; the next one goes back to the text.
+        setMenu(null);
+        trigger.current?.focus();
+        return;
+      }
       p.onEscape();
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       const all = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -149,40 +195,40 @@ export function Toolbar(p: ToolbarProps) {
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) p.onFocusChange(false);
       }}
-      className="sticky top-0 z-20 -mx-1 flex max-h-20 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto border-b bg-background/95 px-1 py-1 backdrop-blur md:h-11 md:max-h-none md:flex-nowrap md:overflow-x-auto md:overflow-y-hidden"
+      className="sticky top-0 z-20 -mx-1 flex h-12 flex-nowrap items-center gap-x-3 overflow-x-auto overflow-y-hidden border-b bg-background/95 px-1 py-1 backdrop-blur md:h-11"
     >
       {!known ? (
         <span className="text-sm text-muted-foreground">Click a text to change it.</span>
       ) : (
         <>
-          <span className="shrink-0 text-sm font-medium" data-testid="toolbar-where">
+          <span className="shrink-0 text-sm font-medium max-sm:sr-only" data-testid="toolbar-where">
             {labelOf(shape, where)}
           </span>
 
           {lineKind && itemPath && (
             <Group name={lineWord}>
-              <Btn label="Add below" tip="Add below (Enter)" icon={<Plus className="h-4 w-4" />} disabled={dis} item={where}
+              <Btn label={`Add ${lineWord.toLowerCase()} below`} tip="Add below (Enter)" icon={<Plus className="h-4 w-4" />} busy={dis} item={where}
                 onClick={() => ops.addBelow(where)} onHighlight={onHighlight} />
-              <Btn label="Move up" tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={dis || lineKind.line === 0} item={where}
+              <Btn label={`Move ${lineWord.toLowerCase()} up`} tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={lineKind.line === 0} busy={dis} item={where}
                 onClick={() => ops.moveItem(where, -1)} onHighlight={onHighlight} />
-              <Btn label="Move down" tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
-                disabled={dis || lineKind.line >= linesOf(content, entryPath ?? '', lineKind.field) - 1} item={where}
+              <Btn label={`Move ${lineWord.toLowerCase()} down`} tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
+                disabled={lineKind.line >= linesOf(content, entryPath ?? '', lineKind.field) - 1} busy={dis} item={where}
                 onClick={() => ops.moveItem(where, 1)} onHighlight={onHighlight} />
-              <Btn label="Remove" tip="Remove (Backspace in an empty line; Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} disabled={dis} item={where}
+              <Btn label={`Remove ${lineWord.toLowerCase()}`} tip="Remove (Backspace in an empty line; Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} busy={dis} item={where}
                 onClick={() => ops.remove(where)} onHighlight={onHighlight} />
             </Group>
           )}
 
           {entry && entryPath && !grouping && (
             <Group name={entryWord}>
-              <Btn label="Add below" icon={<Plus className="h-4 w-4" />} disabled={dis} item={entryPath}
+              <Btn label={`Add ${entryWord.toLowerCase()} below`} icon={<Plus className="h-4 w-4" />} busy={dis} item={entryPath}
                 onClick={() => ops.addBelow(entryPath)} onHighlight={onHighlight} />
-              <Btn label="Move up" tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={dis || entry.index === 0} item={entryPath}
+              <Btn label={`Move ${entryWord.toLowerCase()} up`} tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={entry.index === 0} busy={dis} item={entryPath}
                 onClick={() => ops.moveItem(entryPath, -1)} onHighlight={onHighlight} />
-              <Btn label="Move down" tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
-                disabled={dis || entry.index >= listLength - 1} item={entryPath}
+              <Btn label={`Move ${entryWord.toLowerCase()} down`} tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
+                disabled={entry.index >= listLength - 1} busy={dis} item={entryPath}
                 onClick={() => ops.moveItem(entryPath, 1)} onHighlight={onHighlight} />
-              <Btn label="Remove" tip="Remove (Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} disabled={dis} item={entryPath}
+              <Btn label={`Remove ${entryWord.toLowerCase()}`} tip="Remove (Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} busy={dis} item={entryPath}
                 onClick={() => ops.remove(entryPath)} onHighlight={onHighlight} />
             </Group>
           )}
@@ -190,21 +236,21 @@ export function Toolbar(p: ToolbarProps) {
           {entry && entryPath && grouping && (
             <>
               <Group name={entryWord} note={several ? grouping.insideNote : undefined}>
-                <Btn label={`Add at this ${grouping.word.toLowerCase()}`}
+                <Btn label={`Add ${entryWord.toLowerCase()} at this ${grouping.word.toLowerCase()}`}
                   tip={`Add at this ${grouping.word.toLowerCase()}${several ? `. ${grouping.insideNote}` : ''}`}
-                  icon={<Plus className="h-4 w-4" />} disabled={dis || gi < 0} item={entryPath}
+                  icon={<Plus className="h-4 w-4" />} disabled={gi < 0} busy={dis} item={entryPath}
                   onClick={() => ops.addToGroup(entry.section, entryPath)} onHighlight={onHighlight} />
-                <Btn label="Remove" tip="Remove (Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} disabled={dis} item={entryPath}
+                <Btn label={`Remove ${entryWord.toLowerCase()}`} tip="Remove (Undo brings it back)" danger icon={<Trash2 className="h-4 w-4" />} busy={dis} item={entryPath}
                   onClick={() => ops.remove(entryPath)} onHighlight={onHighlight} />
               </Group>
               <Group name={grouping.word}>
                 <Btn label={`Add another ${grouping.word.toLowerCase()} below`} tip={`Add another ${grouping.word.toLowerCase()} below`}
-                  icon={<Plus className="h-4 w-4" />} disabled={dis || gi < 0} item={entryPath}
+                  icon={<Plus className="h-4 w-4" />} disabled={gi < 0} busy={dis} item={entryPath}
                   onClick={() => ops.addGroup(entry.section, entry.index)} onHighlight={onHighlight} />
-                <Btn label="Move up" tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={dis || gi <= 0} item={entryPath}
+                <Btn label={`Move ${grouping.word.toLowerCase()} up`} tip="Move up (Alt+Up)" icon={<ArrowUp className="h-4 w-4" />} disabled={gi <= 0} busy={dis} item={entryPath}
                   onClick={() => ops.moveGroup(entry.section, entry.index, -1)} onHighlight={onHighlight} />
-                <Btn label="Move down" tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
-                  disabled={dis || gi < 0 || gi >= p.groups.length - 1} item={entryPath}
+                <Btn label={`Move ${grouping.word.toLowerCase()} down`} tip="Move down (Alt+Down)" icon={<ArrowDown className="h-4 w-4" />}
+                  disabled={gi < 0 || gi >= p.groups.length - 1} busy={dis} item={entryPath}
                   onClick={() => ops.moveGroup(entry.section, entry.index, 1)} onHighlight={onHighlight} />
               </Group>
             </>
@@ -213,18 +259,20 @@ export function Toolbar(p: ToolbarProps) {
           {missing.length > 0 && addTarget && (
             <Group name="Add">
               <Btn label="Add a field" tip="Add a field that is not on the page" icon={<Plus className="h-4 w-4" />} text="Add…"
-                disabled={dis} item={addTarget} onClick={() => setMenu(menu === addTarget ? null : addTarget)} onHighlight={onHighlight} />
+                busy={dis} item={addTarget} onClick={() => setMenu(menu === addTarget ? null : addTarget)} onHighlight={onHighlight}
+                buttonRef={trigger} aria={{ 'aria-haspopup': 'menu', 'aria-expanded': menu === addTarget, 'aria-controls': 'toolbar-add-menu' }} />
               {menu === addTarget && (
-                <span role="menu" aria-label="Fields to add" className="flex items-center gap-1">
+                <span role="menu" id="toolbar-add-menu" aria-label="Fields to add" className="flex items-center gap-1">
                   {missing.map((f) => (
                     <button
                       key={f}
                       type="button"
                       role="menuitem"
-                      disabled={dis}
+                      aria-disabled={dis || undefined}
                       onPointerDown={keep}
                       onMouseDown={keep}
                       onClick={() => {
+                        if (dis) return;
                         setMenu(null);
                         ops.addField(addTarget, f);
                       }}
@@ -240,7 +288,7 @@ export function Toolbar(p: ToolbarProps) {
 
           {!header && (
             <Btn label="Remove section" tip={`Remove the section ${section?.label}. Undo brings it back.`} danger
-              icon={<Trash2 className="h-4 w-4" />} text="Remove section" disabled={dis} item={parts[0]}
+              icon={<Trash2 className="h-4 w-4" />} text="Remove section" busy={dis} item={parts[0]}
               onClick={() => ops.remove(parts[0])} onHighlight={onHighlight} />
           )}
         </>

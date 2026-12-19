@@ -70,7 +70,7 @@ describe('adding a company or a position', () => {
     const s = fresh(alternating());
     const r = addCompanyBelow(s, groups, 0);
     expect(names(r.state)).toEqual(['A:a0', ':', 'B:b1', 'A:a2', 'C:c3']);
-    expect(r.focus).toEqual({ path: 'experience.1.company', at: 0 });
+    expect(r.focus).toEqual({ path: 'experience.1.title', at: 0 });
     expect(undo(r.state).now).toEqual(s.now);
     const last = addCompanyBelow(s, groups, 2);
     expect(list(last.state)).toHaveLength(5);
@@ -162,5 +162,30 @@ describe('settled', () => {
     // text as it was: the person's code does not call settle at all; and calling it with no change is harmless
     const same = fresh([{ company: 'A', employer_group: 'g' }, { company: 'B', employer_group: 'g' }]);
     expect(settle(same, ['experience.0.company'])).toBe(same);
+  });
+});
+
+describe('the undo steps of a company operation', () => {
+  it('stop at the limit', async () => {
+    const { UNDO_LIMIT } = await import('./draft');
+    let s = fresh([{ company: 'A' }]);
+    for (let i = 0; i < UNDO_LIMIT + 5; i++) s = addCompanyBelow(s, [[0]].length === 1 ? Array.from({ length: list(s).length }, (_, k) => [k]) : [], 0).state;
+    expect(s.undo.length).toBe(UNDO_LIMIT);
+  });
+});
+
+describe('placeholder names', () => {
+  it('know the names the server knows, with case, dots and spaces ignored', async () => {
+    const { isPlaceholder, PLACEHOLDER_NAMES } = await import('./experience-rules');
+    expect(PLACEHOLDER_NAMES).toContain('confidential');
+    for (const n of ['Confidential', ' CONFIDENTIAL ', 'N/A', 'n.a.', 'TBD', 'Not  specified']) expect(isPlaceholder(n), n).toBe(true);
+    for (const n of ['Acme', '', undefined, 'Confidential Ltd']) expect(isPlaceholder(n), String(n)).toBe(false);
+  });
+
+  it('never join: a position renamed "Confidential" takes no group from another one', () => {
+    const c = { experience: [{ company: 'Confidential', employer_group: 'x' }, { company: 'Confidential', employer_group: 'g' }] };
+    const r = settledExperience(c, ['experience.0.company']) as { experience: Pos[] };
+    expect(r.experience[0].employer_group).toBeUndefined();
+    expect(r.experience[1].employer_group).toBe('g');
   });
 });

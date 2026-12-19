@@ -1,5 +1,5 @@
 import type { Shape } from './draft';
-import { addCompanyBelow, addPositionAt, moveCompany, settledExperience } from './experience-rules';
+import { addCompanyBelow, addPositionAt, companyPaths, hasPlace, headingOf, moveCompany, settledExperience, withoutBare } from './experience-rules';
 
 const text = (label: string) => ({ kind: 'text' as const, label });
 const lines = (label: string, item: string) => ({ kind: 'lines' as const, label, item });
@@ -20,6 +20,10 @@ export const RESUME_SHAPE: Shape = {
       kind: 'entries',
       label: 'Experience',
       item: 'Position',
+      first: 'title',
+      tidy: withoutBare,
+      hasPlace,
+      headingOf,
       grouping: {
         attribute: 'data-company',
         word: 'Company',
@@ -35,7 +39,7 @@ export const RESUME_SHAPE: Shape = {
     },
     skills: { kind: 'entries', label: 'Skills', item: 'Skill group', fields: { category: text('category'), items: lines('items', 'skill') } },
     education: {
-      kind: 'entries', label: 'Education', item: 'Degree',
+      kind: 'entries', label: 'Education', item: 'Degree', first: 'degree',
       fields: { institution: text('institution'), degree: text('degree'), end_date: text('end date') },
     },
     certifications: {
@@ -55,5 +59,6 @@ export const RESUME_SHAPE: Shape = {
   },
   // Grouping, order and "Present" depend on a position's company and dates.
   settled: settledExperience,
+  sharedPaths: companyPaths,
   redraw: (path) => path[0] === 'experience' && ['company', 'start_date', 'end_date'].includes(path[2]),
 };

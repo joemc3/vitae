@@ -197,6 +197,8 @@ function ResumeView({ id }: { id: string }) {
               onEscape={editor.returnToText}
               onFocusChange={editor.setInStrip}
               rootRef={toolbar}
+              holding={editor.holding}
+              onHeld={editor.onHeld}
             />
             <div className="mx-auto w-full max-w-[860px] border bg-white shadow-md">
               <PageFrame
@@ -213,6 +215,8 @@ function ResumeView({ id }: { id: string }) {
                 focusPath={editor.focusPath}
                 holding={editor.holding}
                 onHeld={editor.onHeld}
+                onHeldPress={editor.onHeldPress}
+                onDrawn={editor.onDrawn}
                 onSplit={editor.onSplit}
                 onRemoveLine={editor.onRemoveLine}
                 onMove={editor.onMove}

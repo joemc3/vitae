@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getText } from '@/components/page-editor/draft';
 
 export interface DraftView {
@@ -34,7 +35,7 @@ export function useDraftView(
    * structure is the draft's (`fits`), even if texts differ by now: it is owed, and asked for
    * again at the next leave. Any other is asked for again at once. `taken` follows the view.
    */
-  hold?: { active: () => boolean; fits: (asked: unknown, now: unknown) => boolean; taken: () => void }
+  hold?: { active: () => boolean; fits: (asked: unknown, now: unknown) => boolean; taken: (html: string) => void }
 ) {
   const [view, setView] = useState<DraftView | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -69,9 +70,12 @@ export function useDraftView(
         if (h?.active()) {
           if (isDraft || h.fits(asked, now)) {
             owed.current = !isDraft;
-            setView({ html: res.html, content: asked });
-            setError(null);
-            h.taken();
+            // In the page before the next key can arrive.
+            flushSync(() => {
+              setView({ html: res.html, content: asked });
+              setError(null);
+              h.taken(res.html);
+            });
           } else ask();
           return;
         }
@@ -121,5 +125,10 @@ export function useDraftView(
     };
   }, []);
 
-  return { view, error, ask, lastAsked, cursor, enter, leave };
+  /** The page shown lacks something the draft has: it is asked for again at the next leave. */
+  const owe = useCallback(() => {
+    owed.current = true;
+  }, []);
+
+  return { view, error, ask, lastAsked, cursor, enter, leave, owe };
 }

@@ -328,6 +328,10 @@ def _view_tools(marks: bool, edit) -> dict:
             return bool(value)
         return isinstance(value, str) or (value is not None and not isinstance(value, Undefined) and bool(value))
 
+    def none_of(*values) -> bool:
+        """Marks only: nothing of these is there, so an entry would have no place for the cursor."""
+        return marks and not any(has(value) for value in values)
+
     def item(*path) -> str:
         if not marks:
             return ""
@@ -361,7 +365,7 @@ def _view_tools(marks: bool, edit) -> dict:
         parts.append(edit(end or "Present", section, index, "end_date"))
         return Markup("").join(escape(part) for part in parts)
 
-    return {"has": has, "item": item, "company": company, "add": add, "dates": dates}
+    return {"none_of": none_of, "has": has, "item": item, "company": company, "add": add, "dates": dates}
 
 
 def render_resume_html(

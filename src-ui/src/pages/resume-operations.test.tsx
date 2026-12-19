@@ -181,8 +181,8 @@ describe('The strip above the page', () => {
     expect(group('Bullet')).toBeInTheDocument();
     expect(group('Position')).toBeInTheDocument();
     expect(group('Company')).toBeInTheDocument();
-    expect(within(group('Bullet')).getByRole('button', { name: 'Move up' })).toBeDisabled();
-    expect(within(group('Bullet')).getByRole('button', { name: 'Move down' })).toBeEnabled();
+    expect(within(group('Bullet')).getByRole('button', { name: 'Move bullet up' })).toBeDisabled();
+    expect(within(group('Bullet')).getByRole('button', { name: 'Move bullet down' })).toBeEnabled();
     expect(within(strip()).getByRole('button', { name: 'Remove section' })).toBeEnabled();
     focusText(doc, 'experience.0.title');
     expect(within(strip()).queryByRole('group', { name: 'Bullet' })).toBeNull();
@@ -195,7 +195,7 @@ describe('The strip above the page', () => {
     open();
     const doc = await frameDoc();
     const first = focusText(doc, 'experience.0.bullets.0', 1);
-    await press('Bullet', 'Add below');
+    await press('Bullet', 'Add bullet below');
     await settle();
     expect(bullets()).toEqual(['one', '', 'two']);
     expect(edit(doc, 'experience.0.bullets.1')).not.toBeNull();
@@ -211,11 +211,11 @@ describe('The strip above the page', () => {
     open();
     const doc = await frameDoc();
     focusText(doc, 'experience.0.bullets.0');
-    await press('Bullet', 'Move down');
+    await press('Bullet', 'Move bullet down');
     await settle();
     expect(bullets()).toEqual(['two', 'one']);
     expect(doc.activeElement).toBe(edit(doc, 'experience.0.bullets.1'));
-    await press('Bullet', 'Remove');
+    await press('Bullet', 'Remove bullet');
     await settle();
     expect(bullets()).toEqual(['two']);
     expect(doc.activeElement).toBe(edit(doc, 'experience.0.bullets.0'));
@@ -248,8 +248,8 @@ describe('The strip above the page', () => {
     await press('Company', 'Add another company below');
     await settle();
     expect(draftNow()?.experience).toHaveLength(2);
-    expect(doc.activeElement).toBe(edit(doc, 'experience.1.company'));
-    await press('Position', 'Add at this company');
+    expect(doc.activeElement).toBe(edit(doc, 'experience.1.title'));
+    await press('Position', 'Add position at this company');
     await settle();
     expect(draftNow()?.experience).toHaveLength(3);
     expect(draftNow()?.experience?.[2].employer_group).toBeTruthy();
@@ -282,11 +282,11 @@ describe('The strip above the page', () => {
     const doc = await frameDoc();
     focusText(doc, 'experience.0.bullets.0');
     manual = true;
-    await press('Bullet', 'Add below');
-    expect(within(group('Bullet')).getByRole('button', { name: 'Add below' })).toBeDisabled();
-    expect(within(strip()).getByRole('button', { name: 'Remove section' })).toBeDisabled();
+    await press('Bullet', 'Add bullet below');
+    expect(within(group('Bullet')).getByRole('button', { name: 'Add bullet below' })).toHaveAttribute('aria-disabled', 'true');
+    expect(within(strip()).getByRole('button', { name: 'Remove section' })).toHaveAttribute('aria-disabled', 'true');
     await answer(0);
-    expect(within(group('Bullet')).getByRole('button', { name: 'Add below' })).toBeEnabled();
+    expect(within(group('Bullet')).getByRole('button', { name: 'Add bullet below' })).not.toHaveAttribute('aria-disabled');
   });
 });
 
@@ -372,10 +372,10 @@ describe('Typing while the new page is on its way', () => {
     expect(questions.length).toBe(2);
     // the answer for the older structure is not used
     await answer(0);
-    expect(within(group('Bullet')).getByRole('button', { name: 'Add below' })).toBeDisabled();
+    expect(within(group('Bullet')).getByRole('button', { name: 'Add bullet below' })).toHaveAttribute('aria-disabled', 'true');
     await answer(1);
     expect(doc.activeElement).toBe(edit(doc, 'experience.0.bullets.2'));
-    expect(within(group('Bullet')).getByRole('button', { name: 'Add below' })).toBeEnabled();
+    expect(within(group('Bullet')).getByRole('button', { name: 'Add bullet below' })).toBeEnabled();
   });
 
   it('Backspace in the empty new line takes it away again, before any page came', async () => {
@@ -412,7 +412,7 @@ describe('Typing while the new page is on its way', () => {
     open();
     const doc = await frameDoc();
     focusText(doc, 'experience.0.bullets.1');
-    await press('Bullet', 'Add below');
+    await press('Bullet', 'Add bullet below');
     await settle();
     expect(bullets()).toEqual(['one', 'two', '']);
     manual = true;
@@ -430,11 +430,11 @@ describe('Saving what was added', () => {
     open();
     const doc = await frameDoc();
     focusText(doc, 'experience.0.bullets.0');
-    await press('Bullet', 'Add below');
+    await press('Bullet', 'Add bullet below');
     await settle();
     const bar = screen.getByTestId('save-bar');
     expect(within(bar).queryByText('Not saved yet')).toBeNull();
-    expect(within(bar).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
     expect(within(bar).getByRole('button', { name: 'Undo' })).toBeEnabled();
   });
 
@@ -450,5 +450,137 @@ describe('Saving what was added', () => {
     expect(getText(draftNow(), 'awards.0.title')).toBe('Best');
     expect(draftNow()?.awards).toEqual([{ title: 'Best' }]);
     expect(screen.queryByText('Not saved yet')).toBeNull();
+  });
+});
+
+describe('Fixes found in the browser', () => {
+  it('keeps the letters typed on the button of an empty section before its new page is there', async () => {
+    open();
+    const doc = await frameDoc();
+    manual = true;
+    const add = doc.querySelector('[data-add-button]') as HTMLButtonElement;
+    act(() => add.focus());
+    await act(async () => void fireEvent.click(add));
+    expect(draftNow()?.awards).toEqual([{ title: '', issuer: '', date: '' }]);
+    expect(doc.activeElement).toBe(add);
+    act(() => void fireEvent.keyDown(add, { key: 'h' }));
+    act(() => void fireEvent.keyDown(add, { key: 'i' }));
+    expect(getText(draftNow(), 'awards.0.title')).toBe('hi');
+    await answer(0);
+    expect(doc.activeElement).toBe(edit(doc, 'awards.0.title'));
+    expect(edit(doc, 'awards.0.title').textContent).toBe('hi');
+  });
+
+  it('keeps what is typed with the focus in the strip, but not the key of the press still held down', async () => {
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.bullets.0');
+    key(edit(doc, 'experience.0.bullets.0'), 'F10', { altKey: true });
+    const button = document.activeElement as HTMLButtonElement;
+    manual = true;
+    await act(async () => void fireEvent.click(within(group('Bullet')).getByRole('button', { name: 'Add bullet below' })));
+    const strip1 = within(group('Bullet')).getByRole('button', { name: 'Add bullet below' });
+    act(() => strip1.focus());
+    act(() => void fireEvent.keyDown(strip1, { key: 'y' }));
+    act(() => void fireEvent.keyDown(strip1, { key: ' ' }));
+    act(() => void fireEvent.keyDown(strip1, { key: 'z' }));
+    act(() => void fireEvent.keyDown(strip1, { key: ' ', repeat: true }));
+    act(() => void fireEvent.keyDown(strip1, { key: 'Enter', repeat: true }));
+    expect(bullets()).toEqual(['one', 'y z', 'two']);
+    void button;
+    await answer(0);
+  });
+
+  it('types into every position of a heading after the company was moved, and they stay one company', async () => {
+    server = {
+      ...base(),
+      content: {
+        summary: 'Hello',
+        experience: [
+          { company: 'Acme', title: 'a', employer_group: 'g' },
+          { company: 'Acme', title: 'b', employer_group: 'g' },
+          { company: 'Zed', title: 'c' },
+        ],
+      },
+    };
+    const heading = (c: Obj) => {
+      const e = c.experience ?? [];
+      const names = e.map((p, i) => `<span data-edit="experience.${i}.title">${p.title}</span>`);
+      return `<!doctype html><html><head>${CSP}</head><body><div data-company="${e.map((p, i) => (p.employer_group ? i : -1)).filter((i) => i >= 0).join(' ')}"><span data-edit="experience.${e.findIndex((p) => p.employer_group)}.company" data-with="${e
+        .map((p, i) => (p.employer_group ? `experience.${i}.company` : ''))
+        .filter(Boolean)
+        .slice(1)
+        .join(' ')}">${e.find((p) => p.employer_group)?.company}</span></div><div data-company="${e.findIndex((p) => !p.employer_group)}"><span data-edit="experience.${e.findIndex((p) => !p.employer_group)}.company">Zed</span></div>${names.join('')}</body></html>`;
+    };
+    viewResume.mockImplementation(async (_id, c) => ({ html: heading(c as Obj) }));
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.company');
+    manual = true;
+    viewResume.mockImplementation((_id, c) => new Promise((resolve) => questions.push({ content: clone(c as Obj), resolve: () => resolve({ html: heading(c as Obj) }), reject: () => {} })));
+    await press('Company', 'Move company down');
+    expect(draftNow()?.experience?.map((p) => p.company)).toEqual(['Zed', 'Acme', 'Acme']);
+    beforeInput(doc, edit(doc, 'experience.0.company'), 'insertText', '!');
+    expect(draftNow()?.experience?.map((p) => p.company)).toEqual(['Zed', 'Acme!', 'Acme!']);
+    await answer(0);
+    // leaving the text settles all of them: still one company
+    act(() => (document.activeElement as HTMLElement)?.blur?.());
+    const exp = draftNow()?.experience ?? [];
+    expect(exp[1].employer_group).toBeTruthy();
+    expect(exp[1].employer_group).toBe(exp[2].employer_group);
+  });
+
+  it('holds after the Undo of a move, and not after the Undo of typing', async () => {
+    open();
+    const doc = await frameDoc();
+    focusText(doc, 'experience.0.bullets.0');
+    await press('Bullet', 'Move bullet down');
+    await settle();
+    expect(bullets()).toEqual(['two', 'one']);
+    manual = true;
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+    expect(bullets()).toEqual(['one', 'two']);
+    expect(beforeInput(doc, edit(doc, 'experience.0.bullets.0'), 'insertText', 'q').defaultPrevented).toBe(true);
+    expect(bullets()).toEqual(['oneq', 'two']);
+    await answer(0);
+    // plain typing and its undo: no waiting
+    manual = false;
+    typeInto(doc, 'summary', 'Hello!');
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+    expect(getText(draftNow(), 'summary')).toBe('Hello');
+    focusText(doc, 'summary');
+    expect(beforeInput(doc, edit(doc, 'summary'), 'insertText', 'q').defaultPrevented).toBe(false);
+  });
+
+  it('keeps what is typed while a save answers with a page without the empty lines', async () => {
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'summary', 'Hello!');
+    focusText(doc, 'experience.0.bullets.1');
+    manual = true;
+    key(edit(doc, 'experience.0.bullets.1'), 'Enter');
+    expect(bullets()).toEqual(['one', 'two', '']);
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    await settle();
+    expect(saveContent).toHaveBeenCalledTimes(1);
+    beforeInput(doc, edit(doc, 'experience.0.bullets.1'), 'insertText', 'abc');
+    expect(bullets()).toEqual(['one', 'two', 'abc']);
+  });
+
+  it('never drops typed text: the nearest place takes it when the draft was discarded meanwhile', async () => {
+    open();
+    const doc = await frameDoc();
+    typeInto(doc, 'summary', 'Hello!');
+    focusText(doc, 'experience.0.bullets.1');
+    manual = true;
+    key(edit(doc, 'experience.0.bullets.1'), 'Enter');
+    expect(bullets()).toEqual(['one', 'two', '']);
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Discard' })));
+    const confirm = screen.getAllByRole('button', { name: 'Discard' }).pop()!;
+    await act(async () => void fireEvent.click(confirm));
+    await settle();
+    expect(drafts.get('resume:r1')).toBeUndefined();
+    beforeInput(doc, edit(doc, 'experience.0.bullets.1'), 'insertText', 'k');
+    expect(bullets()).toEqual(['one', 'twok']);
   });
 });

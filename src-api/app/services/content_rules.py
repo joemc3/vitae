@@ -418,10 +418,38 @@ def tidied(kind: str, content: dict) -> dict:
         elif section.kind == "dict":
             kept = _trimmed_entry(section.fields, raw)
         else:
-            kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None] or None
+            kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None]
+            if name == "experience":
+                kept = _without_empty_positions(kept)
+            kept = kept or None
         if kept is not None:
             out[name] = kept
     return out
+
+
+_NO_OWN_TEXT = frozenset({"company", GROUP_FIELD, "current"})
+
+
+def _without_empty_positions(entries: list[dict]) -> list[dict]:
+    """A position that says nothing of its own goes: "add at this company" left unfilled.
+
+    Only `company`, `employer_group` and `current` in it, and its group shared with another entry of
+    the list. When every entry of a group is like that, the first stays. One alone in its group, or
+    with none, stays.
+    """
+    members: dict[str, list[int]] = {}
+    for i, entry in enumerate(entries):
+        if entry.get(GROUP_FIELD):
+            members.setdefault(entry[GROUP_FIELD], []).append(i)
+    drop: set[int] = set()
+    for indexes in members.values():
+        if len(indexes) < 2:
+            continue
+        empty = [i for i in indexes if set(entries[i]) <= _NO_OWN_TEXT]
+        if len(empty) == len(indexes):
+            empty = empty[1:]
+        drop.update(empty)
+    return [e for i, e in enumerate(entries) if i not in drop]
 
 
 def check(kind: str, content: object) -> dict:
