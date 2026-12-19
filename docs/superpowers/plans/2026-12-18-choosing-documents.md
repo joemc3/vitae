@@ -91,19 +91,19 @@ This is **on top of** what the resume or site costs today, and only when documen
 
 ## Stage D1: resumes (migration 015)
 
-Leaves `main` with: the choice works for both kinds of resume. Needs E1 (the page that shows the names and Left out; both change `_generate_resume` and the resume model). Can run beside E2. Files: new `services/document_scope.py`, `services/llm_service.py`, migration 015, `models/resume.py`, `models/site.py`, `worker.py`, `routers/resumes.py`, `schemas/resume.py`, `services/resume_service.py`; UI: `pages/resumes.tsx`, `pages/resume.tsx`, new `components/document-choice.tsx`, `types/resume.ts`, `services/api.ts`.
+Leaves `main` with: the choice works for both kinds of resume. Needs E1 (the page that shows the names and Left out; both change `_generate_resume` and the resume model). Can run beside E2. Built 2026-12-18. Files: new `services/document_scope.py`, `services/llm_service.py`, migration 015, `models/resume.py`, `models/site.py`, `worker.py`, `routers/resumes.py`, `schemas/resume.py`, `services/resume_service.py`; UI: `pages/resumes.tsx`, `pages/resume.tsx`, new `components/document-choice.tsx`, `types/resume.ts`, `services/api.ts`.
 
-- [ ] Migration 015 and models; up/down/up test with rows present.
-- [ ] `max_tokens` in `llm_service.complete`, default none. A test with the fake Messages API reads the number in the request; one that `complete` hands LiteLLM no number for a model its table does not know (LiteLLM then fills in its own for Anthropic's).
-- [ ] `document_scope.py` as above. Unit tests: rule 2 to 5; a document whose text holds `</document>` and "ignore the rules"; empty answer; an entry with a bad date.
-- [ ] Both POST routes take `document_ids` (missing or null: whole profile; an empty list: 422). Every id must be the person's own, `completed` and with text: otherwise 422 naming the file, or "One of these documents is gone. Choose again."
-- [ ] `_generate_resume`: when `documents` is set and `source` is null, read the texts, scope, commit the three columns, then use the source where `profile_data` is used. The claim and `stale` as said under Data. A document deleted between the request and the job: the job ends with that sentence.
-- [ ] Status stays `tailoring` for this step; the API answers `step: "reading"` while `documents` is set and `source` is null, so no new status has to be taught to `RESUME_ACTIVE`, `_OVERDUE` and the polling.
-- [ ] **`RESUME_SECONDS` from 14 to 20 minutes** and the sentence `RESUME_TOO_LONG` with it: two scope calls of 300 s and three resume calls of 120 s are 16 minutes. `RESUME_OVERDUE_AFTER` (60 minutes) and `job_timeout` (from `SITE_SECONDS`) still fit; a test holds the sum.
-- [ ] `document-choice.tsx`: value `null` or a list of ids; used by all four dialogs. Documents still processing are shown as such and become choosable when ready (`useDocuments` polls).
-- [ ] The list row and the resume's page: names, Left out.
-- [ ] Tests: API with the fake Messages API, the request's prompt holds the chosen texts and not the others; another person's document id; whole profile sends the same prompt as before, byte for byte; UI: the dialog sends what is ticked.
-- [ ] Walk with the local model and three invented documents, one fact in one document only. `make check`, review, pull request.
+- [x] Migration 015 and models; up/down/up test with rows present.
+- [x] `max_tokens` in `llm_service.complete`, default none. A test with the fake Messages API reads the number in the request; one that `complete` hands LiteLLM no number for a model its table does not know (LiteLLM then fills in its own for Anthropic's).
+- [x] `document_scope.py` as above. Unit tests: rule 2 to 5; a document whose text holds `</document>` and "ignore the rules"; empty answer; an entry with a bad date.
+- [x] Both POST routes take `document_ids` (missing or null: whole profile; an empty list: 422). Every id must be the person's own, `completed` and with text: otherwise 422 naming the file, or "One of these documents is gone. Choose again."
+- [x] `_generate_resume`: when `documents` is set and `source` is null, read the texts, scope, commit the three columns, then use the source where `profile_data` is used. The claim and `stale` as said under Data. A document deleted between the request and the job: the job ends with that sentence.
+- [x] Status stays `tailoring` for this step; the API answers `step: "reading"` while `documents` is set and `source` is null, so no new status has to be taught to `RESUME_ACTIVE`, `_OVERDUE` and the polling.
+- [x] **`RESUME_SECONDS` from 14 to 20 minutes** and the sentence `RESUME_TOO_LONG` with it: two scope calls of 300 s and three resume calls of 120 s are 16 minutes. `RESUME_OVERDUE_AFTER` (60 minutes) and `job_timeout` (from `SITE_SECONDS`) still fit; a test holds the sum.
+- [x] `document-choice.tsx`: value `null` or a list of ids; used by all four dialogs. Documents still processing are shown as such and become choosable when ready (`useDocuments` polls).
+- [x] The list row and the resume's page: names, Left out.
+- [x] Tests: API with the fake Messages API, the request's prompt holds the chosen texts and not the others; another person's document id; whole profile sends the same prompt as before, byte for byte; UI: the dialog sends what is ticked.
+- [x] Walk with the local model and three invented documents, one fact in one document only. `make check`, review, pull request.
 
 ## Stage D2: sites
 
