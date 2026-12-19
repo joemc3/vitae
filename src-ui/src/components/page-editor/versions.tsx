@@ -273,6 +273,10 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             </div>
           )}
 
+          </div>
+
+          {/* What speaks about the buttons stands beside them, not under the whole page. */}
+          <div className="space-y-2 border-t px-4 pt-3 empty:hidden sm:px-6">
           {alreadyDone && <p className="text-sm">That version was put back. It is the {word} now.</p>}
           {same && !alreadyDone && (
             <p className="text-sm">This version is the same as the {word} now. Nothing would change.</p>
@@ -283,10 +287,10 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
             </Alert>
           )}
           {why && <p className="text-sm text-muted-foreground">{why}</p>}
-          {p.publish && !alreadyDone && (
+          {p.publish && !alreadyDone && !why && (
             <p className="text-sm text-muted-foreground">Visitors to your portfolio download this PDF.</p>
           )}
-          {!alreadyDone && (
+          {!alreadyDone && !why && (
             <p className="text-sm text-muted-foreground">
               The {word} as it is now is kept first, so this can be undone.
             </p>
@@ -294,7 +298,7 @@ export function EarlierVersions<S extends StoredState>(p: EarlierVersionsProps<S
 
           </div>
 
-          <DialogFooter className="gap-2 border-t p-4 sm:gap-2 sm:space-x-0 sm:p-6">
+          <DialogFooter className="gap-2 p-4 pt-3 sm:gap-2 sm:space-x-0 sm:px-6">
             <Button variant="outline" onClick={close} disabled={putting}>
               Close
             </Button>
