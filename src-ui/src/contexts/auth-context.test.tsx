@@ -89,6 +89,13 @@ it('an explicit log out takes the kept Profile forms with it', async () => {
   expect(sessionStorage.getItem('unrelated')).toBe('stays');
 });
 
+it('an explicit log out takes the kept drafts with it', async () => {
+  sessionStorage.setItem('vitae.draft.1.resume.r1', '{}');
+  await open('token');
+  fireEvent.click(screen.getByText('out'));
+  expect(sessionStorage.getItem('vitae.draft.1.resume.r1')).toBeNull();
+});
+
 it('the sign-in page takes a person who is signed in to the app', async () => {
   await open('token');
   expect(screen.getByText('the app')).toBeInTheDocument();

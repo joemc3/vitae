@@ -22,6 +22,8 @@ export interface ResumeResponse {
   on_portfolio?: boolean;
   /** The server's pick: the general resume PDF the portfolio offers once it is generated. */
   newest_general: boolean;
+  /** The PDF does not show the last saved text. Missing from an older API. */
+  pdf_behind?: boolean;
   job_posting_id: string | null;
   job_posting_title: string | null;
   generated_at: string | null;
@@ -63,4 +65,6 @@ export interface ResumeContentResponse {
   render_error: string | null;
   pages: number | null;
   page_target: number;
+  /** A new PDF of this resume becomes public at once. Missing from an older API. */
+  public?: boolean;
 }

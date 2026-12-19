@@ -1,5 +1,9 @@
 import { Link, useParams } from 'react-router-dom';
-import { useResume, useResumeContent, useResumeView } from '@/hooks/use-resumes';
+import { useResume, useResumeContent } from '@/hooks/use-resumes';
+import { useResumeEditor } from '@/hooks/use-resume-editor';
+import { useDrafts } from '@/contexts/drafts-context';
+import { draftKey } from '@/lib/draft-storage';
+import { SaveBar } from '@/components/page-editor/save-bar';
 import { downloadResume } from '@/services/api';
 import { PageFrame } from '@/components/page-editor/frame';
 import { StaleResumeNote } from '@/components/stale-resume-note';
@@ -54,12 +58,19 @@ function BackLink() {
   );
 }
 
+// One resume at a time: another one starts the page again.
 export default function ResumePage() {
   const { id = '' } = useParams<{ id: string }>();
+  return <ResumeView key={id} id={id} />;
+}
+
+function ResumeView({ id }: { id: string }) {
   const resume = useResume(id);
   const r = resume.data;
   const content = useResumeContent(id, r?.status === 'ready');
-  const view = useResumeView(id, content.data?.content);
+  const editor = useResumeEditor(id, content.data);
+  const drafts = useDrafts();
+  const key = draftKey('resume', id);
 
   // Asking again in the background may fail while the page is already there: it stays, unless the
   // resume is gone.
@@ -68,6 +79,14 @@ export default function ResumePage() {
       <div className="space-y-4">
         <BackLink />
         <Problem error={resume.error} onTryAgain={() => void resume.refetch()} />
+        {statusOf(resume.error) === 404 && drafts.get(key) && (
+          <div className="space-y-2">
+            <p className="text-sm">Your unsaved changes to it cannot be saved any more.</p>
+            <Button variant="outline" onClick={() => drafts.forget(key)}>
+              Discard them
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
@@ -82,11 +101,14 @@ export default function ResumePage() {
     );
   }
 
-  const textProblem = (content.data ? null : content.error) ?? (view.data ? null : view.error);
+  const textProblem = (content.data ? null : content.error) ?? (editor.view ? null : editor.viewError);
   const heading =
     r.type === 'general' ? 'General resume' : (r.job_posting_title ?? 'Targeted resume');
-  const pages = content.data?.pages ?? r.actual_pages;
+  const c = content.data;
+  const pages = c?.pages ?? r.actual_pages;
   const asked = r.page_target;
+  const updating = !!c && c.pdf_revision < c.revision && !c.render_error;
+  const renderError = c?.render_error ?? null;
 
   return (
     <div className="space-y-4">
@@ -108,10 +130,18 @@ export default function ResumePage() {
           <StaleResumeNote resume={r} className="text-sm text-muted-foreground" />
         </div>
         {r.status === 'ready' && (
-          <Button variant="outline" onClick={() => downloadResume(r.id)}>
-            <Download className="mr-2 h-4 w-4" />
-            Download PDF
-          </Button>
+          <div className="flex flex-col items-start gap-1 sm:items-end">
+            <Button variant="outline" disabled={updating} onClick={() => downloadResume(r.id)}>
+              <Download className="mr-2 h-4 w-4" />
+              Download PDF
+            </Button>
+            {editor.unsaved && (
+              <p className="text-xs text-muted-foreground">The PDF does not have your unsaved changes.</p>
+            )}
+            {renderError && !updating && (
+              <p className="text-xs text-muted-foreground">This PDF is the one before your last changes.</p>
+            )}
+          </div>
         )}
       </div>
 
@@ -135,15 +165,52 @@ export default function ResumePage() {
           // Only the text cannot be shown: the PDF is there, with its Download above.
           <Problem
             error={textProblem}
-            onTryAgain={() => void (content.data ? view.refetch() : content.refetch())}
+            onTryAgain={() => (content.data ? editor.ask() : void content.refetch())}
           />
-        ) : view.data ? (
-          <div className="mx-auto w-full max-w-[860px] border bg-white shadow-md">
-            <PageFrame html={view.data.html} title={heading} />
-          </div>
+        ) : editor.view ? (
+          <>
+            <p className="text-sm text-muted-foreground">Click a text to change it.</p>
+            <div className="mx-auto w-full max-w-[860px] border bg-white shadow-md">
+              <PageFrame
+                html={editor.view.html}
+                drawnFor={editor.view.content}
+                title={heading}
+                draft={{ content: editor.content, shape: editor.shape }}
+                locked={editor.locked}
+                onText={editor.onText}
+                onLeave={editor.onLeave}
+                onUndo={editor.onUndo}
+                onRedo={editor.onRedo}
+                focusPath={editor.focusPath}
+              />
+            </div>
+          </>
         ) : (
           <Skeleton className="mx-auto h-96 w-full max-w-[860px]" />
         ))}
+
+      {r.status === 'ready' && c && (
+        <SaveBar
+          unsaved={editor.unsaved}
+          saving={editor.saving}
+          canUndo={editor.canUndo}
+          canRedo={editor.canRedo}
+          publish={c.public === true}
+          conflict={editor.conflict}
+          notice={editor.notice}
+          problems={editor.problems}
+          drawFailed={!!editor.viewError && !!editor.view}
+          pdf={{ updating, renderError, pages: c.pages, pageTarget: c.page_target, show: editor.saved || updating || !!renderError }}
+          onUndo={editor.onUndo}
+          onRedo={editor.onRedo}
+          onDiscard={editor.discard}
+          onSave={() => void editor.save()}
+          onSaveInstead={() => void editor.save(true)}
+          onLoadStored={() => void editor.loadStored()}
+          onTryDraw={() => editor.ask()}
+          onMakePdf={() => void editor.renderAgain()}
+        />
+      )}
     </div>
   );
 }

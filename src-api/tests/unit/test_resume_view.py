@@ -45,7 +45,7 @@ class _Head(HTMLParser):
 def marks_of(html: str) -> list[tuple[str, str]]:
     """Every `data-edit` span's path and text. A span never holds another mark."""
     found = []
-    for match in re.finditer(r'<span data-edit="([^"]*)">(.*?)</span>', html, re.DOTALL):
+    for match in re.finditer(r'<span data-edit="([^"]*)"(?: data-with="[^"]*")?>(.*?)</span>', html, re.DOTALL):
         assert "<" not in match.group(2), "a mark holds a tag"
         found.append((match.group(1), match.group(2)))
     return found
@@ -53,7 +53,7 @@ def marks_of(html: str) -> list[tuple[str, str]]:
 
 def unmarked(html: str) -> str:
     """The page without its marks: the opening tag and its own closing tag go, nothing else."""
-    return re.sub(r'<span data-edit="[^"]*">(.*?)</span>', r"\1", html, flags=re.DOTALL)
+    return re.sub(r'<span data-edit="[^"]*"(?: data-with="[^"]*")?>(.*?)</span>', r"\1", html, flags=re.DOTALL)
 
 
 def without_the_views_additions(html: str) -> str:

@@ -46,6 +46,8 @@ import {
 import { downloadResume } from '@/services/api';
 import { formatDate } from '@/lib/format-date';
 import { StaleResumeNote } from '@/components/stale-resume-note';
+import { useDrafts } from '@/contexts/drafts-context';
+import { draftKey } from '@/lib/draft-storage';
 import { Link } from 'react-router-dom';
 import type { ResumeResponse } from '@/types/resume';
 
@@ -93,6 +95,7 @@ export default function ResumesPage() {
   const genGeneral = useGenerateGeneralResume();
   const genTargeted = useGenerateTargetedResume();
   const deleteMut = useDeleteResume();
+  const drafts = useDrafts();
 
   const [showGeneralDialog, setShowGeneralDialog] = useState(false);
   const [showTargetedDialog, setShowTargetedDialog] = useState(false);
@@ -135,7 +138,9 @@ export default function ResumesPage() {
 
   const confirmDelete = () => {
     if (deleteTarget) {
-      deleteMut.mutate(deleteTarget.id);
+      const id = deleteTarget.id;
+      // The draft goes only when the server has said the resume is deleted.
+      deleteMut.mutate(id, { onSuccess: () => drafts.forget(draftKey('resume', id)) });
       setDeleteTarget(null);
     }
   };
@@ -232,6 +237,14 @@ export default function ResumesPage() {
                         resume={resume}
                         className="mt-1 text-xs text-muted-foreground"
                       />
+                      {drafts.isUnsaved(draftKey('resume', resume.id)) && (
+                        <p className="mt-1 text-xs font-medium">Not saved yet</p>
+                      )}
+                      {resume.pdf_behind && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          The PDF does not show your last changes yet.
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="capitalize">{resume.theme}</TableCell>
                     <TableCell>

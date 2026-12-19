@@ -15,6 +15,24 @@ from app.models.site import Site
 GENERAL_FOLDER = "general"
 
 
+# The states of a resume a worker is still on (app.worker.RESUME_ACTIVE).
+BEING_MADE = ("queued", "tailoring", "rendering")
+STILL_BEING_MADE = "This resume is still being made."
+NO_TEXT = "This resume has no text to show. Delete it and make it again."
+
+
+def openable_refusal(resume: Resume) -> tuple[int, str] | None:
+    """Why a resume's text cannot be opened or saved: the HTTP status and the sentence; None when it can.
+
+    One place for the page's calls (`GET`/`PUT` content, view, render), so that they answer alike.
+    """
+    if resume.status in BEING_MADE:
+        return 409, STILL_BEING_MADE
+    if resume.status != "ready" or resume.tailored_content is None:
+        return 404, NO_TEXT
+    return None
+
+
 def resume_pdf_path(user_id: uuid.UUID, resume_id: uuid.UUID, general: bool) -> Path:
     folder = Path(settings.output_dir) / "resumes" / str(user_id)
     if general:
@@ -74,6 +92,27 @@ async def portfolio_resume_id(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID
         return None
     folder = Path(settings.output_dir) / output_path
     return resume.id if await asyncio.to_thread(_page_links_to_resume, folder) else None
+
+
+def _folder_has_pdf(folder: Path) -> bool:
+    return (folder / "resume.pdf").is_file()
+
+
+async def is_public(db: AsyncSession, resume: Resume) -> bool:
+    """Whether this resume's PDF is what stands at the public address of the person's portfolio.
+
+    A new PDF of such a resume becomes public at once. It is looser than `portfolio_resume_id`:
+    a portfolio made before its resume has the PDF at its address without a link to it.
+    """
+    output_path = (
+        await db.execute(select(Site.output_path).where(Site.user_id == resume.user_id, Site.type == "portfolio"))
+    ).scalar_one_or_none()
+    if output_path is None:
+        return False
+    newest = await newest_general_resume(db, resume.user_id)
+    if newest is None or newest.id != resume.id:
+        return False
+    return await asyncio.to_thread(_folder_has_pdf, Path(settings.output_dir) / output_path)
 
 
 async def has_public_resume(db: AsyncSession, user_id: uuid.UUID) -> bool:
@@ -139,7 +178,10 @@ async def get_resume(
     db: AsyncSession, resume_id: uuid.UUID, user_id: uuid.UUID
 ) -> Resume | None:
     result = await db.execute(
-        select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
+        select(Resume)
+        .where(Resume.id == resume_id, Resume.user_id == user_id)
+        # After a rollback or another request's write the object may be old.
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 

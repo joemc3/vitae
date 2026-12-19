@@ -595,6 +595,19 @@ export async function viewResume(id: string, content: ResumeContent): Promise<{ 
   return res.data;
 }
 
+export async function saveResumeContent(
+  id: string,
+  body: { revision: number; content: ResumeContent; reason: 'edit' }
+): Promise<ResumeContentResponse> {
+  const res = await api.put<ResumeContentResponse>(`/api/resumes/${id}/content`, body);
+  return res.data;
+}
+
+export async function renderResume(id: string): Promise<ResumeContentResponse> {
+  const res = await api.post<ResumeContentResponse>(`/api/resumes/${id}/render`);
+  return res.data;
+}
+
 export async function generateGeneralResume(
   data: GeneralResumeRequest
 ): Promise<ResumeResponse> {

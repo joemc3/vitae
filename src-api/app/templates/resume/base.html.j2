@@ -58,7 +58,7 @@
         </div>
         {% else %}
         <div class="employer">
-            {% if group.company %}<div class="employer-name">{{ edit(group.company, "experience", group.company_index, "company") }}</div>{% endif %}
+            {% if group.company %}<div class="employer-name">{{ edit(group.company, "experience", group.company_index, "company", shared=group.shares) }}</div>{% endif %}
             {% for exp in group.positions %}
             <div class="position">
                 <div class="entry-header">

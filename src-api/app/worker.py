@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -40,7 +41,7 @@ from app.services.public_files import (
     remove_files_of_deleted_site,
     settle_published_resumes,
 )
-from app.services.resume_service import has_public_resume, resume_pdf_path
+from app.services.resume_service import GENERAL_FOLDER, has_public_resume, resume_pdf_path
 from app.services.site_generator import build_input_json, cleanup_generation_dir, run_generator, write_input_file
 from app.services.resume_generator import (
     build_general_prompt,
@@ -51,6 +52,7 @@ from app.services.resume_generator import (
     render_resume_html,
     render_pdf,
     count_pdf_pages,
+    stored_content,
 )
 
 configure_app_logging()
@@ -63,6 +65,8 @@ logger = logging.getLogger(__name__)
 SITE_SECONDS = 30 * 60
 RESUME_SECONDS = 14 * 60
 DOCUMENT_SECONDS = 10 * 60
+# A new PDF from stored text: no AI, one render. The wait for another render of the same resume counts.
+RENDER_SECONDS = 120
 
 
 def get_redis_settings() -> RedisSettings:
@@ -403,6 +407,8 @@ class _ResumeRun:
     user_id: uuid.UUID | None = None
     general: bool | None = None
     pdf_path: Path | None = None
+    # A render job: the revision it set out to make a PDF of.
+    revision: int | None = None
 
 
 async def generate_resume_job(ctx, resume_id: str, general: bool | None = None):
@@ -583,8 +589,129 @@ async def _generate_resume(ctx, run: _ResumeRun):
             await session.commit()
 
 
+RENDER_FAILED = (
+    "The new PDF could not be made because of an unexpected problem. "
+    "Press Make the PDF again; if it fails again, the server's log has the details."
+)
+RENDER_TOO_LONG = "Making the new PDF took more than 2 minutes and was stopped. Press Make the PDF again."
+_render_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+async def render_resume_job(ctx, resume_id: str):
+    """Make a resume's PDF again from the text it holds. No AI call, and `status` stays `ready`.
+
+    The old PDF, and the public copy of it, stay until the new one is made; a failure only
+    writes `render_error`.
+    """
+    run = _ResumeRun(uuid.UUID(resume_id))
+    try:
+        try:
+            async with asyncio.timeout(RENDER_SECONDS):
+                # A save made while the PDF is made queues another job; this one waits its turn.
+                async with _render_locks.setdefault(resume_id, asyncio.Lock()):
+                    await _render_resume(ctx, run)
+        except TimeoutError:
+            logger.error(f"The new PDF of resume {resume_id} ran out of time")
+            await _record_render_failure(ctx, run, RENDER_TOO_LONG)
+        except Exception as e:
+            # The class only: WeasyPrint's or Jinja's message may quote the person's text.
+            logger.error(f"The new PDF of resume {resume_id} failed: {type(e).__name__}")
+            await _record_render_failure(ctx, run, RENDER_FAILED)
+    finally:
+        await _settle_resume(ctx, run)
+
+
+async def _record_render_failure(ctx, run: _ResumeRun, sentence: str) -> None:
+    """Say why, only where the row is still at the revision that was tried and its PDF is behind it.
+
+    A newer save has its own job; its answer is not covered by an older one's failure.
+    """
+    if run.revision is None:
+        return
+    try:
+        async with ctx["session_factory"]() as session:
+            await session.execute(
+                update(Resume)
+                .where(
+                    Resume.id == run.resume_id,
+                    Resume.status == "ready",
+                    Resume.revision == run.revision,
+                    Resume.pdf_revision < run.revision,
+                )
+                .values(render_error=sentence)
+            )
+            await session.commit()
+    except Exception as e:
+        logger.error(f"Could not record the failed PDF of resume {run.resume_id}: {type(e).__name__}")
+
+
+async def _render_resume(ctx, run: _ResumeRun) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        found = (
+            await session.execute(
+                select(
+                    Resume.user_id,
+                    Resume.status,
+                    Resume.revision,
+                    Resume.pdf_revision,
+                    Resume.tailored_content,
+                    Resume.theme,
+                    Resume.file_path,
+                )
+                .where(Resume.id == run.resume_id)
+            )
+        ).first()
+    if found is None or found.status != "ready" or found.pdf_revision >= found.revision:
+        logger.info(f"Resume {run.resume_id} is gone, not ready or has its PDF; nothing to render")
+        return
+    run.user_id = found.user_id
+    # General or targeted is read from where the file is: the row's job_posting_id is emptied
+    # when a posting is deleted.
+    run.general = found.file_path is not None and Path(found.file_path).parent.name == GENERAL_FOLDER
+    run.revision = found.revision
+    path = Path(found.file_path) if found.file_path else resume_pdf_path(found.user_id, run.resume_id, False)
+
+    content = stored_content(found.tailored_content, found.revision, {})
+    html = render_resume_html(content, content.get("basics") or {}, found.theme)
+    pdf_bytes = await asyncio.to_thread(render_pdf, html)
+    actual_pages = count_pdf_pages(pdf_bytes)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Beside the old file (one disk, so the replace is one step), under a name no one serves.
+    temporary = path.parent / f".render-{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(pdf_bytes)
+        async with session_factory() as session:
+            # The row's lock holds across the numbers, the file and the row: two processes
+            # (a deploy) cannot leave an older PDF under a newer number.
+            row = (
+                await session.execute(
+                    select(Resume)
+                    .where(Resume.id == run.resume_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if row is None or row.status != "ready" or row.pdf_revision >= found.revision:
+                logger.info(f"The new PDF of resume {run.resume_id} is not needed any more")
+                return
+            os.replace(temporary, path)
+            run.pdf_path = path
+            row.actual_pages = actual_pages
+            row.pdf_revision = found.revision
+            if row.revision == found.revision:
+                row.render_error = None
+            if row.file_path is None:
+                row.file_path = str(path)
+            await session.commit()
+        logger.info(f"Made the new PDF of resume {run.resume_id} (revision {found.revision}): {actual_pages} pages")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class WorkerSettings:
-    functions = [parse_document_job, generate_site_job, generate_resume_job]
+    functions = [parse_document_job, generate_site_job, generate_resume_job, render_resume_job]
     # arq's default is 300 s per job, and a job past it is cancelled without its status
     # being set to failed. Each job ends itself at its own limit above, so this only
     # catches a job that cannot: a minute more than the longest of them.

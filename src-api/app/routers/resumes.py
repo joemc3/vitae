@@ -1,9 +1,10 @@
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -17,21 +18,25 @@ from app.schemas.resume import (
     GeneralResumeRequest,
     ResumeContentResponse,
     ResumeResponse,
+    ResumeSaveRequest,
     ResumeViewRequest,
     ResumeViewResponse,
     TargetedResumeRequest,
 )
-from app.services import content_rules, resume_service
+from app.services import content_rules, output_content, resume_service
 from app.services.llm_service import NoModelConfigured, resolve_model
-from app.services.job_queue import enqueue_job, fail_overdue
+from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
 from app.services.resume_generator import render_resume_view, stored_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 
 ENQUEUE_ACTION = "Delete it and make it again"
-# The states of a resume a worker is still on (app.worker.RESUME_ACTIVE).
-BEING_MADE = ("queued", "tailoring", "rendering")
+CHANGED_ELSEWHERE = "This resume was changed somewhere else since you opened it. Your changes were not saved."
+# A new PDF that nobody has reported on this long after it was asked for is not coming
+# (the worker was killed, or the queue was emptied); the page offers to ask again.
+RENDER_LOST_AFTER = timedelta(minutes=10)
+RENDER_LOST = "The new PDF was not made. Press Make the PDF again."
 
 
 def _to_response(
@@ -47,6 +52,7 @@ def _to_response(
         status=resume.status,
         error_message=resume.error_message,
         stale=resume.stale,
+        pdf_behind=resume.status == "ready" and resume.pdf_revision < resume.revision,
         on_portfolio=on_portfolio,
         newest_general=newest_general,
         job_posting_id=str(resume.job_posting_id) if resume.job_posting_id else None,
@@ -208,14 +214,33 @@ async def _openable_resume(db: AsyncSession, resume_id: uuid.UUID, user_id: uuid
     resume = await resume_service.get_resume(db, resume_id, user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
-    if resume.status in BEING_MADE:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This resume is still being made.")
-    if resume.status != "ready" or resume.tailored_content is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="This resume has no text to show. Delete it and make it again.",
-        )
+    refusal = resume_service.openable_refusal(resume)
+    if refusal is not None:
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
     return resume
+
+
+async def _content_answer(db: AsyncSession, resume: Resume) -> ResumeContentResponse:
+    """What the page's calls answer with: the text, the numbers, where the PDF stands. Reads only."""
+    profile_data: object = {}
+    if resume.revision < 1:  # only a row made before contents were kept needs the profile
+        profile = (await db.execute(select(Profile).where(Profile.id == resume.profile_id))).scalar_one_or_none()
+        profile_data = profile.data if profile else {}
+    render_error = resume.render_error
+    if render_error is None and resume.pdf_revision < resume.revision:
+        # Computed, stored nowhere: no job reported, and none has been asked for lately.
+        now = (await db.execute(select(func.clock_timestamp()))).scalar_one()
+        if resume.render_asked_at is None or now - resume.render_asked_at > RENDER_LOST_AFTER:
+            render_error = RENDER_LOST
+    return ResumeContentResponse(
+        content=stored_content(resume.tailored_content, resume.revision, profile_data),
+        revision=resume.revision,
+        pdf_revision=resume.pdf_revision,
+        render_error=render_error,
+        pages=resume.actual_pages,
+        page_target=resume.page_target,
+        public=await resume_service.is_public(db, resume),
+    )
 
 
 @router.get("/{resume_id}/content", response_model=ResumeContentResponse)
@@ -227,15 +252,64 @@ async def get_resume_content(
     """The resume's own text. Reads only: a row made before contents were kept is completed here, not stored."""
     user_id = uuid.UUID(current_user["id"])
     resume = await _openable_resume(db, resume_id, user_id)
-    profile = (await db.execute(select(Profile).where(Profile.id == resume.profile_id))).scalar_one_or_none()
-    return ResumeContentResponse(
-        content=stored_content(resume.tailored_content, resume.revision, profile.data if profile else {}),
-        revision=resume.revision,
-        pdf_revision=resume.pdf_revision,
-        render_error=resume.render_error,
-        pages=resume.actual_pages,
-        page_target=resume.page_target,
-    )
+    return await _content_answer(db, resume)
+
+
+@router.put("/{resume_id}/content", response_model=ResumeContentResponse)
+async def save_resume_content(
+    resume_id: uuid.UUID,
+    request: ResumeSaveRequest,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Store the text as typed (the old one is kept as a version), then ask for the new PDF.
+
+    The same text again is a success that stores nothing, so that a save whose answer was
+    lost can be sent again; another revision than the stored one is a 409.
+    """
+    user_id = uuid.UUID(current_user["id"])
+    try:
+        _, outcome = await output_content.save_resume(
+            db, resume_id, user_id, request.revision, request.content, request.reason
+        )
+    except content_rules.ContentRefused as refused:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=refused.problems)
+    if outcome in (output_content.NOT_FOUND, output_content.REFUSED):
+        await _openable_resume(db, resume_id, user_id)  # raises the answer for it
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=resume_service.STILL_BEING_MADE)
+    if outcome == output_content.CONFLICT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CHANGED_ELSEWHERE)
+    resume = await resume_service.get_resume(db, resume_id, user_id)
+    if resume is None:  # deleted this moment
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
+    if resume.pdf_revision < resume.revision:
+        await enqueue_render(req.app, db, resume)
+        resume = await resume_service.get_resume(db, resume_id, user_id) or resume
+    return await _content_answer(db, resume)
+
+
+@router.post("/{resume_id}/render", response_model=ResumeContentResponse)
+async def render_resume_again(
+    resume_id: uuid.UUID,
+    req: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Make the PDF again from the stored text (after it failed, or was lost). Nothing when it is up to date."""
+    user_id = uuid.UUID(current_user["id"])
+    resume = await _openable_resume(db, resume_id, user_id)
+    if resume.pdf_revision < resume.revision:
+        await db.execute(
+            update(Resume)
+            .where(Resume.id == resume.id, Resume.user_id == user_id)
+            .values(render_error=None, render_asked_at=func.clock_timestamp())
+        )
+        await db.commit()
+        await db.refresh(resume)
+        await enqueue_render(req.app, db, resume)
+        resume = await resume_service.get_resume(db, resume_id, user_id) or resume
+    return await _content_answer(db, resume)
 
 
 @router.post("/{resume_id}/view", response_model=ResumeViewResponse)

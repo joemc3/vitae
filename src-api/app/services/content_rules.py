@@ -401,17 +401,16 @@ def _trimmed_entry(fields: dict, entry: dict) -> dict | None:
     return out if any(fields[name] in ("text", "list") for name in out) else None
 
 
-def check(kind: str, content: object) -> dict:
-    """What `shape` keeps, trimmed: blank texts and lines, empty entries and empty sections go.
+def tidied(kind: str, content: dict) -> dict:
+    """`content` (already in shape: from `shape` or `normalise`) trimmed as a save trims it. Never raises.
 
-    A resume cannot be saved without a name in `basics`. Dates are text and are not checked.
-    Raises ContentRefused.
+    Blank texts and lines, empty entries and empty sections go. Used on both sides of the
+    comparison a save makes with what is stored, so that blanks at the ends are no change.
     """
     spec = _spec(kind)
-    shaped = shape(kind, content)
     out: dict = {}
     for name, section in spec.items():
-        raw = shaped.get(name)
+        raw = content.get(name)
         if raw is None:
             continue
         if section.kind == "text":
@@ -422,6 +421,16 @@ def check(kind: str, content: object) -> dict:
             kept = [e for e in (_trimmed_entry(section.fields, entry) for entry in raw) if e is not None] or None
         if kept is not None:
             out[name] = kept
+    return out
+
+
+def check(kind: str, content: object) -> dict:
+    """What `shape` keeps, trimmed: blank texts and lines, empty entries and empty sections go.
+
+    A resume cannot be saved without a name in `basics`. Dates are text and are not checked.
+    Raises ContentRefused.
+    """
+    out = tidied(kind, shape(kind, content))
     if kind == "resume" and not out.get("basics", {}).get("name"):
         raise ContentRefused([{"loc": ["basics", "name"], "msg": MSG_NAME}])
     return out

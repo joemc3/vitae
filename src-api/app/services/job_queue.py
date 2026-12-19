@@ -26,6 +26,21 @@ RESUME_OVERDUE_AFTER = timedelta(minutes=60)
 QUEUE_DOWN = "The work queue could not be reached, so nothing was started. {action} in a minute."
 
 
+async def _enqueue(app, function: str, row_id, **job_args) -> None:
+    """Connect if there is no connection, and put the job on the queue. Raises when it cannot."""
+    async with asyncio.timeout(ENQUEUE_SECONDS):
+        pool = getattr(app.state, "arq_pool", None)
+        if pool is None:
+            # Redis was down as the API started, or the connection was lost: try again.
+            from arq import create_pool
+
+            from app.worker import get_redis_settings
+
+            pool = await create_pool(get_redis_settings())
+            app.state.arq_pool = pool
+        await pool.enqueue_job(function, str(row_id), **job_args)
+
+
 async def enqueue_job(app, db: AsyncSession, row, function: str, action: str, **job_args) -> None:
     """Queue `function` for `row`; if that cannot be done, the row ends `failed` with the reason.
 
@@ -34,17 +49,7 @@ async def enqueue_job(app, db: AsyncSession, row, function: str, action: str, **
     tells the person what to do ("Press Retry", "Delete it and upload it again").
     """
     try:
-        async with asyncio.timeout(ENQUEUE_SECONDS):
-            pool = getattr(app.state, "arq_pool", None)
-            if pool is None:
-                # Redis was down as the API started, or the connection was lost: try again.
-                from arq import create_pool
-
-                from app.worker import get_redis_settings
-
-                pool = await create_pool(get_redis_settings())
-                app.state.arq_pool = pool
-            await pool.enqueue_job(function, str(row.id), **job_args)
+        await _enqueue(app, function, row.id, **job_args)
     except Exception as e:
         logger.error(f"Could not queue {function} for {row.id}: {type(e).__name__}: {e}")
         model = type(row)
@@ -56,6 +61,33 @@ async def enqueue_job(app, db: AsyncSession, row, function: str, action: str, **
         )
         await db.commit()
         await db.refresh(row)
+
+
+RENDER_NOT_QUEUED = (
+    "The work queue could not be reached, so the new PDF was not started. Press Make the PDF again in a minute."
+)
+
+
+async def enqueue_render(app, db: AsyncSession, resume: Resume) -> None:
+    """Queue the new PDF of a resume that is `ready`; if that cannot be done, only say so in `render_error`.
+
+    The resume stays what it is: `ready`, with its old PDF. Making it `failed` (as
+    `enqueue_job` does) would take a good resume off the person's portfolio. The sentence is
+    written only where the row is still at the revision this was asked for and its PDF is
+    still behind, so that a newer save's own answer is never covered.
+    """
+    resume_id, revision = resume.id, resume.revision
+    try:
+        await _enqueue(app, "render_resume_job", resume_id)
+    except Exception as e:
+        logger.error(f"Could not queue the new PDF of resume {resume_id}: {type(e).__name__}")
+        await db.execute(
+            update(Resume)
+            .where(Resume.id == resume_id, Resume.revision == revision, Resume.pdf_revision < revision)
+            .values(render_error=RENDER_NOT_QUEUED)
+        )
+        await db.commit()
+        await db.refresh(resume)
 
 
 # Per kind: the states a job leaves behind, the column that says when it last changed

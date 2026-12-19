@@ -202,7 +202,14 @@ def _experience_groups(experience: object, profile_experience: object) -> list[d
             ),
             None,
         )
-        groups.append({"company": company, "company_index": named, "positions": positions})
+        # Typing in the heading renames these too: they print no name of their own, and would
+        # otherwise stand under the new heading with the old name stored. Only the view uses it.
+        shares = [
+            f"experience.{p['index']}.company"
+            for p in positions
+            if p["index"] != named and not p["show_company"] and isinstance(p.get("company"), str) and p["company"].strip()
+        ]
+        groups.append({"company": company, "company_index": named, "positions": positions, "shares": shares})
     return groups
 
 
@@ -215,11 +222,15 @@ def _editor(marks: bool):
     has to find its place.
     """
 
-    def edit(value, *path):
+    def edit(value, *path, shared=()):
         if not marks:
             return value
         name = ".".join(str(part) for part in path)
-        return Markup('<span data-edit="%s">%s</span>') % (name, "" if value is None else value)
+        value = "" if value is None else value
+        if shared:
+            # `shared`: the other places holding the same value (a heading over several positions).
+            return Markup('<span data-edit="%s" data-with="%s">%s</span>') % (name, " ".join(shared), value)
+        return Markup('<span data-edit="%s">%s</span>') % (name, value)
 
     return edit
 
