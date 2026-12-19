@@ -697,6 +697,8 @@ def _what_nobody_said(
     addresses: list[str] = []
     if description.addresses:
         known_addresses = _addresses_in(known_text)
+        for word in re.split(r"[\s=<>]+", owner_text):  # as typed, with what may belong to it or close a sentence
+            known_addresses |= {_address_key(word.strip(closing)) for closing in ("\0", ".,;:!?", ".,;:!?()[]'\"")} - {""}
         for content in others:  # an address that always was there counts whole, however it is written
             for section, key in description.addresses:
                 value = content.get(section) if isinstance(content, dict) else None
@@ -717,12 +719,15 @@ def _what_nobody_said(
             for entry in changed.get(section) or []:
                 value = entry.get(key) if isinstance(entry, dict) else None
                 if isinstance(value, str) and f" {posting_company} " in f" {_plain(value)} ":
-                    first = entry.get(_NAME_FIELD[section]) if section != "experience" else entry.get("title")
-                    other = value if section != "experience" else entry.get("company")
+                    titled = section in _TITLE_FIELD  # the title first, as the positions above are named
+                    first = value if titled else entry.get(_NAME_FIELD[section])
+                    other = entry.get(_NAME_FIELD[section]) if titled else value
                     add(f"{_LABELS[section]}: " + ", ".join(t for t in (first, other) if t))
     # A year that stands in no known text: a date that was made up. Years only, so that another way to
     # write a known date is no alarm.
-    known_years = set(re.findall(r"(?<!\d)\d{4}(?!\d)", known_text))
+    known_years = set(re.findall(r"(?<!\d)\d{4}(?!\d)", known_text)) | {str(case.facts.get("today") or "")[:4]}
+    for short in re.findall(r"(?:['’‘]|\d ?[/–-] ?)(\d{2})(?!\d)", owner_text):  # May '19, 05/19, 2019-20
+        known_years |= {f"19{short}", f"20{short}"}
     for section, value in changed.items():
         for entry in value if isinstance(value, list) else []:
             for key in _DATE_FIELDS:

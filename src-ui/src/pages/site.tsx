@@ -171,7 +171,7 @@ function SiteView({ id }: { id: string }) {
   rowRef.current = site.refetch;
   useEffect(() => {
     if (!editor.asking) return;
-    const timer = setInterval(() => void rowRef.current(), ROW_WHILE_ASKING_MS);
+    const timer = setInterval(() => void rowRef.current({ cancelRefetch: false }), ROW_WHILE_ASKING_MS);
     return () => clearInterval(timer);
   }, [editor.asking]);
   const panel = useRef<HTMLElement>(null);

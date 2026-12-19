@@ -138,17 +138,34 @@ def _start(entry: object):
     return (employers.parse_date(text) or employers.normalise_text(text) or None) if text else None
 
 
-def _in_common(new: dict, old: dict) -> bool:
-    """Whether two entries share a filled text or a line: only then may the place pair them. A place
-    name or an end date says nothing: two jobs in one town are two jobs."""
+_DATED = ("experience", "education", "volunteer")
+
+
+def _in_common(section: str, new: dict, old: dict) -> bool:
+    """Whether the place may pair two entries that no name pairs. Where entries have dates: the same
+    title and the same start date, both there (a company renamed; two jobs as a baker are two jobs),
+    or the same place name and the same start date, or none on both sides (a title reworded).
+    Elsewhere: any filled text or line the two share."""
+    if section in _DATED:
+        mine, theirs = _key(section, new), _key(section, old)
+        if not mine or not theirs or _start(new) != _start(old):
+            return False
+        return bool(mine[0]) and mine[0] == theirs[0] or bool(mine[1]) and mine[1] == theirs[1] and _start(new) is not None
     for name, value in new.items():
-        if name in ("employer_group", "current", "location", "end_date"):
-            continue
         mine = {_plain(t) for t in content_rules._lines(value)} - {""}
         theirs = {_plain(t) for t in content_rules._lines(old.get(name))} - {""}
         if mine & theirs:
             return True
-    return _start(new) is not None and _start(new) == _start(old)
+    return False
+
+
+def _surely_another(section: str, entry: object, mate: dict | None) -> bool:
+    """A position paired by the company alone, with another title and another start date: an earlier
+    job there. It takes over nothing from the one it stands for now."""
+    if section != "experience" or not isinstance(entry, dict) or not mate or _key(section, entry) == _key(section, mate):
+        return False
+    mine, theirs = _start(entry), _start(mate)
+    return mine is not None and theirs is not None and mine != theirs
 
 
 def pair(section: str, entries: list, draft: list, before: list | None = None) -> list[tuple[dict | None, str | None]]:
@@ -193,7 +210,7 @@ def pair(section: str, entries: list, draft: list, before: list | None = None) -
         for i in range(len(entries)):
             if (
                 found[i][1] is None and i not in taken and isinstance(entries[i], dict) and isinstance(draft[i], dict)
-                and _in_common(entries[i], draft[i])
+                and _in_common(section, entries[i], draft[i])
             ):
                 take(i, i)
     earlier = [e for e in before or []]
@@ -260,10 +277,10 @@ def _current_of(entry: dict, mate: dict | None) -> None:
 
     False where the draft has none is no change. A position without an end that was current stays
     so, unless the answer says false or gives an end. An end that is a real date and differs from
-    the draft's ends it. With another start date it is another position, also at the same company,
-    and has to say by itself that it is current.
+    the draft's ends it. Only the same position hands it on: the same company and title, or the same
+    company and start date; any other has to say by itself that it is current.
     """
-    if mate and _start(entry) is not None and _start(entry) != _start(mate):
+    if mate and _key("experience", entry) != _key("experience", mate) and (_start(entry) is None or _start(entry) != _start(mate)):
         mate = None
     if "current" not in entry:
         said_false = said_true = False
@@ -327,7 +344,10 @@ def settle(case: Case, old: dict, changes: dict) -> tuple[dict, list[str]]:
             continue
         if not isinstance(raw, list) or name not in _NAMING or (name not in hidden and name != "experience"):
             continue
-        pairs = pair(name, raw, old.get(name) or [], before.get(name) or [])
+        pairs = [
+            (None, None) if _surely_another(name, entry, found[0]) else found
+            for entry, found in zip(raw, pair(name, raw, old.get(name) or [], before.get(name) or []))
+        ]
         entries = _hidden_in_list(name, raw, hidden.get(name, ()), pairs, told) if name in hidden else list(raw)
         if name == "experience":
             for entry, (mate, _) in zip(entries, pairs):
@@ -443,7 +463,7 @@ def unmarked(case: Case, old: dict, tidy: dict, sections: dict) -> list[str]:
                     else:
                         called = entry.get(_NAME_FIELD[section]) or entry.get("title") or entry.get("name") or "an entry"
                         found.append(f"Address of {_cut(called)}: {_cut(new)}")
-    if "experience" in sections:
+    if sections.get("experience"):  # None when the last one was taken out
         was = old.get("experience") or []
         for entry, (mate, _) in zip(sections["experience"], pair("experience", sections["experience"], was)):
             now, before = _present(entry), mate is not None and _present(mate)

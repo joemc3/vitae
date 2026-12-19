@@ -99,7 +99,7 @@ Leaves `main` with: the same beside a site. Needs C1, E5 and D2; no migration. F
 
 | The row | The source |
 |---|---|
-| no choice of documents | the profile as it is now; also beside an older text made from documents, when the person asked for the whole profile since and that making failed: their last word counts, and the panel says it |
+| no choice of documents | the profile as it is now; also beside an older text made from documents, when the person asked for the whole profile since and that making failed: their last word counts, and the panel says it while the site stands as failed |
 | a choice, and what was read from the documents (`source_read_at`) | `sites.source`, also when the making then failed and the text is an older one: it never holds more than the person chose last |
 | a choice, and nothing read (a making that failed, or an older text published or put back) | **only the site's last saved text.** Nobody knows from what it was made. The profile is not sent: the person chose documents so that the rest stays away, and a site is public. The panel says so before the first message |
 

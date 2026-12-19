@@ -475,11 +475,13 @@ def test_entries_are_paired_one_to_one_by_name_then_company_then_place():
     twins = [{"company": "Quay Rail", "title": "A"}, {"company": "Quay Rail", "title": "B"}]
     assert pair("experience", [{"company": "Quay Rail", "title": "C"}, {"company": "Larch", "title": "D"}], twins)[0][0] is twins[0]
     assert pair("experience", [{"company": "Larch", "title": "D"}], twins) == [(None, None)]
-    # By place, only when the lists are as long and the two have something in common; each of the draft's serves once.
+    # By place, only when the lists are as long and company and start, or title and start, are the same; each of the draft's serves once.
     renamed = pair("experience", [{"company": "Larch", "title": "D"}, {"company": "Quay Rail", "title": "B"}], twins)
     assert [m["title"] if m else None for m, _ in renamed] == [None, "B"]
     shared = pair("experience", [{"company": "Larch", "title": "A", "start_date": "2001"}, {"company": "Quay Rail", "title": "B"}], twins)
-    assert shared[0][0] is twins[0]
+    assert shared[0] == (None, None)
+    dated = [{"company": "Quay Rail", "title": "A", "start_date": "2001"}]
+    assert pair("experience", [{"company": "Larch", "title": "A", "start_date": "2001"}], dated)[0][0] is dated[0]
     assert pair("experience", [{"company": "Quay Rail", "title": "A"}, {"company": "Quay Rail", "title": "A"}], twins)[1][0] is twins[1]
     # `before` is a second pool, by the naming fields only.
     before = [{"company": "Larch", "title": "D", "description": "old"}]
@@ -588,3 +590,61 @@ def test_an_invented_year_in_a_date_is_named_and_a_known_one_is_not():
 def test_the_sites_prompt_example_has_no_name_in_it_and_the_resumes_is_unchanged():
     assert "Made the summary two sentences." in SITE.system_prompt and "Moss & Co." not in SITE.system_prompt
     assert "Shortened three bullets at Moss & Co." in output_refiner.SYSTEM_PROMPT
+
+
+BAKER = {"company": "Moss", "title": "Baker", "start_date": "2018", "current": True, "description": "Runs Moss with nine people."}
+
+
+def _jobs(jobs, draft=None, theme="onyx", **kw):
+    shaped = content_rules.shape("site", {"basics": {"name": "Bram Okonkwo"}, "experience": draft or [BAKER]})
+    return check_answer(answer({"experience": jobs}), case(theme=theme, draft=shaped, **kw), SITE)
+
+
+@pytest.mark.parametrize("nothing", [[], None])
+def test_the_last_position_can_be_taken_out(nothing):
+    assert _jobs(nothing).sections == {"experience": None}
+
+
+@pytest.mark.parametrize("job", [
+    {"company": "Reed", "title": "Baker"},  # the same title, no start known
+    {"company": "Reed", "title": "Baker", "start_date": "2001"},
+    {"company": "Moss", "title": "Apprentice"},
+    {"company": "Moss", "title": "Apprentice", "start_date": "2010"},
+])
+def test_another_job_is_not_current_whatever_the_two_share(job):
+    change = _jobs([job])
+    entry = change.sections["experience"][0]
+    assert "current" not in entry
+    if "start_date" in job or job["company"] == "Reed":
+        assert "description" not in entry
+    if job["company"] == "Reed":
+        assert change.unmarked == []
+
+
+def test_a_corrected_start_date_and_a_renamed_company_stay_current():
+    corrected = _jobs([{"company": "Moss", "title": "Baker", "start_date": "2018-03"}])
+    renamed = _jobs([{"company": "Moss & Co.", "title": "Baker", "start_date": "2018"}])
+    for change in (corrected, renamed):
+        assert change.sections["experience"][0]["current"] is True and change.unmarked == []
+
+
+@pytest.mark.parametrize("words, dates", [
+    ("from May '19 to June '21", ("2019-05", "2021-06")), ("05/19 - 06/21", ("2019-05", "2021-06")),
+    ("2019-20", ("2019", "2020")), ("this year", ("2026", None)),
+])
+def test_a_year_said_short_is_no_alarm(words, dates):
+    job = {"company": "Reed", "title": "Miller", "start_date": dates[0], **({"end_date": dates[1]} if dates[1] else {})}
+    assert _jobs([BAKER, job], message=f"I was a miller at Reed, {words}").check == []
+
+
+@pytest.mark.parametrize("typed", [
+    "https://en.wikipedia.org/wiki/Loaf_(bread)", "https://x.example/a,b;c", "https://github.com/ada/loaf",
+])
+@pytest.mark.parametrize("around", ["{}", "it is {}!", "link={}, please"])
+def test_an_address_the_person_typed_is_no_alarm(typed, around):
+    draft = content_rules.shape("site", {"basics": {"name": "Bram Okonkwo"}, "projects": [{"name": "Loaf"}]})
+    change = check_answer(
+        answer({"projects": [{"name": "Loaf", "url": typed}]}),
+        case(draft=draft, message="The address of Loaf: " + around.format(typed)), SITE,
+    )
+    assert change.check == []
