@@ -22,10 +22,12 @@ function Typer() {
 function open(at = '/') {
   render(
     <DraftsProvider personId="p1">
-      <MemoryRouter initialEntries={[at]}>
-        <Typer />
-        <AppLayout />
-      </MemoryRouter>
+      <ChatsProvider personId="p1">
+        <MemoryRouter initialEntries={[at]}>
+          <Typer />
+          <AppLayout />
+        </MemoryRouter>
+      </ChatsProvider>
     </DraftsProvider>
   );
 }
@@ -89,14 +91,14 @@ describe('the width of the column', () => {
   });
 });
 
-describe('a conversation alone', () => {
-  it('is nothing unsaved: Log out does not ask', () => {
-    let add: (text: string) => void = () => {};
-    function Talker() {
-      const c = useChats();
-      add = (box) => c.update('resume:r1', (x) => ({ ...x, box }));
-      return null;
-    }
+describe('a conversation', () => {
+  let say: (box: string, asking?: string | null) => void = () => {};
+  function Talker() {
+    const c = useChats();
+    say = (box, asking = null) => c.update('resume:r1', (x) => ({ ...x, box, asking }));
+    return null;
+  }
+  const mount = () =>
     render(
       <DraftsProvider personId="p1">
         <ChatsProvider personId="p1">
@@ -107,9 +109,29 @@ describe('a conversation alone', () => {
         </ChatsProvider>
       </DraftsProvider>
     );
-    act(() => add('half a thought'));
+
+  it('with no message waiting is nothing unsaved: Log out does not ask', () => {
+    mount();
+    act(() => say(''));
     logOut();
     expect(logout).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('with a message that was not sent asks first, in words that fit', () => {
+    mount();
+    act(() => say('half a thought'));
+    logOut();
+    expect(logout).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('dialog')).getByText(/You have a message you did not send\./)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Log out and discard' }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('with a message on its way asks too', () => {
+    mount();
+    act(() => say('', 'Shorten it'));
+    logOut();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });

@@ -5,7 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ResumePage from '@/pages/resume';
 import ResumesPage from '@/pages/resumes';
 import { DraftsProvider, useDrafts } from '@/contexts/drafts-context';
-import { ChatsProvider } from '@/contexts/chats-context';
+import { ChatsProvider, useChats } from '@/contexts/chats-context';
 import { getText } from '@/components/page-editor/draft';
 import * as api from '@/services/api';
 import type { ResumeContentResponse, ResumeResponse } from '@/types/resume';
@@ -62,8 +62,10 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 const reply = (status: number, detail: unknown) => ({ response: { status, data: { detail } } });
 
 let drafts: ReturnType<typeof useDrafts>;
+let chats: ReturnType<typeof useChats>;
 function Probe() {
   drafts = useDrafts();
+  chats = useChats();
   return null;
 }
 
@@ -787,17 +789,20 @@ describe('The list', () => {
     act(() => {
       drafts.edit('resume:r1', { content: { summary: 'a' }, revision: 1 }, (s) => ({ ...s, now: { summary: 'b' } }));
     });
+    act(() => chats.update('resume:r1', (c) => ({ ...c, box: 'a thought' })));
     deleteResume.mockRejectedValueOnce(new Error('Network Error'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete resume' }));
     // The question is as it was.
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Delete$/ }));
     await settle();
     expect(drafts.get('resume:r1')).toBeDefined();
+    expect(chats.chat('resume:r1').box).toBe('a thought');
     fireEvent.click(screen.getByRole('button', { name: 'Delete resume' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Delete$/ }));
     await settle();
     expect(deleteResume).toHaveBeenCalledTimes(2);
     expect(drafts.get('resume:r1')).toBeUndefined();
+    expect(chats.chat('resume:r1').box).toBe('');
   });
 });
 

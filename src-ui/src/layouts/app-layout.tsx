@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useAuth } from '@/contexts/auth-context';
 import { useProfileForms } from '@/contexts/profile-forms-context';
 import { useDrafts } from '@/contexts/drafts-context';
+import { useChats } from '@/contexts/chats-context';
 import { useTheme } from '@/hooks/use-theme';
 import { Button } from '@/components/ui/button';
 import {
@@ -57,7 +58,8 @@ function SidebarNav() {
   const { user, logout } = useAuth();
   const forms = useProfileForms();
   const drafts = useDrafts();
-  const hasUnsaved = forms.hasUnsaved || drafts.hasUnsaved;
+  const chats = useChats();
+  const hasUnsaved = forms.hasUnsaved || drafts.hasUnsaved || chats.hasUnsent;
   const [asking, setAsking] = useState(false);
 
   return (
@@ -114,7 +116,10 @@ function SidebarNav() {
                 ? 'You have text in a Profile form and changes to a resume that are not saved. Logging out throws them away.'
                 : drafts.hasUnsaved
                   ? 'You have changes to a resume that are not saved. Logging out throws them away.'
-                  : 'You have text in a Profile form that is not saved. Logging out throws it away.'}
+                  : forms.hasUnsaved
+                    ? 'You have text in a Profile form that is not saved. Logging out throws it away.'
+                    : 'You have a message you did not send. Logging out throws it away.'}
+              {(forms.hasUnsaved || drafts.hasUnsaved) && chats.hasUnsent && ' You also have a message you did not send.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

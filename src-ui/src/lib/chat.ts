@@ -40,6 +40,8 @@ export const MAX_SENT = 10;
 export const MAX_MESSAGE = 4000;
 export const NEAR_LIMIT = 3600;
 export const UNDO_LIMIT = 200;
+/** Milliseconds: a press on Send or Stop just after the other one appeared is the second click of a double click. */
+export const pressGuard = { ms: 400 };
 
 export const emptyChat: Chat = { turns: [], box: '', before: null, asking: null };
 
@@ -115,4 +117,10 @@ export function markSaved(turns: Turn[], inEffect: ReadonlySet<string>): Turn[] 
 export function afterThrownAway(turns: Turn[]): Turn[] {
   if (!turns.some((t) => t.changed && t.undone === t.saved)) return turns;
   return turns.map((t) => (t.changed && t.undone === t.saved ? { ...t, undone: !t.saved } : t));
+}
+
+/** Something else was stored and the draft begun anew (another tab, an earlier version put back): no change here is in the page now. */
+export function afterReplaced(chat: Chat): Chat {
+  const turns = chat.turns.some((t) => t.changed && !t.undone) ? chat.turns.map((t) => (t.changed && !t.undone ? { ...t, undone: true } : t)) : chat.turns;
+  return turns === chat.turns && chat.before === null ? chat : { ...chat, turns, before: null };
 }

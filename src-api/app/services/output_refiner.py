@@ -144,6 +144,15 @@ class Change:
 # --- reading what the page sends -----------------------------------------------------------
 
 
+def has_bad_character(text: str) -> bool:
+    """NUL or half an emoji: PostgreSQL refuses them."""
+    return bool(content_rules._NOT_TEXT.search(text))
+
+
+def clean_characters(text: str) -> str:
+    return content_rules._NOT_TEXT.sub("", text)
+
+
 def read_turns(raw: object) -> list[dict]:
     """The last ten turns that are what a turn is; anything else is left out."""
     if not isinstance(raw, list):
@@ -153,8 +162,8 @@ def read_turns(raw: object) -> list[dict]:
         if isinstance(item, dict) and isinstance(item.get("you"), str) and isinstance(item.get("answer"), str):
             turns.append(
                 {
-                    "you": item["you"][:MAX_MESSAGE],
-                    "answer": item["answer"][:MAX_ANSWER_IN_TURN],
+                    "you": clean_characters(item["you"])[:MAX_MESSAGE],
+                    "answer": clean_characters(item["answer"])[:MAX_ANSWER_IN_TURN],
                     "undone": item.get("undone") is True,
                 }
             )
@@ -188,8 +197,17 @@ def _model_draft(kind: str, content: dict) -> dict:
     return employers.strip_groups(content_rules.tidied(kind, content))
 
 
+_OUR_TAG = re.compile(r"<\s*(/?)\s*(" + "|".join(TAGS) + r")(?!\w)", re.IGNORECASE)
+
+
+def _defused(text: str) -> str:
+    """Text that holds one of our tags, opening or closing, with blanks or attributes, cannot
+    open or end a block: the `<` is parted from the name."""
+    return _OUR_TAG.sub(lambda m: f"< {m.group(1)}{m.group(2)}", tag_safe(text, *TAGS))
+
+
 def _block(tag: str, text: str) -> str:
-    return f"<{tag}>\n{tag_safe(text, *TAGS)}\n</{tag}>"
+    return f"<{tag}>\n{_defused(text)}\n</{tag}>"
 
 
 def _conversation(turns: list[dict]) -> str:
@@ -256,6 +274,33 @@ def _short(text: object, length: int = 40) -> str:
     return " ".join(str(text).split())[:length]
 
 
+# What names an entry: any one of these fields; and how a sentence says that they are missing.
+_NAMING = {
+    "experience": (("company", "title"), "the company and the title are"),
+    "education": (("institution", "degree"), "the institution and the degree are"),
+    "certifications": (("name",), "the name is"),
+    "projects": (("name",), "the name is"),
+    "publications": (("title",), "the title is"),
+    "awards": (("title",), "the title is"),
+    "languages": (("language",), "the language is"),
+    "skills": (("items",), "the items are"),
+}
+
+
+def _named(section: str, entry: dict) -> bool:
+    return any(entry.get(field_name) for field_name in _NAMING.get(section, ((), ""))[0]) or section not in _NAMING
+
+
+def _bare(entry: object) -> object:
+    return {k: v for k, v in entry.items() if k != employers.GROUP_FIELD} if isinstance(entry, dict) else entry
+
+
+def _unnamed(section: str, entries: object) -> int:
+    """How many entries of the draft have nothing that names them: an answer may have as many
+    (one just added and not yet filled in, say), and no more."""
+    return sum(1 for e in entries or [] if isinstance(e, dict) and not _named(section, e))
+
+
 def _prepare(description: Description, name: str, change: object, draft_section: object, faults: list[str]):
     """The section the answer makes, before `normalise`; None when it cannot be read (a fault is told)."""
     section = content_rules.SPECS[description.kind][name]
@@ -263,10 +308,14 @@ def _prepare(description: Description, name: str, change: object, draft_section:
 
     def lost(place: str, key: str, value: object) -> None:
         kind = fields[key]
-        if kind in ("text", "list") and not content_rules._entry({key: kind}, {key: value}):
-            if content_rules._says_something(value):
-                sentence = "this must be text" if kind == "text" else "this must be a list of texts"
-                faults.append(f"{place}, {key}: {sentence}")
+        if kind == "text":
+            if not content_rules._entry({key: kind}, {key: value}) and content_rules._says_something(value):
+                faults.append(f"{place}, {key}: this must be text")
+        elif kind == "list":
+            # Every line that says something must come through, or it is lost without a word.
+            for number, line in enumerate(value if isinstance(value, list) else [value], 1):
+                if content_rules._says_something(line) and content_rules._scalar(line) is None:
+                    faults.append(f"{place}, {key} {number}: this must be text")
 
     def unknown(place: str, key: str, value: object) -> None:
         if content_rules._says_something(value):
@@ -302,6 +351,7 @@ def _prepare(description: Description, name: str, change: object, draft_section:
         faults.append(f"{name}: this must be a complete list of entries")
         return None
     entries = []
+    unnamed_left = _unnamed(name, draft_section)
     for i, entry in enumerate(change, 1):
         place = f"{name} {i}"
         if not isinstance(entry, dict):
@@ -322,8 +372,14 @@ def _prepare(description: Description, name: str, change: object, draft_section:
                 continue
             lost(place, key, value)
             kept[key] = value
-        if len(faults) == before and content_rules._says_something(entry) and content_rules._entry(fields, kept) is None:
+        read = content_rules._entry(fields, kept)
+        if len(faults) == before and content_rules._says_something(entry) and read is None:
             faults.append(f"{place}: nothing in it could be read")
+        elif len(faults) == before and read is not None and not _named(name, read):
+            if unnamed_left:
+                unnamed_left -= 1
+            else:
+                faults.append(f"{place}: {_NAMING[name][1]} missing; return each entry complete")
         entries.append(kept)
     return entries
 
@@ -364,14 +420,23 @@ def _digits(token: str) -> str:
     return re.sub(r"\D", "", token)
 
 
-def _known_digits(text: str) -> set[str]:
-    known = set()
+def _known_digits(text: str) -> tuple[set[str], set[str]]:
+    """The digits of every number in the text, and the two-digit halves of its four-digit ones."""
+    known, halves = set(), set()
     for token in _NUMBER.findall(text):
         digits = _digits(token)
         known.add(digits)
-        if len(digits) == 4:  # two digits of a year are known too
-            known.update({digits[:2], digits[2:]})
-    return known
+        if len(digits) == 4:
+            halves.update({digits[:2], digits[2:]})
+    return known, halves
+
+
+def _year_style(text: str, token: str, start: int) -> bool:
+    """A year written short: '19, or the 20 of 2019-20. Only a plain two-digit number can be one."""
+    if len(token) != 2 or not token.isdigit():
+        return False
+    before = text[:start]
+    return before.endswith(("'", "\u2019")) or bool(re.search(r"\d{4}\s?[-\u2013/]$", before))
 
 
 def _texts_of(value: object) -> list[str]:
@@ -425,17 +490,15 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
             at, of = _plain(entry.get(place_field) or ""), _plain(entry.get(title_field) or "")
             if not at and not of:
                 continue
-            # The posting's company is named whatever the owner wrote: they may have said it, but
-            # no position of theirs has it.
-            if at and at == posting_company and not _alike(at, places):
-                add(f"{_LABELS[section]}: {entry.get(place_field)}")
-            elif at:  # the company (institution) decides when there is one
-                if not (_alike(at, places) or said(at)):
-                    add(f"{_LABELS[section]}: {entry.get(place_field)}")
-            elif not (_alike(of, titles) or said(of)):
-                add(f"{_LABELS[section]}: {entry.get(title_field)}")
+            # Place and title are each looked at. The posting's company is named whatever the
+            # owner wrote: they may have said it, but no position of theirs has it.
+            posting_hit = bool(at) and at == posting_company and not _alike(at, places)
+            place_known = not at or (not posting_hit and (_alike(at, places) or said(at)))
+            title_known = not of or _alike(of, titles) or said(of)
+            if not (place_known and title_known):
+                add(f"{_LABELS[section]}: " + ", ".join(t for t in (entry.get(title_field), entry.get(place_field)) if t))
     for section in ("certifications", "projects", "publications", "awards"):
-        if not changed.get(section) or len(changed[section]) <= len(old.get(section) or []):
+        if not changed.get(section):
             continue
         field_name = _NAME_FIELD[section]
         known = _names(others, section, field_name)
@@ -454,7 +517,7 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
                 # An item that is new is named; so is one swapped in from the posting.
                 if grown or f" {name} " in posting_text:
                     add(f"{_LABELS['skills']}: {item}")
-    known_digits = _known_digits(known_text)
+    known_digits, known_halves = _known_digits(known_text)
     for section, value in changed.items():
         if section == "basics" or value is None:
             continue
@@ -462,9 +525,14 @@ def _what_nobody_said(case: Case, old: dict, new: dict, changed: dict) -> list[s
         for text in _texts_of(value):
             if text in old_texts:
                 continue
-            for token in _NUMBER.findall(text):
-                if _digits(token) not in known_digits:
-                    add(f"the number {token}")
+            for found_number in _NUMBER.finditer(text):
+                token = found_number.group()
+                digits = _digits(token)
+                if digits in known_digits:
+                    continue
+                if digits in known_halves and _year_style(text, token, found_number.start()):
+                    continue
+                add(f"the number {token}")
     basics_new = changed.get("basics") or {}
     basics_old = old.get("basics") or {}
     compact = _alnum(known_text)
@@ -543,19 +611,26 @@ def check_answer(text: str, case: Case, description: Description = RESUME) -> Ch
 
 
 def _groups_back(entries: list, draft: object, before: object) -> list:
-    """A position taken back from `before` (equal to one there, groups aside, and to none of the
-    draft's) gets that one's group. A value is only copied from there, never from the model."""
+    """Give back the grouping that was there, by the entry itself and not by the company's name.
 
-    def bare(entry: object) -> object:
-        return {k: v for k, v in entry.items() if k != employers.GROUP_FIELD} if isinstance(entry, dict) else entry
-
-    now = [bare(e) for e in draft or []]
+    An entry equal to one of the draft's (groups aside) always keeps that one's group, each of
+    the draft's used once. A position taken back from `before` (equal to one there and to none
+    of the draft's) gets that one's. A value is only copied from there, never from the model.
+    """
+    now = [e for e in draft or [] if isinstance(e, dict)]
     earlier = [e for e in before or [] if isinstance(e, dict)]
+    used: set[int] = set()
     out = []
     for entry in entries:
-        match = next((e for e in earlier if bare(e) == bare(entry)), None)
-        if match is not None and bare(entry) not in now and employers.GROUP_FIELD in match:
-            entry = {**entry, employers.GROUP_FIELD: match[employers.GROUP_FIELD]}
+        found = next((i for i, e in enumerate(now) if i not in used and _bare(e) == _bare(entry)), None)
+        if found is not None:
+            used.add(found)
+            if employers.GROUP_FIELD in now[found]:
+                entry = {**entry, employers.GROUP_FIELD: now[found][employers.GROUP_FIELD]}
+        else:
+            match = next((e for e in earlier if _bare(e) == _bare(entry)), None)
+            if match is not None and employers.GROUP_FIELD in match and not any(_bare(e) == _bare(entry) for e in now):
+                entry = {**entry, employers.GROUP_FIELD: match[employers.GROUP_FIELD]}
         out.append(entry)
     return out
 

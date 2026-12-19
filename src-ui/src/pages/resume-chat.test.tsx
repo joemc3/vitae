@@ -10,6 +10,7 @@ import { ChatsProvider, useChats } from '@/contexts/chats-context';
 import { cleaned } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
 import * as api from '@/services/api';
+import { pressGuard } from '@/lib/chat';
 import type { ResumeContentResponse, ResumeResponse } from '@/types/resume';
 
 vi.mock('@/services/api', () => ({
@@ -143,6 +144,7 @@ const caretAt = (doc: Document, el: HTMLElement, at: number) => {
 const key = (el: Element, k: string, init: KeyboardEventInit = {}) => act(() => void fireEvent.keyDown(el, { key: k, ...init }));
 
 beforeEach(() => {
+  pressGuard.ms = 0;
   vi.resetAllMocks();
   vi.mocked(api.isLeaving).mockReturnValue(false);
   settings.statuses = [{ provider: 'anthropic', is_set: true, selected_model: 'claude-sonnet-5-5' }];
@@ -766,3 +768,268 @@ describe('Corrections', () => {
     expect(within(screen.getByTestId('chat-turn')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
   });
 });
+
+describe('Second corrections', () => {
+  it('a box over 4,000 characters is whole after a reload', async () => {
+    open();
+    await frameDoc();
+    const long = 'x'.repeat(4100) + 'THE END';
+    type(long);
+    cleanup();
+    open();
+    await frameDoc();
+    expect(box().value).toBe(long);
+  });
+
+  it('after an answer was put in a broken connection gives nothing back', async () => {
+    open();
+    await frameDoc();
+    ask('Shorten');
+    await change({ summary: 'Short.' }, 'Shortened.');
+    fail('The connection to the server was lost. Nothing was changed.');
+    expect(draftNow()?.summary).toBe('Short.');
+    expect(box().value).toBe('');
+    expect(within(screen.getByTestId('chat-panel')).queryByRole('alert')).toBeNull();
+  });
+
+  it('a turn that changed nothing says so, once, whatever its note claims', async () => {
+    open();
+    await frameDoc();
+    ask('Shorten');
+    await change({}, 'Shortened the summary.');
+    expect(screen.getAllByText('Nothing was changed in the page.')).toHaveLength(1);
+    ask('Again');
+    await change({}, '');
+    expect(screen.getAllByText('Nothing was changed in the page.')).toHaveLength(2);
+    expect(chatText().match(/Nothing was changed/g)).toHaveLength(2);
+  });
+
+  it('Send and Stop: the second click of a double click hits nothing', async () => {
+    pressGuard.ms = 400;
+    open();
+    await frameDoc();
+    type('Shorten');
+    const send = screen.getByRole('button', { name: 'Send' });
+    fireEvent.click(send);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    // The Stop that appeared just now was not meant: the request runs on.
+    expect(screen.getByTestId('chat-pending')).toBeInTheDocument();
+    await act(() => new Promise((r) => setTimeout(r, 450)));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(screen.queryByTestId('chat-pending')).toBeNull();
+    // And back: a press on Send right after Stop does nothing; Enter in the box is not held back.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(refineResume).toHaveBeenCalledTimes(1);
+    enter();
+    expect(refineResume).toHaveBeenCalledTimes(2);
+  });
+
+  it('the focus goes to the box after Undo under an answer, after Stop, and when Show it goes', async () => {
+    const abort = vi.fn();
+    refineResume.mockReturnValue(abort);
+    open();
+    const doc = await frameDoc();
+    ask('Shorten');
+    await change({ summary: 'Short.' });
+    const show = within(screen.getByTestId('chat-turn')).getByRole('button', { name: 'Show it' });
+    act(() => show.focus());
+    act(() => {
+      edit(doc, 'summary').focus();
+    });
+    act(() => show.focus());
+    // A hand edit ends the tint: the button goes with the focus on it.
+    act(() => {
+      edit(doc, 'experience.0.title').textContent = 'Lead';
+      fireEvent.input(edit(doc, 'experience.0.title'));
+    });
+    await settle();
+    expect(show.isConnected).toBe(false);
+    expect(document.activeElement).toBe(box());
+    // Undo
+    ask('More');
+    await change({ summary: 'Shorter.' });
+    const undo = within(screen.getAllByTestId('chat-turn')[1]).getByRole('button', { name: 'Undo' });
+    act(() => undo.focus());
+    await act(async () => void fireEvent.click(undo));
+    await settle();
+    expect(document.activeElement).toBe(box());
+    // Stop
+    ask('Third');
+    const stop = screen.getByRole('button', { name: 'Stop' });
+    act(() => stop.focus());
+    await act(async () => void fireEvent.click(stop));
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('the way to the box by keyboard is a button in the head that is seen when it has the focus beside the page', async () => {
+    open();
+    await frameDoc();
+    const button = screen.getAllByRole('button', { name: 'Ask for a change' })[0];
+    expect(button.className).toContain('xl:sr-only');
+    expect(button.className).toContain('xl:focus:not-sr-only');
+    expect(button.className).not.toContain('xl:hidden');
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('stores nothing once the page is leaving (Log out), and a late answer is not put in', async () => {
+    open();
+    await frameDoc();
+    ask('Shorten');
+    vi.mocked(api.isLeaving).mockReturnValue(true);
+    sessionStorage.clear();
+    await change({ summary: 'Short.' }, 'Shortened.');
+    expect(drafts.get('resume:r1')).toBeUndefined();
+    act(() => chats.update('resume:r1', (c) => ({ ...c, box: 'late' })));
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith('vitae.'))).toEqual([]);
+  });
+
+  it('what another tab stored in place of the draft makes the earlier changes not there, with no old sections', async () => {
+    open();
+    await frameDoc();
+    ask('Shorten');
+    await change({ summary: 'Short.' }, 'Shortened.');
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    await settle();
+    // An earlier version was put back somewhere else.
+    server = { ...server, content: { summary: 'Old text', experience: server.content.experience }, revision: server.revision + 1 };
+    await act(async () => void window.dispatchEvent(new Event('focus')));
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await settle();
+    expect(draftNow()?.summary).toBe('Old text');
+    expect(chats.chat('resume:r1').turns[0].undone).toBe(true);
+    expect(chats.chat('resume:r1').before).toBeNull();
+    ask('Again');
+    expect(lastCall()[1].before).toBeNull();
+    expect(lastCall()[1].turns[0].undone).toBe(true);
+  });
+});
+
+describe('The panel beside the whole page', () => {
+  it('stands in the same row as the head, sticky and never higher than the window less the padding', async () => {
+    open();
+    await frameDoc();
+    const row = screen.getByRole('link', { name: 'Resumes' }).closest('.xl\\:flex') as HTMLElement;
+    const panel = screen.getByTestId('chat-panel');
+    expect(row.contains(panel)).toBe(true);
+    expect(panel.closest('aside')!.className).toContain('xl:sticky');
+    expect(panel.className).toContain('xl:max-h-[calc(100vh-3rem)]');
+    // The list gives way; the box and Send stay.
+    expect(screen.getByRole('log').className).toContain('xl:flex-1');
+    expect(screen.getByRole('log').className).toContain('overflow-y-auto');
+  });
+});
+
+describe('Typing just after an answer, while its view is awaited', () => {
+  const answerChangingSummary = async () => {
+    manual = true;
+    open();
+    await settle();
+    await answerAll();
+    const doc = await frameDoc();
+    ask('Shorten');
+    emit('change', { sections: { summary: 'Short.' }, note: 'Shortened.', check: [] });
+    await settle();
+    expect(questions).toHaveLength(1);
+    return doc;
+  };
+
+  it('dims the page while it is not there, with aria-busy', async () => {
+    await answerChangingSummary();
+    expect(screen.getByTitle('General resume')).toHaveAttribute('aria-busy', 'true');
+    await answerAll();
+    expect(screen.getByTitle('General resume')).not.toHaveAttribute('aria-busy');
+  });
+
+  it('a press into the text the answer changed takes what is typed next, at the end', async () => {
+    const doc = await answerChangingSummary();
+    const summary = edit(doc, 'summary');
+    expect(fireEvent.mouseDown(summary)).toBe(true);
+    act(() => summary.focus());
+    const ev = new (doc.defaultView as unknown as typeof window).InputEvent('beforeinput', { inputType: 'insertText', data: 'Q', bubbles: true, cancelable: true });
+    act(() => void summary.dispatchEvent(ev));
+    expect(draftNow()?.summary).toBe('Short.Q');
+    await answerAll();
+    expect(edit(doc, 'summary').textContent).toBe('Short.Q');
+    expect(doc.activeElement).toBe(edit(doc, 'summary'));
+  });
+
+  it('a text that takes the focus without a press (Tab) takes it too', async () => {
+    const doc = await answerChangingSummary();
+    act(() => edit(doc, 'summary').focus());
+    const ev = new (doc.defaultView as unknown as typeof window).InputEvent('beforeinput', { inputType: 'insertText', data: 'Q', bubbles: true, cancelable: true });
+    act(() => void edit(doc, 'summary').dispatchEvent(ev));
+    expect(draftNow()?.summary).toBe('Short.Q');
+  });
+
+  it('where it is not certain which text it is, the text does not take the focus at all', async () => {
+    manual = true;
+    open();
+    await settle();
+    await answerAll();
+    const doc = await frameDoc();
+    ask('Leave out a bullet');
+    emit('change', { sections: { experience: [{ company: 'Acme', title: 'Dev', bullets: ['one'] }] }, note: 'Done.', check: [] });
+    await settle();
+    // The structure is not the page's: no index can be trusted.
+    act(() => edit(doc, 'experience.0.bullets.1').focus());
+    expect(doc.activeElement).not.toBe(edit(doc, 'experience.0.bullets.1'));
+    expect(fireEvent.mouseDown(edit(doc, 'experience.0.bullets.1'))).toBe(false);
+    await answerAll();
+  });
+});
+
+describe('An answer that puts two positions in another order', () => {
+  it('takes no press on the old page, as no index can be trusted; after the view the click works', async () => {
+    server = {
+      ...base(),
+      content: {
+        summary: 'Hello',
+        experience: [
+          { company: 'Acme', title: 'Dev', bullets: ['one'] },
+          { company: 'Beta', title: 'Ops', bullets: ['three'] },
+        ],
+      },
+    };
+    manual = true;
+    open();
+    await settle();
+    await answerAll();
+    const doc = await frameDoc();
+    ask('Put Beta first and tighten');
+    emit('change', {
+      sections: {
+        experience: [
+          { company: 'Beta', title: 'Ops', bullets: ['THREE'] },
+          { company: 'Acme', title: 'Dev', bullets: ['ONE'] },
+        ],
+      },
+      note: 'Done.',
+      check: [],
+    });
+    await settle();
+    const before = JSON.stringify(draftNow());
+    const old = edit(doc, 'experience.0.bullets.0');
+    expect(fireEvent.mouseDown(old)).toBe(false);
+    act(() => old.focus());
+    const ev = new (doc.defaultView as unknown as typeof window).InputEvent('beforeinput', { inputType: 'insertText', data: 'Q', bubbles: true, cancelable: true });
+    act(() => void old.dispatchEvent(ev));
+    expect(JSON.stringify(draftNow())).toBe(before);
+    await answerAll();
+    const now = edit(doc, 'experience.0.bullets.0');
+    expect(now.textContent).toBe('THREE');
+    expect(fireEvent.mouseDown(now)).toBe(true);
+    act(() => now.focus());
+    typeInPageText(doc, 'experience.0.bullets.0', 'THREE!');
+    expect(draftNow()?.experience?.[0].bullets).toEqual(['THREE!']);
+  });
+});
+
+function typeInPageText(doc: Document, path: string, text: string) {
+  act(() => {
+    edit(doc, path).textContent = text;
+    fireEvent.input(edit(doc, path));
+  });
+}
+

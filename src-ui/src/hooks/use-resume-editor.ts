@@ -6,7 +6,7 @@ import { useDrafts } from '@/contexts/drafts-context';
 import { useDraftView } from '@/hooks/use-draft-view';
 import {
   addEntry, addField, addLine, endStep, fits, followText, getText, hasUnsaved, isDirty, isLinePath, itemOf, labelOf, locate, move, nearestText, placeOf,
-  onlyOneText, pathOfLoc, redo, remove, sameContent, sameStructure, setSections, setText, settle, splitLine, startDraft, undo,
+  onlyOneText, pathOfLoc, placeAfterAnswer, redo, remove, sameContent, sameStructure, setSections, setText, settle, splitLine, startDraft, undo,
   type Base, type DraftState, type Focus, type OpResult,
 } from '@/components/page-editor/draft';
 import { RESUME_SHAPE } from '@/components/page-editor/resume-shape';
@@ -14,7 +14,7 @@ import { companiesOfHtml } from '@/components/page-editor/experience-rules';
 import type { HeldEvent } from '@/components/page-editor/frame';
 import { draftKey } from '@/lib/draft-storage';
 import { useChats } from '@/contexts/chats-context';
-import { afterThrownAway, inEffectIds, markSaved, saveReason } from '@/lib/chat';
+import { afterReplaced, afterThrownAway, inEffectIds, markSaved, saveReason } from '@/lib/chat';
 import type { ResumeContent, ResumeContentResponse } from '@/types/resume';
 
 export const UNKNOWN =
@@ -88,6 +88,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
 
   // Waiting for the new view after an operation: what is typed goes into the draft at `target`.
   const [holding, setHolding] = useState(false);
+  // Holding with no text to type into: the page shown is not there yet (an answer's view), and it is dimmed.
+  const [bare, setBare] = useState(false);
   const holdRef = useRef(false);
   const target = useRef<Focus | null>(null);
   // The text the cursor was in when an operation began: its real leave is not told again.
@@ -97,6 +99,8 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
   const cursorPaths = useRef<string[]>([]);
   /** What the page shown says while a new one is awaited: the content as it was when the waiting began. */
   const shownWhile = useRef<unknown>(undefined);
+  /** The page shown when an answer was put in (the one step made since): the index of a text in it still means that text. */
+  const answeredFrom = useRef<unknown>(undefined);
   /** Contents after which nothing is left to settle: undo back to one of them is no change of a name. */
   const settledContents = useRef(new WeakSet<object>()).current;
   const isSettled = (c: unknown) => !!c && typeof c === 'object' && settledContents.has(c);
@@ -185,6 +189,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       else {
         // A draft begun anew has no undo steps: what the turns began from is not known any more.
         chats.forgetSteps(key);
+        chats.update(key, afterReplaced);
         const fresh = drafts.edit(key, null, () => startDraft(shape, stored));
         if (fresh) ask(fresh.now);
       }
@@ -268,6 +273,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     awaiting.current = null;
     holdRef.current = false;
     setHolding(false);
+    setBare(false);
     opLeft.current = null;
     const t = target.current;
     target.current = null;
@@ -295,6 +301,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     target.current = focus && now !== undefined && shape.sharedPaths ? { ...focus, paths: shape.sharedPaths(now, focus.path) } : focus;
     holdRef.current = true;
     setHolding(true);
+    setBare(!focus);
     if (focus) {
       lastPath.current = focus.path;
       setAt(focus.path);
@@ -536,13 +543,22 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
    * A press on a text of the page shown while the new one is awaited: the cursor is meant to be there,
    * so what is typed goes there from now on. Where that text is in the draft has to be certain.
    */
-  const onHeldPress = (path: string, at: number | 'end'): boolean =>
+  const onHeldPress = (path: string, atWhere: number | 'end', viaFocus = false): boolean =>
     atOnce(() => {
       if (askingRef.current) return false;
+      // A text that took the focus without a press (Tab) counts only when nothing is typed into yet.
+      if (viaFocus && target.current) return false;
       const now = current();
       const shown = shownWhile.current;
       if (!holdRef.current || now === undefined || shown === undefined) return false;
-      const place = placeOf(shape, shown, now, path);
+      let place = placeOf(shape, shown, now, path);
+      let at = atWhere;
+      // The same structure: the index means the same text, though its words are another by now
+      // (an answer changed them); the text under the pointer is an old one, so the caret goes to the end.
+      if (!place && answeredFrom.current === shown && placeAfterAnswer(shape, shown, now, path)) {
+        place = path;
+        at = 'end';
+      }
       if (!place) return false;
       const t = target.current;
       if (t?.path !== place) {
@@ -556,6 +572,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
       target.current = { path: place, at, paths: shape.sharedPaths?.(after, place) };
       lastPath.current = place;
       setAt(place);
+      setBare(false);
       return true;
     });
 
@@ -600,6 +617,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     holdRef.current = false;
     const changed = atOnce(() => operation((s) => ({ state: setSections(s, sections), focus: null }), wasHolding, true));
     if (wasHolding && !changed) holdRef.current = true;
+    answeredFrom.current = changed && !wasHolding ? shownWhile.current : undefined;
     return { ok: true, changed, before: now, after: drafts.get(key)?.now ?? now };
   };
 
@@ -611,6 +629,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     const after = drafts.get(key)?.now;
     target.current = null;
     setAt(null);
+    setBare(true);
     if (after !== before && after !== undefined) ask(after);
   };
 
@@ -854,6 +873,7 @@ export function useResumeEditor(id: string, server: ResumeContentResponse | unde
     content: draft?.now ?? server?.content,
     // Nothing is typed into a page that is not the draft's: its indexes would not fit.
     holding,
+    bare,
     asking,
     beginAsking, endAsking, applyChange, releaseCursor, undoChange, focusGuard,
     where,

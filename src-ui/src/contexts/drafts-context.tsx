@@ -36,7 +36,8 @@ export function DraftsProvider({ personId, children }: { personId: string; child
       ref.current = next;
       setDrafts(next);
       // At each change, not after the next render: a tab closed now still has it.
-      storeDrafts(personId, next);
+      // Not once the page is leaving (Log out): an answer that comes late must not write it back.
+      if (!isLeaving()) storeDrafts(personId, next);
     },
     [personId]
   );

@@ -109,7 +109,12 @@ def events(body: str) -> list[tuple[str, dict]]:
 
 async def ask(client, person, resume_id, message_="Shorten the bullets.", **body):
     payload = {"provider": "anthropic", "message": message_, "content": CONTENT, **body}
-    return await client.post(f"/api/resumes/{resume_id}/refine", headers=person.headers, json=payload)
+    # Sent as JSON text with escapes, so that half an emoji ("\\ud83d") can be sent at all.
+    return await client.post(
+        f"/api/resumes/{resume_id}/refine",
+        headers={**person.headers, "content-type": "application/json"},
+        content=json.dumps(payload),
+    )
 
 
 async def state(session_factory, resume_id, person) -> tuple:
@@ -187,6 +192,8 @@ async def test_every_refusal_has_its_sentence(client, folders, session_factory, 
     cases = [
         (await ask(client, person, resume_id, "   "), 422, "Write what should change."),
         (await ask(client, person, resume_id, "x" * 4001), 422, "Use at most 4,000 characters."),
+        (await ask(client, person, resume_id, "a\x00b"), 422, "This contains a character that cannot be saved. Remove it and write it again."),
+        (await ask(client, person, resume_id, "half \ud83d"), 422, "This contains a character that cannot be saved. Remove it and write it again."),
         (await ask(client, person, resume_id, content="text"), 422, output_refiner_unreadable()),
         (await ask(client, person, resume_id, content={"summary": 5}), 422, output_refiner_unreadable()),
         (await ask(client, person, resume_id, content={"summary": "a\x00b"}), 422, output_refiner_unreadable()),
@@ -195,8 +202,8 @@ async def test_every_refusal_has_its_sentence(client, folders, session_factory, 
         (await ask(client, person, stranger), 404, "Resume not found"),
         (await ask(client, person, resume_id, provider="openai"), 400, "No model selected for openai"),
     ]
-    for response, code, words in cases:
-        assert response.status_code == code, (words, response.text)
+    for number, (response, code, words) in enumerate(cases):
+        assert response.status_code == code, (number, words, response.text[:150])
         assert words in response.json()["detail"], response.text
     assert (await client.post(f"/api/resumes/{resume_id}/refine", headers=person.headers, json={"message": "x"})).status_code == 422
     assert not api.requests  # none of them reached the model
@@ -443,3 +450,12 @@ async def test_a_call_that_fails_as_the_client_leaves_leaves_no_never_retrieved_
     gc.collect()
     await asyncio.sleep(0)
     assert "never retrieved" not in caplog.text and MARKER not in caplog.text
+
+
+async def test_odd_characters_in_the_turns_are_taken_out(client, folders, session_factory, api):
+    person = await person_ready(client)
+    resume_id = await add_resume(session_factory, person)
+    api.answer(reply({}))
+    turns = [{"you": "Shorter\x00 please", "answer": "Done\ud83d.", "undone": False}]
+    assert (await ask(client, person, resume_id, turns=turns)).status_code == 200
+    assert "Shorter please" in sent(api) and "\\u0000" not in sent(api)

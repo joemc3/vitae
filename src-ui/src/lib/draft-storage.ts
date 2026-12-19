@@ -2,7 +2,7 @@
 // person's id, so that a reload or a sign-in that ran out does not lose typed text. Only a draft
 // that has something to lose is stored; undo steps are not. Storage that is full or forbidden is
 // ignored: the drafts then live only in memory.
-import { MAX_MESSAGE, MAX_TURNS, putBack, type Chat, type Turn } from '@/lib/chat';
+import { MAX_TURNS, putBack, type Chat, type Turn } from '@/lib/chat';
 import { fits, hasUnsaved, startDraft, type DraftState, type Shape } from '@/components/page-editor/draft';
 
 const PREFIX = 'vitae.draft.';
@@ -139,7 +139,7 @@ function parseChat(raw: string | null): Chat | null {
     const turns = v.turns.map(parseTurn);
     // What does not fit is dropped, the rest stays.
     const kept = turns.filter((t): t is Turn => !!t).slice(-MAX_TURNS);
-    const box = typeof v.box === 'string' ? v.box.slice(0, MAX_MESSAGE) : '';
+    const box = typeof v.box === 'string' ? v.box : '';
     const before = isObject(v.before) ? v.before : null;
     // A message that was on its way when the tab was left goes back into the box.
     const asking = typeof v.asking === 'string' && v.asking.trim() ? v.asking : null;

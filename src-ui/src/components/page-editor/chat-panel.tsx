@@ -1,10 +1,10 @@
-import { useEffect, useRef, type KeyboardEvent, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type Ref, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { Loader2, Send, Square, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { MAX_MESSAGE, NEAR_LIMIT, type Turn } from '@/lib/chat';
+import { MAX_MESSAGE, NEAR_LIMIT, pressGuard, type Turn } from '@/lib/chat';
 
 export const NO_MODEL = 'No AI model is set up. Add a key and choose a model in Settings.';
 
@@ -17,7 +17,7 @@ export interface ChatPanelTurn extends Turn {
 
 export interface ChatPanelProps {
   rootRef?: Ref<HTMLElement>;
-  boxRef?: Ref<HTMLTextAreaElement>;
+  boxRef: RefObject<HTMLTextAreaElement>;
   turns: ChatPanelTurn[];
   /** The message of the request that runs: shown as the last one. */
   pending: string | null;
@@ -64,6 +64,28 @@ export function ChatPanel(p: ChatPanelProps) {
   }, [p.turns.length, p.pending]);
 
   const running = p.pending !== null;
+
+  // Send and Stop stand in one place: the second click of a double click must not hit the other one.
+  const appeared = useRef(0);
+  const was = useRef(running);
+  useEffect(() => {
+    if (was.current !== running) {
+      was.current = running;
+      appeared.current = Date.now();
+    }
+  }, [running]);
+  const justNow = () => Date.now() - appeared.current < pressGuard.ms;
+
+  // The element that had the focus is gone (Undo, Stop, a Show it that went): the focus goes to the box, never to nowhere.
+  const lastFocus = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const el = lastFocus.current;
+    if (el && !el.isConnected) {
+      lastFocus.current = null;
+      const active = document.activeElement;
+      if (!active || active === document.body) p.boxRef.current?.focus();
+    }
+  });
   const noModel = p.models.state === 'none';
   const needsChoice = p.models.state === 'ready' && !p.models.provider;
   const reason = p.whyNot || (needsChoice ? 'Choose a model first.' : p.models.state === 'loading' ? 'Looking for your AI model.' : '');
@@ -81,8 +103,11 @@ export function ChatPanel(p: ChatPanelProps) {
     <section
       ref={p.rootRef}
       aria-labelledby="chat-title"
-      onFocusCapture={p.onFocusIn}
-      className="flex min-h-0 flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground xl:max-h-[calc(100vh-2rem)]"
+      onFocusCapture={(e) => {
+        lastFocus.current = e.target as Element;
+        p.onFocusIn?.();
+      }}
+      className="flex min-h-0 flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground xl:max-h-[calc(100vh-3rem)]"
       data-testid="chat-panel"
     >
       <h3 id="chat-title" className="text-base font-semibold">
@@ -100,7 +125,7 @@ export function ChatPanel(p: ChatPanelProps) {
             role="log"
             aria-live="polite"
             aria-label="The conversation"
-            className="min-h-[4rem] max-h-80 space-y-3 overflow-y-auto pr-1 xl:max-h-none xl:flex-1"
+            className="min-h-[5rem] max-h-80 space-y-3 overflow-y-auto pr-1 xl:max-h-none xl:flex-1"
           >
             {p.turns.length === 0 && !running && (
               <div className="space-y-2">
@@ -117,7 +142,8 @@ export function ChatPanel(p: ChatPanelProps) {
             {p.turns.map((t) => (
               <div key={t.id} className="space-y-1.5" data-testid="chat-turn">
                 <Said who="You" text={t.you} />
-                <Said who="Answer" text={t.answer || (t.changed ? 'Done.' : 'Nothing was changed.')} />
+                {(t.answer || t.changed) && <Said who="Answer" text={t.answer || 'Done.'} />}
+                {!t.changed && <p className="px-3 text-xs text-muted-foreground">Nothing was changed in the page.</p>}
                 {t.undone && <p className="text-xs font-medium text-muted-foreground">Undone</p>}
                 {t.removed.length > 0 && <p className="break-words text-sm">Removed: {t.removed.join('; ')}</p>}
                 {t.check.length > 0 && (
@@ -154,7 +180,7 @@ export function ChatPanel(p: ChatPanelProps) {
           </div>
 
           {p.models.state === 'ready' && p.models.options.length > 1 && (
-            <div className="space-y-1">
+            <div className="shrink-0 space-y-1">
               <Label htmlFor="chat-model" className="text-xs">
                 Model
               </Label>
@@ -175,7 +201,7 @@ export function ChatPanel(p: ChatPanelProps) {
           )}
 
           {p.error && (
-            <p role="alert" className="break-words text-sm text-destructive">
+            <p role="alert" className="max-h-24 shrink-0 overflow-y-auto break-words text-sm text-destructive">
               {p.error}
               {p.error === NO_MODEL && (
                 <>
@@ -186,7 +212,7 @@ export function ChatPanel(p: ChatPanelProps) {
             </p>
           )}
 
-          <div className="space-y-1.5">
+          <div className="shrink-0 space-y-1.5">
             <Label htmlFor="chat-box">Your message</Label>
             <Textarea
               id="chat-box"
@@ -214,17 +240,18 @@ export function ChatPanel(p: ChatPanelProps) {
           </div>
 
           {running ? (
-            <Button type="button" variant="outline" onClick={p.onStop}>
+            <Button key="stop" type="button" variant="outline" onClick={() => !justNow() && p.onStop()}>
               <Square className="mr-2 h-4 w-4" />
               Stop
             </Button>
           ) : (
             // Not `disabled`: a button that is off keeps the focus, and Enter in the box still works.
             <Button
+              key="send"
               type="button"
               aria-disabled={!p.canSend || undefined}
               className={p.canSend ? undefined : 'opacity-50'}
-              onClick={() => p.canSend && p.onSend()}
+              onClick={() => p.canSend && !justNow() && p.onSend()}
             >
               <Send className="mr-2 h-4 w-4" />
               Send

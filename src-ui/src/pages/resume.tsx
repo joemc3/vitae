@@ -155,73 +155,74 @@ function ResumeView({ id }: { id: string }) {
 
   return (
     <div className="space-y-4">
-      <BackLink />
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-2xl font-bold tracking-tight">{heading}</h2>
-          <p className="text-sm text-muted-foreground">
-            <span className="capitalize">{r.theme}</span> theme
-            {r.generated_at && <> · made {formatDate(r.generated_at)}</>}
-            {r.status === 'ready' && pages != null && (
-              <>
-                {' · '}
-                {pages} {pages === 1 ? 'page' : 'pages'}
-                {pages !== asked && <>, you asked for {asked}</>}
-              </>
-            )}
-          </p>
-          <StaleResumeNote resume={r} className="text-sm text-muted-foreground" />
-        </div>
-        {r.status === 'ready' && (
-          <div className="flex flex-col items-start gap-1 sm:items-end">
-            <Button variant="outline" disabled={updating} onClick={() => downloadResume(r.id)}>
-              <Download className="mr-2 h-4 w-4" />
-              Download PDF
-            </Button>
-            {showPanel && (
-              <Button variant="outline" className="xl:hidden" onClick={() => messageBox.current?.focus()}>
-                <MessageSquare className="mr-2 h-4 w-4" />
-                Ask for a change
-              </Button>
-            )}
-            {editor.unsaved && (
-              <p className="text-xs text-muted-foreground">The PDF does not have your unsaved changes.</p>
-            )}
-            {renderError && !updating && (
-              <p className="text-xs text-muted-foreground">This may be the PDF from before your last changes.</p>
-            )}
-          </div>
-        )}
-      </div>
-
-      {r.status === 'failed' && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {r.error_message || 'This resume could not be made.'}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {r.documents && r.documents.length > 0 && (
-        <div className="space-y-2">
-          <MadeFromLine
-            documents={r.documents}
-            status={r.status}
-            className="text-sm text-muted-foreground"
-          />
-          {r.status === 'ready' && <LeftOut entries={r.left_out} className="text-sm" />}
-        </div>
-      )}
-
-      {IN_WORDS[r.status] && (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {r.step === 'reading' && r.status !== 'rendering' ? 'Reading your documents.' : IN_WORDS[r.status]} This page opens by itself when it is ready.
-        </p>
-      )}
-
       <div className="xl:flex xl:items-start xl:gap-6">
         <div className="min-w-0 space-y-4 xl:flex-1">
+          <BackLink />
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-2xl font-bold tracking-tight">{heading}</h2>
+              <p className="text-sm text-muted-foreground">
+                <span className="capitalize">{r.theme}</span> theme
+                {r.generated_at && <> · made {formatDate(r.generated_at)}</>}
+                {r.status === 'ready' && pages != null && (
+                  <>
+                    {' · '}
+                    {pages} {pages === 1 ? 'page' : 'pages'}
+                    {pages !== asked && <>, you asked for {asked}</>}
+                  </>
+                )}
+              </p>
+              <StaleResumeNote resume={r} className="text-sm text-muted-foreground" />
+            </div>
+            {r.status === 'ready' && (
+              <div className="flex flex-col items-start gap-1 sm:items-end">
+                <Button variant="outline" disabled={updating} onClick={() => downloadResume(r.id)}>
+                  <Download className="mr-2 h-4 w-4" />
+                  Download PDF
+                </Button>
+                {showPanel && (
+                  // Beside the page the panel is there already: this is only a way to it for the keyboard, seen when it has the focus.
+              <Button variant="outline" className="xl:sr-only xl:focus:not-sr-only" onClick={() => messageBox.current?.focus()}>
+                    <MessageSquare className="mr-2 h-4 w-4" />
+                    Ask for a change
+                  </Button>
+                )}
+                {editor.unsaved && (
+                  <p className="text-xs text-muted-foreground">The PDF does not have your unsaved changes.</p>
+                )}
+                {renderError && !updating && (
+                  <p className="text-xs text-muted-foreground">This may be the PDF from before your last changes.</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {r.status === 'failed' && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {r.error_message || 'This resume could not be made.'}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {r.documents && r.documents.length > 0 && (
+            <div className="space-y-2">
+              <MadeFromLine
+                documents={r.documents}
+                status={r.status}
+                className="text-sm text-muted-foreground"
+              />
+              {r.status === 'ready' && <LeftOut entries={r.left_out} className="text-sm" />}
+            </div>
+          )}
+
+          {IN_WORDS[r.status] && (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {r.step === 'reading' && r.status !== 'rendering' ? 'Reading your documents.' : IN_WORDS[r.status]} This page opens by itself when it is ready.
+            </p>
+          )}
+
           {r.status === 'ready' &&
             (textProblem ? (
               // Only the text cannot be shown: the PDF is there, with its Download above.
@@ -260,6 +261,7 @@ function ResumeView({ id }: { id: string }) {
                     focusPath={editor.focusPath}
                     holding={editor.holding}
                     frozen={editor.asking}
+                waiting={editor.bare}
                     tinted={chat.tinted}
                     reveal={chat.reveal}
                     onHeld={editor.onHeld}
@@ -308,7 +310,7 @@ function ResumeView({ id }: { id: string }) {
           )}
         </div>
         {showPanel && (
-          <aside className="mt-4 xl:sticky xl:top-4 xl:mt-0 xl:w-80 xl:shrink-0">
+          <aside className="mt-4 xl:sticky xl:top-6 xl:mt-0 xl:w-80 xl:shrink-0">
             <ChatPanel
               rootRef={panel}
               boxRef={messageBox}
@@ -325,7 +327,10 @@ function ResumeView({ id }: { id: string }) {
               checkWords={r.documents && r.documents.length > 0 ? 'your documents' : 'your profile'}
               models={models}
               onShow={chat.show}
-              onUndo={chat.undo}
+              onUndo={() => {
+                chat.undo();
+                messageBox.current?.focus();
+              }}
               onFocusIn={editor.releaseCursor}
             />
           </aside>

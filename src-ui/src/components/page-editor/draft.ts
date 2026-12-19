@@ -512,6 +512,48 @@ export function placeOf(shape: Shape, shown: unknown, now: unknown, path: string
   return getText(now, found) === text ? found : null;
 }
 
+/**
+ * Where a text of the page shown is in the draft after an answer changed the draft in the same
+ * step: the path itself, only when that is certain, else null. An answer may put entries in another
+ * order or exchange two lines, and the index then means another text.
+ */
+export function placeAfterAnswer(shape: Shape, shown: unknown, now: unknown, path: string): string | null {
+  const parts = path.split('.');
+  const section = shape.sections[parts[0]];
+  if (!section) return null;
+  if (section.kind !== 'entries') return getText(now, path) !== undefined ? path : null;
+  const a = isObj(shown) ? shown[parts[0]] : undefined;
+  const b = isObj(now) ? now[parts[0]] : undefined;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || parts.length < 3 || !isIndex(parts[1])) return null;
+  const i = Number(parts[1]);
+  const fields = section.fields ?? {};
+  const field = fields[parts[2]];
+  if (!field || i >= a.length) return null;
+  const names = Object.entries(fields).filter(([, f]) => f.kind === 'text').map(([n]) => n);
+  const val = (e: unknown, n: string) => (isObj(e) && typeof e[n] === 'string' ? (e[n] as string).trim() : '');
+  const key = (e: unknown) => names.slice(0, 2).map((n) => val(e, n));
+  const known = (e: unknown) =>
+    JSON.stringify(Object.entries(fields).filter(([, f]) => f.kind === 'text' || f.kind === 'lines').map(([n]) => (isObj(e) ? e[n] ?? null : null)));
+  const ka = JSON.stringify(key(a[i]));
+  const named = key(a[i]).some(Boolean) && ka === JSON.stringify(key(b[i]));
+  const alone = (list: unknown[]) => list.every((e, k) => k === i || JSON.stringify(key(e)) !== ka);
+  const sameEntry = (named && alone(a) && alone(b)) || a.every((e, k) => k === i || known(e) === known(b[k]));
+  if (!sameEntry) return null;
+  if (parts.length === 3) return field.kind === 'text' && getText(now, path) !== undefined ? path : null;
+  if (parts.length !== 4 || field.kind !== 'lines' || !isIndex(parts[3])) return null;
+  const lines = (e: unknown) => {
+    const v = isObj(e) ? e[parts[2]] : undefined;
+    return Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : [];
+  };
+  const la = lines(a[i]);
+  const lb = lines(b[i]);
+  const j = Number(parts[3]);
+  if (la.length !== lb.length || j >= la.length) return null;
+  if (la[j] === lb[j] || (!la.includes(lb[j]) && !lb.includes(la[j]))) return path;
+  return null;
+}
+
+
 /** Whether a path is a line of a list (a bullet, a skill) that Enter splits and Backspace can remove. */
 export function isLinePath(shape: Shape, path: string): boolean {
   return locate(shape, path)?.kind === 'line';

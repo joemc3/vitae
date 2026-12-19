@@ -92,6 +92,8 @@ export function useResumeChat(id: string, editor: Editor, provider: string, besi
   );
 
   const finish = useCallback(() => {
+    // Nothing more is heard of this request: a connection that breaks now gives nothing back.
+    run.current += 1;
     live.current = null;
     stopper.current = null;
     editorRef.current.endAsking();
@@ -166,6 +168,12 @@ export function useResumeChat(id: string, editor: Editor, provider: string, besi
     };
     const onEvent = (event: string, payload: Record<string, unknown>) => {
       if (mine !== run.current) return;
+      // Logged out meanwhile: the request ends, and nothing of it is stored.
+      if (api.isLeaving()) {
+        run.current += 1;
+        stopper.current?.();
+        return;
+      }
       if (event === 'error') {
         fail(typeof payload.message === 'string' && payload.message ? payload.message : 'No change could be made. Nothing was changed.');
         return;

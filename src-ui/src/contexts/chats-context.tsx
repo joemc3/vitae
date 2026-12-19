@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { emptyChat, type Chat, type Step } from '@/lib/chat';
 import { loadChats, storeChats, type Chats } from '@/lib/draft-storage';
+import { isLeaving } from '@/services/api';
 
 interface ChatsValue {
   /** The conversation of a draft key (`resume:<id>`) as of the last render. */
@@ -13,6 +14,8 @@ interface ChatsValue {
   forgetSteps: (key: string) => void;
   /** What each changed turn began from and made, by turn id: in memory, so that undo steps can be told. */
   froms: Map<string, Step>;
+  /** A message stands unsent in a box, or is on its way. */
+  hasUnsent: boolean;
   /** The model chosen for this tab's session (a provider's name); '' when none was chosen. */
   provider: string;
   setProvider: (p: string) => void;
@@ -32,7 +35,8 @@ export function ChatsProvider({ personId, children }: { personId: string; childr
     (next: Chats) => {
       ref.current = next;
       setChats(next);
-      storeChats(personId, next);
+      // Not once the page is leaving (Log out): an answer that comes late must not write it back.
+      if (!isLeaving()) storeChats(personId, next);
     },
     [personId]
   );
@@ -65,9 +69,11 @@ export function ChatsProvider({ personId, children }: { personId: string; childr
     [froms]
   );
 
+  const hasUnsent = useMemo(() => Object.values(chats).some((c) => c.box.trim() !== '' || c.asking !== null), [chats]);
+
   const value = useMemo(
-    () => ({ chat: (key: string) => chats[key] ?? emptyChat, now, update, forget, forgetSteps, froms, provider, setProvider }),
-    [chats, now, update, forget, forgetSteps, froms, provider]
+    () => ({ chat: (key: string) => chats[key] ?? emptyChat, now, update, forget, forgetSteps, froms, hasUnsent, provider, setProvider }),
+    [chats, now, update, forget, forgetSteps, froms, hasUnsent, provider]
   );
   return <ChatsContext.Provider value={value}>{children}</ChatsContext.Provider>;
 }

@@ -77,7 +77,9 @@ export interface PageFrameProps {
   holding?: boolean;
   onHeld?: (e: HeldEvent) => void;
   /** A press on another text while holding; false when it is not certain where that text is now. */
-  onHeldPress?: (path: string, at: number | 'end') => boolean;
+  onHeldPress?: (path: string, at: number | 'end', viaFocus?: boolean) => boolean;
+  /** The page shown is not there yet and nothing can be typed into it: it is dimmed, like while an answer is awaited. */
+  waiting?: boolean;
   /** An answer is being waited for: nothing can be edited, holding included. Marks and layout stay; the page is a little dimmed. */
   frozen?: boolean;
   /** The texts a change made: tinted until it is null. */
@@ -533,7 +535,13 @@ export function PageFrame(props: PageFrameProps) {
       if (latest.current.holding && !restoring.current) {
         // A press or Tab on another text does nothing while the new page is awaited: the cursor stays where it is.
         const back = heldFocus.current as HTMLElement | null;
+        // With no text to type into yet, a text that takes the focus (Tab) is taken if it is certain which one it is.
+        if (el && el !== back && latest.current.onHeldPress?.(pathOf(el), 'end', true)) {
+          heldFocus.current = el;
+          return;
+        }
         if (back && back !== e.target && d.contains(back)) back.focus({ preventScroll: true });
+        else if (!back && el) el.blur();
         return;
       }
       if (!el || !dr || restoring.current || !editing()) return;
@@ -953,8 +961,8 @@ export function PageFrame(props: PageFrameProps) {
         srcDoc={first.current}
         onLoad={attach}
         scrolling="no"
-        aria-busy={frozen || undefined}
-        className={`block w-full border-0 bg-white transition-opacity${frozen ? ' opacity-70' : ''}`}
+        aria-busy={frozen || props.waiting || undefined}
+        className={`block w-full border-0 bg-white transition-opacity${frozen || props.waiting ? ' opacity-70' : ''}`}
         style={{ height: height || undefined, minHeight: height ? undefined : 400 }}
       />
     </>

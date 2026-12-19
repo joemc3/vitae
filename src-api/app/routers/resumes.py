@@ -29,7 +29,7 @@ from app.schemas.resume import (
     ResumeViewResponse,
     TargetedResumeRequest,
 )
-from app.services import content_rules, document_scope, output_content, output_refiner, profile_service, resume_service
+from app.services import content_rules, document_scope, output_content, output_refiner, profile_service, resume_service, section_rules
 from app.services.llm_service import NoModelConfigured, resolve_model
 from app.services.job_queue import enqueue_job, enqueue_render, fail_overdue
 from app.services.public_files import publish_general_resume
@@ -513,6 +513,8 @@ async def refine_resume(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Use at most {output_refiner.MAX_MESSAGE:,} characters.",
         )
+    if output_refiner.has_bad_character(message):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=section_rules.MSG_CHARACTER)
     try:
         draft = content_rules.shape("resume", request.content)
     except content_rules.ContentRefused as refused:
